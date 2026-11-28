@@ -2,7 +2,7 @@
   "id": "market-analytics.canonical-trades",
   "name": "canonical-trades",
   "domain": "market-analytics",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "status": "active",
   "type": "consumerAligned",
   "owner": "analytics-team",
@@ -29,7 +29,7 @@
       "testedRef": "audited",
       "contractFile": "documents/contracts/market-analytics/canonical-trades/trades.odcs.yaml",
       "layer": "gold",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "purpose": "One row per trade and delivery of every venue, in one set of columns: each venue silver row once, its duplicate flag as the venue set it, and the venue row's key as its lineage.",
       "columns": [
         {
