@@ -222,21 +222,33 @@ rp_chain_files() {  # the chain's frames and listings under $RP: the two synthet
   python3 - "$RP" <<'PY' || die "the chain's frames and listings could not be made"
 # Synthetic, made at run time from the two fixtures and never committed: the listing again with one
 # more invented pair, DELTA/USD; a trade frame of that symbol, which the first listing lacks; one
-# more BTC/USD trade frame. Each frame line is the fixture's, {"recv_ts_ns", "payload"}, after the
-# fixture's last frame.
+# more BTC/USD trade frame; trades on two days of the ECB fixture (2026-03-03 and its newest,
+# 2026-03-04) of a dollar, a euro and a stablecoin quote, each pair in the first listing
+# (run-path.sh claim 20, pause-input.sh ecb-fx-rates). Each frame line is the fixture's,
+# {"recv_ts_ns", "payload"}, after the fixture's last frame.
 import json, sys
 from pathlib import Path
 rp = Path(sys.argv[1])
 doc = json.loads((rp / "listing-1.json").read_text())
 doc["result"]["DELTAUSD"] = dict(doc["result"]["ALPHAUSD"], altname="DELTAUSD", wsname="DELTA/USD", base="DELTA")
 (rp / "listing-2.json").write_text(json.dumps(doc, indent=2) + "\n")
-def frame(path, at_s, trade):
+def line(at_s, trade):
     payload = json.dumps({"channel": "trade", "type": "update", "data": [trade]}, separators=(",", ":"))
-    (rp / path).write_text(json.dumps({"recv_ts_ns": 1_000_000_000_000_000_000 + at_s * 1_000_000_000, "payload": payload}) + "\n")
+    return json.dumps({"recv_ts_ns": 1_000_000_000_000_000_000 + at_s * 1_000_000_000, "payload": payload}) + "\n"
+def frame(path, at_s, trade):
+    (rp / path).write_text(line(at_s, trade))
 frame("unknown.jsonl", 30, {"symbol": "DELTA/USD", "side": "buy", "price": 10.5, "qty": 2.0, "ord_type": "limit",
                             "trade_id": 1, "timestamp": "2001-09-09T01:47:10.000000Z"})
 frame("more.jsonl", 40, {"symbol": "BTC/USD", "side": "sell", "price": 1000.0, "qty": 0.5, "ord_type": "market",
                         "trade_id": 4, "timestamp": "2001-09-09T01:47:20.000000Z"})
+def trade(symbol, side, price, qty, trade_id, at):
+    return {"symbol": symbol, "side": side, "price": price, "qty": qty, "ord_type": "limit", "trade_id": trade_id, "timestamp": at}
+eur = [trade("BTC/USD", "buy", 1000.1, 0.5, 7, "2026-03-03T10:00:00.000000Z"),
+       trade("BTC/USD", "sell", 1000.1, 0.25, 8, "2026-03-04T10:00:00.000000Z"),
+       trade("BTC/USD", "buy", 1002.3, 0.25, 9, "2026-03-04T11:00:00.000000Z"),
+       trade("BRAV/EUR", "buy", 12.34, 1.0, 1, "2026-03-04T12:00:00.000000Z"),
+       trade("CHARLIE/USDT", "sell", 0.5, 100.0, 1, "2026-03-04T12:00:00.000000Z")]
+(rp / "eur.jsonl").write_text("".join(line(60 + i, t) for i, t in enumerate(eur)))
 PY
 }
 rp_times() {  # INFO lines: each chain task's wall time, and one five-minute cycle's sum (kraken-trades' tasks, canonical-trades, candles)

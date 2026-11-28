@@ -122,9 +122,10 @@ export K2_THROWAWAY_REDPANDA=1
 rp_lake
 rp_chain_files
 cp domains/reference-data/tests/fixtures/iso4217-synthetic.xml "$RP/iso.xml"  # claim 20's currency list
-python3 - "$RP" <<'PY' || die "claims 18 and 20's frames could not be made"
+python3 - "$RP" <<'PY' || die "claim 18's frames could not be made"
 # Synthetic, in the fixture's line format, after more.jsonl's frame: a BTC/USD trade without side,
-# which silver_trade cannot type, then a good one (claim 18).
+# which silver_trade cannot type, then a good one (claim 18). Claim 20's frames, eur.jsonl, are
+# rp_chain_files' (pause-input.sh seeds them too).
 import json, sys
 from pathlib import Path
 def line(at_s, trade):
@@ -133,16 +134,6 @@ def line(at_s, trade):
 bad = {"symbol": "BTC/USD", "price": 1001.0, "qty": 0.25, "ord_type": "market", "trade_id": 5, "timestamp": "2001-09-09T01:47:30.000000Z"}
 good = {"symbol": "BTC/USD", "side": "buy", "price": 1002.0, "qty": 0.75, "ord_type": "limit", "trade_id": 6, "timestamp": "2001-09-09T01:47:31.000000Z"}
 (Path(sys.argv[1]) / "malformed.jsonl").write_text(line(50, bad) + line(51, good))
-# Claim 20's, after those: trades on two days of the ECB fixture (2026-03-03 and its newest,
-# 2026-03-04) of a dollar, a euro and a stablecoin quote, each pair in the synthetic listing.
-def trade(symbol, side, price, qty, trade_id, at):
-    return {"symbol": symbol, "side": side, "price": price, "qty": qty, "ord_type": "limit", "trade_id": trade_id, "timestamp": at}
-eur = [trade("BTC/USD", "buy", 1000.1, 0.5, 7, "2026-03-03T10:00:00.000000Z"),
-       trade("BTC/USD", "sell", 1000.1, 0.25, 8, "2026-03-04T10:00:00.000000Z"),
-       trade("BTC/USD", "buy", 1002.3, 0.25, 9, "2026-03-04T11:00:00.000000Z"),
-       trade("BRAV/EUR", "buy", 12.34, 1.0, 1, "2026-03-04T12:00:00.000000Z"),
-       trade("CHARLIE/USDT", "sell", 0.5, 100.0, 1, "2026-03-04T12:00:00.000000Z")]
-(Path(sys.argv[1]) / "eur.jsonl").write_text("".join(line(60 + i, t) for i, t in enumerate(eur)))
 PY
 rp_calendars  # 1
 rp_good       # 2
