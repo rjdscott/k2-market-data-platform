@@ -843,7 +843,8 @@ def recreated_by_a_restore():
     fake = Fake()
     fake.seed()
     fake.tables[OUT] = {"snaps": {}, "schema": None, "main": None, "tag": None}
-    fake.extra_drift = [f"DRIFT tag governance.{OUT.split('.', 1)[1]}: no 'audited' tag"]
+    base = f"governance.{OUT.split('.', 1)[1]}"
+    fake.extra_drift = [f"DRIFT tag {base}: no 'audited' tag", f"DRIFT view {VIEW.relation}: its base {base} has no audited tag to read"]
     return fake
 
 

@@ -429,10 +429,13 @@ def reconcile(ctx: Ctx, io: Any) -> None:
         if have is None or catalog_drift.tokens(have) != catalog_drift.tokens(want):
             log(f"reconcile {o.view.relation}: the view is put back to the tagged columns")
             io.sql("publisher", lake.view_update(o.view, cols, cols)[1])
-    # The drift check names a lost output's missing tag (`DRIFT tag <warehouse>.<namespace>.<table>: ...`);
-    # that one difference is what this run is here to end. Every other line still refuses.
-    gone = {"." + ".".join(rel.split(".")[-2:]) + ":" for rel in lost}
-    differences = [d for d in io.drift()["differences"] if not (d.startswith("DRIFT tag ") and any(g in d for g in gone))]
+    # The drift check names a lost output's missing tag twice (`DRIFT tag <warehouse>.<namespace>.<table>:
+    # no 'audited' tag`, and `DRIFT view <view>: its base <the same> has no audited tag to read`); those
+    # are what this run is here to end. Every other line still refuses.
+    gone = [".".join(rel.split(".")[-2:]) for rel in lost]
+    def awaited(line: str) -> bool:
+        return any((line.startswith("DRIFT tag ") and f".{g}: " in line) or line.endswith(f".{g} has no audited tag to read") for g in gone)
+    differences = [d for d in io.drift()["differences"] if not awaited(d)]
     if differences:
         for line in differences:
             log(line)
