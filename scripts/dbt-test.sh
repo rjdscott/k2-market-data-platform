@@ -19,7 +19,8 @@
 #      their input ports give (pipeline.json), each input pinned in k2_inputs to its producer's
 #      main once that producer built and passed (the wrapper pins the audited tag instead). This
 #      proves the models' logic and tests on the real engine; the wrapper, the tag and the reader
-#      views are scripts/verify/dbt-wrapper.sh's.
+#      views are scripts/verify/dbt-wrapper.sh's. Then, on the same lake, k2_as_of's boundary unit
+#      tests (step 4's project) run, every one declared must pass.
 #   4. k2_input's render cases (dbt/macros/k2_input.sql, interface A7), in its own
 #      project dbt/tests/k2_input/ (a symlink to the macro, so the one shipped is the
 #      one tested): pinned (FOR VERSION AS OF BIGINT '<id>'), unpinned (no var), a
@@ -34,7 +35,7 @@
 #      it tried before the refused connection; the step refuses to run at all if
 #      anything listens on the profile's port. Then k2_as_of's (dbt/macros/k2_as_of.sql, step I-6),
 #      in dbt/tests/k2_as_of/: each mode's predicate and k2_known_to's window compiled and compared,
-#      each bad argument a compiler error at parse, the boundary unit tests parsed.
+#      each bad argument a compiler error at parse, the boundary unit tests parsed (step 3 runs them).
 #
 #   make test-dbt              # locally
 #   make test-dbt SELECTOR=x   # one selector and the products its inputs name, transitively
@@ -116,7 +117,7 @@ echo "ok k2_input: pinned, unpinned, a unit test with the var set, a var without
 # k2_as_of's render cases (dbt/macros/k2_as_of.sql, step I-6), in dbt/tests/k2_as_of/ (symlinks to
 # the macros shipped): each mode's predicate and k2_known_to's window, rendered and compared, then
 # each bad argument a compiler error at parse. Its unit tests, every boundary on invented rows, run
-# where a warehouse listens; here they parse.
+# on the throwaway lake once the products built there (below); here they parse.
 k2a() {  # k2a <out dir> <dbt command> [args]: as k2i, the k2_as_of project
   local out=$1; shift
   uv run --locked dbt "$@" --project-dir tests/k2_as_of --profiles-dir . --no-partial-parse \
@@ -157,6 +158,22 @@ state=$(bash ../scripts/lib/throwaway-lake.sh state "$P")
 uv_image=$(sed -n 's/^UV_IMAGE=//p' ../scripts/lib/throwaway-lake.sh)  # the lake's tools pin, not a second one
 release=$(basename "$rel") built=0 failed=()
 mkdir -p "$HOME/.cache/k2-dbt-test-uv"  # uv's download cache across runs; the venv is per run
+as_builder() {  # as_builder <fence> <out dir> <dbt command> [args]: dbt as dbt_<fence>, from a container on the lake's network
+  local sel=$1 out=$2; shift 2
+  # The builder's password from its mode-600 file into dbt's scrubbed variable inside the
+  # container, never on a command line; the CA at the profile's default path.
+  docker run --rm --label "k2.throwaway=$P" --network "$P-net" --memory 1g --cpus 1 --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp -e UV_CACHE_DIR=/uv -e UV_PROJECT_ENVIRONMENT=/tmp/venv -e UV_LINK_MODE=copy -e UV_NO_PROGRESS=1 \
+    -e UV_PYTHON_DOWNLOADS=never -e DBT_SEND_ANONYMOUS_USAGE_STATS=false -e K2_TRINO_HOST=trino \
+    -e K2_TRINO_INTERNAL_PORT=8443 -e "K2_TRINO_USER=dbt_$sel" \
+    -v "$HOME/.cache/k2-dbt-test-uv:/uv" -v "$PWD:/dbt:ro" -v "$state/releases/$release/compiled/dbt:/project:ro" -v "$out:/out" \
+    -v "$state/secrets/k2/tls/ca.pem:/run/k2-secrets/tls/ca.pem:ro" \
+    -v "$state/secrets/k2/principals/dbt_$sel.password:/run/k2-secrets/builder.password:ro" \
+    -w /project --entrypoint sh "$uv_image" -c \
+    'export DBT_ENV_SECRET_K2_TRINO_PASSWORD="$(cat /run/k2-secrets/builder.password)"; exec uv run -q --project /dbt --locked \
+       dbt "$@" --profiles-dir /dbt --target-path /out/target --log-path /out' \
+    sh "$@"
+}
 for sel in $order; do
   run_id="dbt-test/$P-$sel" out=$state/dbt-$sel
   mkdir -p "$out"
@@ -186,19 +203,7 @@ PY
   ); then
     failed+=("$sel"); continue
   fi
-  # The builder's password from its mode-600 file into dbt's scrubbed variable inside the
-  # container, never on a command line; the CA at the profile's default path.
-  if ! docker run --rm --label "k2.throwaway=$P" --network "$P-net" --memory 1g --cpus 1 --user "$(id -u):$(id -g)" \
-      -e HOME=/tmp -e UV_CACHE_DIR=/uv -e UV_PROJECT_ENVIRONMENT=/tmp/venv -e UV_LINK_MODE=copy -e UV_NO_PROGRESS=1 \
-      -e UV_PYTHON_DOWNLOADS=never -e DBT_SEND_ANONYMOUS_USAGE_STATS=false -e K2_TRINO_HOST=trino \
-      -e K2_TRINO_INTERNAL_PORT=8443 -e "K2_TRINO_USER=dbt_$sel" \
-      -v "$HOME/.cache/k2-dbt-test-uv:/uv" -v "$PWD:/dbt:ro" -v "$state/releases/$release/compiled/dbt:/project:ro" -v "$out:/out" \
-      -v "$state/secrets/k2/tls/ca.pem:/run/k2-secrets/tls/ca.pem:ro" \
-      -v "$state/secrets/k2/principals/dbt_$sel.password:/run/k2-secrets/builder.password:ro" \
-      -w /project --entrypoint sh "$uv_image" -c \
-      'export DBT_ENV_SECRET_K2_TRINO_PASSWORD="$(cat /run/k2-secrets/builder.password)"; exec uv run -q --project /dbt --locked \
-         dbt build --selector "$1" --vars "$2" --profiles-dir /dbt --target-path /out/target --log-path /out' \
-      sh "$sel" "$vars"; then
+  if ! as_builder "$sel" "$out" build --selector "$sel" --vars "$vars"; then
     failed+=("$sel")
   fi
   # One row per test of the invocation, same status, under this run id, failed build or not.
@@ -227,4 +232,31 @@ PY
 done
 [ ${#failed[@]} = 0 ] || { echo "FAIL dbt build: ${failed[*]} (its results were checked above)"; exit 1; }
 echo "ok build: $built compiled product(s) of $release built with their tests on a throwaway lake, every result recorded"
+
+# k2_as_of's unit tests (step 4 parsed them), every boundary on invented rows, on this lake's Trino,
+# as the first product's builder: each makes and drops a temporary table beside its model, so the
+# models are placed in that builder's build schema, the one place it writes (macros/where.sql).
+first=${order%% *} out=$state/dbt-as-of
+mkdir -p "$out"
+where=$(python3 - "$rel" "$first" <<'PY'
+import json, sys
+from pathlib import Path
+rel, sel = sys.argv[1:]
+me = next(d for d in (json.loads(f.read_text()) for f in Path(rel, "compiled/products").glob("*/pipeline.json"))
+          if d.get("build", {}).get("selector") == sel)
+catalog, schema, _ = me["build"]["outputs"][0].split(".")
+print(json.dumps({"k2_as_of_database": catalog, "k2_as_of_schema": schema}))
+PY
+)
+as_builder "$first" "$out" test --project-dir /dbt/tests/k2_as_of --select test_type:unit --vars "$where" \
+  || { echo "FAIL k2_as_of unit: a boundary unit test failed on Trino (above)"; exit 1; }
+python3 - "$out/target" "$first" <<'PY'
+import json, sys
+target, sel = sys.argv[1:]
+declared = json.load(open(f"{target}/manifest.json"))["unit_tests"]
+passed = [r["unique_id"] for r in json.load(open(f"{target}/run_results.json"))["results"] if r["status"] == "pass"]
+if not declared or sorted(passed) != sorted(declared):
+    sys.exit(f"FAIL k2_as_of unit: {len(passed)} passed of {len(declared)} declared")
+print(f"ok k2_as_of unit: {len(passed)} unit test(s) passed on Trino as dbt_{sel}, every boundary on invented rows (dbt/tests/k2_as_of/)")
+PY
 echo "dbt-test: PASS"

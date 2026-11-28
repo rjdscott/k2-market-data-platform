@@ -83,6 +83,7 @@ unit_tests:
           union all select 7, 'venue_a', 'CCC-DDD', cast(timestamp '2026-03-10 00:00:00 UTC' as timestamp(6) with time zone)
           union all select 8, 'venue_a', 'CCC-DDD', cast(timestamp '2026-03-25 00:00:00 UTC' as timestamp(6) with time zone)
           union all select 9, 'venue_a', 'CCC-DDD', cast(timestamp '2026-04-01 00:00:00 UTC' as timestamp(6) with time zone)
+          union all select 10, 'venue_a', 'AAA-BBB', cast(timestamp '1970-01-01 00:00:00 UTC' as timestamp(6) with time zone)
     expect:
       rows:
         - {fact_id: 1, valid_version: 2, known_version: 2}        # exactly on valid_from: the new version
@@ -94,6 +95,7 @@ unit_tests:
         - {fact_id: 7, valid_version: 11, known_version: null}    # recorded later: valid, not yet known
         - {fact_id: 8, valid_version: 12, known_version: null}
         - {fact_id: 9, valid_version: 12, known_version: 12}      # two recorded the same instant: the later valid_from is known
+        - {fact_id: 10, valid_version: 1, known_version: null}    # the open start itself: inside the 1970 version
   # The plan's example: XTS fixed 2026-03-09 (rate 1) and 2026-03-10 (rate 2), each published 16:00
   # Frankfurt time, 15:00 UTC in winter.
   - name: rate_as_of_valid_and_known_differ
