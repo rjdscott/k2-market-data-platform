@@ -814,6 +814,7 @@ class OutputPort:
 class Relationship:
     to: str  # <domain>/<product>/<table>.odcs.yaml#/schema/<table>/properties/<column>
     as_of: AsOf | None
+    as_of_column: str | None = None  # with as_of: the referring table's column the join is as of
 
 
 @dataclass(frozen=True)
@@ -1346,16 +1347,17 @@ def _column(c: Mapping[str, Any], where: str, errors: list[str]) -> Column:
     props = _props(c.get("customProperties"), f"{where}/customProperties", errors)
     if "quality" in c:  # ODCS allows it; the model, the emitters and S05 read the table's only
         errors.append(f"{where}/quality: K2 reads quality on the table, schema/0/quality; move it there")
-    relationships = tuple(
-        Relationship(r["to"], _props(r.get("customProperties"), f"{where}/relationships/{i}/customProperties", errors).get("asOf"))
-        for i, r in enumerate(c.get("relationships", ())))
+    relationships = []
+    for i, r in enumerate(c.get("relationships", ())):
+        rel = _props(r.get("customProperties"), f"{where}/relationships/{i}/customProperties", errors)
+        relationships.append(Relationship(r["to"], rel.get("asOf"), rel.get("asOfColumn")))
     return Column(
         name=c["name"], physical_type=c["physicalType"], logical_type=c.get("logicalType"),
         pattern=c.get("logicalTypeOptions", {}).get("pattern"), description=c.get("description"),
         required=c.get("required", False), primary_key=c.get("primaryKey", False),
         primary_key_position=c.get("primaryKeyPosition"), unique=c.get("unique", False),
         classification=c.get("classification"), unit=props.get("unit"), time=props.get("time"),
-        relationships=relationships)
+        relationships=tuple(relationships))
 
 
 def _table(path: str, doc: Mapping[str, Any], errors: list[str]) -> Table:

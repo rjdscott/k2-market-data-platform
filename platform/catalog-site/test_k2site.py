@@ -189,6 +189,35 @@ def test_an_unknown_policy_kind_is_shown_and_fails_the_run(tmp_path: Path, capsy
     assert "unrendered policy sample" in capsys.readouterr().err
 
 
+def test_joinable_to_names_the_product_table_columns_and_as_of_in_words(tmp_path: Path) -> None:
+    def key(column: str, to: str, **kw: Any) -> dict[str, Any]:
+        return {"from": {"relation": "fx_reference.rates.daily", "column": column}, "to": {"relation": to, "column": column}} | kw
+
+    doc = product(joinKeys=[
+        key("instrument_id", "reference_data.security_master.instrument", asOf="valid", asOfColumn="window_end",
+            product="reference-data.security-master"),
+        key("quote", "fx_reference.ecb.rates", asOf="known", asOfColumn="window_end", product="fx-reference.ecb"),
+        key("asset_code", "reference_data.security_master.asset", product="reference-data.security-master"),
+        key("day", "reference_data.calendars.days", asOf="valid")])  # a release compiled before phase 005
+    current, problems = site(tmp_path, doc, product("reference-data.security-master"), product("reference-data.calendars"))
+    assert problems == []
+    page = Page((current / "fx-reference/rates/index.html").read_text())
+    joinable = page.words[page.words.index("Joinable to"):]
+    for words in (
+        "Table instrument of reference-data.security-master, read as reference_data.security_master.instrument: join on "
+        "daily.instrument_id = instrument.instrument_id, as of window_end in valid time: "
+        "the version whose valid_from is at or before window_end and whose valid_to is after it.",
+        "Table rates of fx-reference.ecb, read as fx_reference.ecb.rates: join on daily.quote = rates.quote, "
+        "as of window_end in known time: the newest version recorded by window_end, so nothing recorded later is looked ahead to.",
+        "Table asset of reference-data.security-master, read as reference_data.security_master.asset: join on "
+        "daily.asset_code = asset.asset_code.",
+        "Table days, read as reference_data.calendars.days: join on daily.day = days.day, as of valid time."):
+        assert words in joinable
+    assert page.hrefs.count("../../reference-data/security-master/index.html") == 2  # in the release: linked
+    assert "../../fx-reference/ecb/index.html" not in page.hrefs  # not in it: named, never a dead link
+    assert "Joinable to" not in Page((current / "reference-data/calendars/index.html").read_text()).words  # declares none
+
+
 def test_a_product_never_built_says_not_yet_published(tmp_path: Path) -> None:
     doc = product()
     never = {"available": True, "products": {doc["id"]: {"outputs": {f"{doc['id']}.daily": {"snapshot": None, "publishedAt": None}},

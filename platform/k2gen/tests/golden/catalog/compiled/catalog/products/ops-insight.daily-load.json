@@ -97,7 +97,8 @@
       "to": {
         "relation": "sensor_net.station_readings.silver_readings",
         "column": "station_id"
-      }
+      },
+      "product": "sensor-net.station-readings"
     }
   ],
   "lineage": {

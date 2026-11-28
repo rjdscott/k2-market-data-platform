@@ -197,7 +197,9 @@
         "relation": "reference_data.security_master.instrument",
         "column": "instrument_id"
       },
-      "asOf": "valid"
+      "asOf": "valid",
+      "asOfColumn": "window_end",
+      "product": "reference-data.security-master"
     },
     {
       "from": {
@@ -207,7 +209,8 @@
       "to": {
         "relation": "reference_data.security_master.asset",
         "column": "asset_code"
-      }
+      },
+      "product": "reference-data.security-master"
     }
   ],
   "lineage": {

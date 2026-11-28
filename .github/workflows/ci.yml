@@ -97,6 +97,15 @@ jobs:
       - name: Validate (docset, check, trial compile, diff)
         run: bash scripts/verify/ci-validate.sh "$RUNNER_TEMP/k2-ci" --diff
 
+      # The two offline verify scripts (audit MED 16); neither starts a container. The
+      # site of a trial release (its own compile) with --no-facts, and every catalog
+      # document of the release above against contracts/schema/catalog-product.schema.json.
+      - name: Catalog site, offline
+        run: bash scripts/verify/catalog-site.sh
+
+      - name: Catalog documents against the frozen schema
+        run: bash scripts/verify/api-schema.sh --release "$RUNNER_TEMP"/k2-ci/pr/releases/*/
+
       - name: Tests
         run: make test-k2gen
 
