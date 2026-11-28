@@ -63,6 +63,47 @@
     ],
     "sort": []
   },
+  "fx_reference.fx_crosses__base.fx_rates_daily": {
+    "columns": [
+      {
+        "name": "rate_date",
+        "required": true,
+        "type": "date"
+      },
+      {
+        "name": "base_currency",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "quote_currency",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "rate",
+        "required": false,
+        "type": "decimal(38,18)"
+      },
+      {
+        "name": "is_carried",
+        "required": true,
+        "type": "boolean"
+      },
+      {
+        "name": "carried_days",
+        "required": false,
+        "type": "integer"
+      },
+      {
+        "name": "rate_available_at",
+        "required": false,
+        "type": "timestamp(6) with time zone"
+      }
+    ],
+    "partitioning": [],
+    "sort": []
+  },
   "governance.access_canary__base.events": {
     "columns": [
       {
@@ -675,6 +716,79 @@
     ],
     "partitioning": [
       "month(window_start)"
+    ],
+    "sort": []
+  },
+  "market_analytics.candles_eur__base.ohlcv_1d_eur": {
+    "columns": [
+      {
+        "name": "venue",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "instrument_id",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "window_start",
+        "required": true,
+        "type": "timestamp(6) with time zone"
+      },
+      {
+        "name": "window_end",
+        "required": true,
+        "type": "timestamp(6) with time zone"
+      },
+      {
+        "name": "quote_asset",
+        "required": false,
+        "type": "varchar"
+      },
+      {
+        "name": "quote_currency",
+        "required": false,
+        "type": "varchar"
+      },
+      {
+        "name": "rate_date",
+        "required": false,
+        "type": "date"
+      },
+      {
+        "name": "eur_rate",
+        "required": false,
+        "type": "decimal(20,10)"
+      },
+      {
+        "name": "open_eur",
+        "required": false,
+        "type": "decimal(38,18)"
+      },
+      {
+        "name": "high_eur",
+        "required": false,
+        "type": "decimal(38,18)"
+      },
+      {
+        "name": "low_eur",
+        "required": false,
+        "type": "decimal(38,18)"
+      },
+      {
+        "name": "close_eur",
+        "required": false,
+        "type": "decimal(38,18)"
+      },
+      {
+        "name": "rate_missing",
+        "required": true,
+        "type": "boolean"
+      }
+    ],
+    "partitioning": [
+      "year(window_start)"
     ],
     "sort": []
   },

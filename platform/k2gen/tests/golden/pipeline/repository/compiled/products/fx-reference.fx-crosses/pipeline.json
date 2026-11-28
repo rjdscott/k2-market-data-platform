@@ -1,0 +1,31 @@
+{
+  "build": {
+    "engine": "dbt",
+    "outputs": [
+      "fx_reference_build.fx_crosses__base.fx_rates_daily"
+    ],
+    "publisher": "pub_fx_crosses",
+    "selector": "fx_crosses",
+    "writer": "dbt_fx_crosses"
+  },
+  "dagId": "fx_crosses",
+  "domain": "fx-reference",
+  "fence": "fx_crosses",
+  "inputs": [
+    {
+      "contractId": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+      "maxLagMinutes": 7200,
+      "relation": "fx_reference.ecb_fx_rates__base.gold_eur_rates_daily",
+      "required": true,
+      "whenAbsent": "fail"
+    }
+  ],
+  "maintain": {
+    "cron": "12 2 * * *"
+  },
+  "product": "fx-reference.fx-crosses",
+  "schedule": {
+    "cron": "50 15 * * 1-5"
+  },
+  "status": "active"
+}

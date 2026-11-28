@@ -26,6 +26,65 @@ sources:
       description: 'Why TARGET is closed: Saturday, Sunday, or the holiday''s name from the seed (Good Friday, Labour Day,
         ...). Null on a day TARGET is open. A holiday falling on a weekend reads as the weekend day, since the seed lists
         only the holidays that fall on weekdays.'
+- name: candles
+  database: market_analytics
+  schema: candles__base
+  tables:
+  - name: ohlcv_1d
+    description: 'One row per venue, instrument and one-day window holding at least one trade: its open, high, low, close,
+      volume, quote volume and trade count over the window''s trades, duplicates excluded, the window half-open [window_start,
+      window_end) in UTC. The day is the UTC day, from 00:00:00 UTC to the next, whatever time zone a reader sets.'
+    meta:
+      k2:
+        contract: market-analytics.candles.ohlcv_1d
+        tested_ref: audited
+    columns:
+    - name: venue
+      data_type: varchar
+      description: The venue the trades happened on.
+    - name: instrument_id
+      data_type: varchar
+      description: The security master's instrument the trades are of.
+    - name: window_start
+      data_type: timestamp(6) with time zone
+      description: The window's first instant, inclusive, in UTC, at midnight.
+    - name: window_end
+      data_type: timestamp(6) with time zone
+      description: 'The window''s end, exclusive, in UTC: window_start plus 1 day. Every trade counted has trade_ts before
+        it, so the delayed_reader''s delay on it holds for every trade in the candle.'
+    - name: open
+      data_type: decimal(38,18)
+      description: 'The first trade''s price, first by trade_ts, ties broken by the venue row''s key (kafka_partition, kafka_offset,
+        trade_ordinal): the capture''s order, as the archived candles broke ties by receive time and position in the frame.'
+    - name: high
+      data_type: decimal(38,18)
+      description: The highest price.
+    - name: low
+      data_type: decimal(38,18)
+      description: The lowest price.
+    - name: close
+      data_type: decimal(38,18)
+      description: The last trade's price, in the order open uses.
+    - name: volume
+      data_type: decimal(38,18)
+      description: The sum of the trades' quantities, in the base asset, exact.
+    - name: quote_volume
+      data_type: decimal(38,18)
+      description: 'The sum of price times quantity, in the quote asset: each price rounded half up to 12 and each quantity
+        to 10 fractional digits first, the sum to 18.'
+    - name: trade_count
+      data_type: bigint
+      description: The trades counted, each once (is_duplicate false).
+    - name: first_trade_at
+      data_type: timestamp(6) with time zone
+      description: The earliest trade_ts counted.
+    - name: last_trade_at
+      data_type: timestamp(6) with time zone
+      description: The latest trade_ts counted.
+    - name: through_load_seq
+      data_type: bigint
+      description: 'The highest canonical-trades load_seq the build that wrote this row had read: the table''s watermark is
+        its highest value, and the next build recomputes the windows of the trades written past it.'
 - name: canonical_trades
   database: market_analytics
   schema: canonical_trades__base
@@ -144,6 +203,44 @@ sources:
     - name: is_fund
       data_type: boolean
       description: True when the list marks the entry a fund, not a circulating currency.
+- name: ecb_fx_rates
+  database: fx_reference
+  schema: ecb_fx_rates__base
+  tables:
+  - name: gold_eur_rates_daily
+    description: 'One row per TARGET day and currency, from the currency''s first published fixing to the newest fixing of
+      any currency: the day''s rate, or the last published one carried for at most five TARGET days when the day has none,
+      with when the rate could first be known.'
+    meta:
+      k2:
+        contract: fx-reference.ecb-fx-rates.gold_eur_rates_daily
+        tested_ref: audited
+    columns:
+    - name: rate_date
+      data_type: date
+      description: A TARGET day (reference-data.calendars.target_days, is_target_day); no weekend or TARGET holiday has a
+        row.
+    - name: currency
+      data_type: varchar
+      description: The quoted currency's ISO 4217 code; the base is always the euro.
+    - name: rate
+      data_type: decimal(20,10)
+      description: Units of the currency per one euro (quote units per euro), the ECB's reference fixing, not a market close.
+        The day's own fixing, or when the day has none the last published one carried for up to five TARGET days; null once
+        the last fixing is more than five TARGET days old.
+    - name: is_carried
+      data_type: boolean
+      description: True when rate is an earlier day's fixing carried to this day (1 to 5 TARGET days); false on a published
+        day and when rate is null.
+    - name: carried_days
+      data_type: integer
+      description: 'TARGET days since the currency''s last published fixing: 0 on a published day, 1 to 5 while carried, 6
+        or more when rate is null. A weekend counts no days.'
+    - name: rate_available_at
+      data_type: timestamp(6) with time zone
+      description: 'When the rate could first be used, in UTC: 16:00 Frankfurt time (CET, or CEST in summer) on rate_date,
+        the ECB''s usual publication time. A convention, not the measured publication time; a carried rate counts from the
+        day it is carried to, once that day''s fixing failed to appear. Null when rate is null.'
 - name: ecb_fx_rates
   database: lake
   schema: ecb_fx_rates
@@ -400,6 +497,77 @@ sources:
   database: reference_data
   schema: security_master__base
   tables:
+  - name: asset
+    description: 'One row per canonical asset code that a published instrument buys or is priced in, with its kind and when
+      a listing first showed it. No history: an asset''s code and kind do not change.'
+    meta:
+      k2:
+        contract: reference-data.security-master.asset
+        tested_ref: audited
+    columns:
+    - name: asset_code
+      data_type: varchar
+      description: The canonical code, upper case, a venue's older code already mapped (BTC, USD).
+    - name: kind
+      data_type: varchar
+      description: fiat when the currency master lists the code as a circulating currency (not a fund, with minor units, so
+        not a metal, the SDR or a testing code); stablecoin when seeds/stablecoins.csv lists it; else crypto.
+    - name: first_seen_at
+      data_type: timestamp(6) with time zone
+      description: The first fetch whose listing showed an instrument with this asset, in UTC.
+  - name: instrument
+    description: 'Type-2: one row per instrument of a venue and version of its listing, valid from valid_from up to but not
+      including valid_to. A version is a change in the pair that lists it, its tick size, decimals, minimum order or status,
+      or whether it is listed at all: a delisting closes the listed version and opens one with is_listed false, a relisting
+      opens another.'
+    meta:
+      k2:
+        contract: reference-data.security-master.instrument
+        tested_ref: audited
+    columns:
+    - name: venue
+      data_type: varchar
+      description: The venue that lists the instrument (kraken).
+    - name: instrument_id
+      data_type: varchar
+      description: <base_asset>-<quote_asset> of canonical codes (BTC-USD); the same on every venue.
+    - name: valid_from
+      data_type: timestamp(6) with time zone
+      description: The fetch that first saw this version, in UTC; the instrument's first version opens at 1970-01-01 00:00:00
+        UTC.
+    - name: valid_to
+      data_type: timestamp(6) with time zone
+      description: The next version's valid_from; 9999-12-31 23:59:59 UTC on the open row, never null.
+    - name: recorded_at
+      data_type: timestamp(6) with time zone
+      description: When the fetch that first saw this version ran, in UTC (knowledge time).
+    - name: base_asset
+      data_type: varchar
+      description: The canonical code of the asset bought (asset.asset_code).
+    - name: quote_asset
+      data_type: varchar
+      description: The canonical code of the asset it is priced in, an asset.asset_code.
+    - name: is_listed
+      data_type: boolean
+      description: False while no pair of the venue lists the instrument; every listing attribute below is then null.
+    - name: pair_code
+      data_type: varchar
+      description: The venue's REST code of the pair that lists it.
+    - name: tick_size
+      data_type: decimal(38,18)
+      description: The smallest price step.
+    - name: pair_decimals
+      data_type: integer
+      description: Digits after the decimal point of a price.
+    - name: lot_decimals
+      data_type: integer
+      description: Digits after the decimal point of a volume.
+    - name: order_min
+      data_type: decimal(38,18)
+      description: The smallest order volume in the base asset.
+    - name: status
+      data_type: varchar
+      description: The pair's trading status as the venue states it (online, cancel_only and the like).
   - name: venue_symbol
     description: 'Type-2: one row per venue spelling and version, the symbol the venue''s trades stream carries and the instrument
       it names, valid from valid_from up to but not including valid_to. A trade resolves through the row of its venue and

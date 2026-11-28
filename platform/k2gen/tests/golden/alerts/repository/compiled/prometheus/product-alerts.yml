@@ -55,6 +55,60 @@ groups:
           description: "The runs of ecb_fx_rates that succeeded in the last 3d took on average over 480 s, 80% of its 10-minute timeout."
           runbook: docs/runbooks/airflow-scheduling.md
 
+  - name: "product:fx-reference.fx-crosses"
+    interval: 30s
+    rules:
+      - alert: ProductRunFailed_fx_crosses
+        expr: |
+          max by (dag_id) (
+            increase(airflow_dagrun_duration_failed_count{dag_id="fx_crosses"}[15m]) > 0
+              or (airflow_dagrun_duration_failed_count{dag_id="fx_crosses"} unless airflow_dagrun_duration_failed_count{dag_id="fx_crosses"} offset 15m)
+          )
+        labels:
+          severity: "critical"
+          product: "fx-reference.fx-crosses"
+          dag_id: "fx_crosses"
+          domain: "fx-reference"
+        annotations:
+          summary: "fx-reference.fx-crosses: a run of DAG fx_crosses failed"
+          description: "A run of fx_crosses ended failed within the last 15m; its task log says which task failed and why."
+          runbook: docs/runbooks/airflow-scheduling.md
+
+      - alert: ProductStale_fx_crosses
+        expr: |
+          (
+            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="fx_crosses"}[9d])) == 0
+              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="fx_crosses"} unless airflow_dagrun_duration_success_count{dag_id="fx_crosses"} offset 9d))
+            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="fx_crosses"}[9d])
+          )
+          unless on (dag_id) (airflow_ti_running{dag_id="fx_crosses",task_id=~"maintain|compact"} > 0)
+        for: 2m
+        labels:
+          severity: "critical"
+          product: "fx-reference.fx-crosses"
+          dag_id: "fx_crosses"
+          domain: "fx-reference"
+        annotations:
+          summary: "fx-reference.fx-crosses: no successful run in 9d"
+          description: "No run of fx_crosses (50 15 * * 1-5, UTC) has succeeded in 9d and no maintain or compact task is running: the DAG is paused, held, failing or not being scheduled."
+          runbook: docs/runbooks/airflow-scheduling.md
+
+      - alert: ProductRunSlow_fx_crosses
+        expr: |
+          max by (dag_id) (
+            increase(airflow_dagrun_duration_success_sum{dag_id="fx_crosses"}[3d]) / increase(airflow_dagrun_duration_success_count{dag_id="fx_crosses"}[3d])
+              or (airflow_dagrun_duration_success_sum{dag_id="fx_crosses"} / airflow_dagrun_duration_success_count{dag_id="fx_crosses"} unless airflow_dagrun_duration_success_count{dag_id="fx_crosses"} offset 3d)
+          ) > 207360
+        labels:
+          severity: "warning"
+          product: "fx-reference.fx-crosses"
+          dag_id: "fx_crosses"
+          domain: "fx-reference"
+        annotations:
+          summary: "fx-reference.fx-crosses: runs of DAG fx_crosses near its 4320-minute schedule interval (it has no timeout)"
+          description: "The runs of fx_crosses that succeeded in the last 3d took on average over 207360 s, 80% of its 4320-minute schedule interval (it has no timeout)."
+          runbook: docs/runbooks/airflow-scheduling.md
+
   - name: "product:governance.access-canary"
     interval: 30s
     rules:
@@ -215,6 +269,60 @@ groups:
         annotations:
           summary: "market-analytics.candles: runs of DAG candles near its 10-minute timeout"
           description: "The runs of candles that succeeded in the last 5m took on average over 480 s, 80% of its 10-minute timeout."
+          runbook: docs/runbooks/airflow-scheduling.md
+
+  - name: "product:market-analytics.candles-eur"
+    interval: 30s
+    rules:
+      - alert: ProductRunFailed_candles_eur
+        expr: |
+          max by (dag_id) (
+            increase(airflow_dagrun_duration_failed_count{dag_id="candles_eur"}[15m]) > 0
+              or (airflow_dagrun_duration_failed_count{dag_id="candles_eur"} unless airflow_dagrun_duration_failed_count{dag_id="candles_eur"} offset 15m)
+          )
+        labels:
+          severity: "critical"
+          product: "market-analytics.candles-eur"
+          dag_id: "candles_eur"
+          domain: "market-analytics"
+        annotations:
+          summary: "market-analytics.candles-eur: a run of DAG candles_eur failed"
+          description: "A run of candles_eur ended failed within the last 15m; its task log says which task failed and why."
+          runbook: docs/runbooks/airflow-scheduling.md
+
+      - alert: ProductStale_candles_eur
+        expr: |
+          (
+            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="candles_eur"}[3d])) == 0
+              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="candles_eur"} unless airflow_dagrun_duration_success_count{dag_id="candles_eur"} offset 3d))
+            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="candles_eur"}[3d])
+          )
+          unless on (dag_id) (airflow_ti_running{dag_id="candles_eur",task_id=~"maintain|compact"} > 0)
+        for: 2m
+        labels:
+          severity: "critical"
+          product: "market-analytics.candles-eur"
+          dag_id: "candles_eur"
+          domain: "market-analytics"
+        annotations:
+          summary: "market-analytics.candles-eur: no successful run in 3d"
+          description: "No run of candles_eur (40 0 * * *, UTC) has succeeded in 3d and no maintain or compact task is running: the DAG is paused, held, failing or not being scheduled."
+          runbook: docs/runbooks/airflow-scheduling.md
+
+      - alert: ProductRunSlow_candles_eur
+        expr: |
+          max by (dag_id) (
+            increase(airflow_dagrun_duration_success_sum{dag_id="candles_eur"}[1d]) / increase(airflow_dagrun_duration_success_count{dag_id="candles_eur"}[1d])
+              or (airflow_dagrun_duration_success_sum{dag_id="candles_eur"} / airflow_dagrun_duration_success_count{dag_id="candles_eur"} unless airflow_dagrun_duration_success_count{dag_id="candles_eur"} offset 1d)
+          ) > 69120
+        labels:
+          severity: "warning"
+          product: "market-analytics.candles-eur"
+          dag_id: "candles_eur"
+          domain: "market-analytics"
+        annotations:
+          summary: "market-analytics.candles-eur: runs of DAG candles_eur near its 1440-minute schedule interval (it has no timeout)"
+          description: "The runs of candles_eur that succeeded in the last 1d took on average over 69120 s, 80% of its 1440-minute schedule interval (it has no timeout)."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:market-analytics.canonical-trades"

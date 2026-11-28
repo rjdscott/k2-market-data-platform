@@ -1,0 +1,5 @@
+# fx_rates_daily offers full_reader, held by nobody yet: a grant outside fx-reference-team waits for
+# the owner to record this product's terms (the ECB's, which apply to what is derived from its
+# rates; docs.terms-missing refuses the grant before) and for its read row in
+# tests/access/expectations.yaml.
+grants: []

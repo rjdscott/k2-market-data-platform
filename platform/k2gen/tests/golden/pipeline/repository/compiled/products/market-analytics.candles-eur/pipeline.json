@@ -1,0 +1,52 @@
+{
+  "build": {
+    "engine": "dbt",
+    "outputs": [
+      "market_analytics_build.candles_eur__base.ohlcv_1d_eur"
+    ],
+    "publisher": "pub_candles_eur",
+    "selector": "candles_eur",
+    "writer": "dbt_candles_eur"
+  },
+  "dagId": "candles_eur",
+  "domain": "market-analytics",
+  "fence": "candles_eur",
+  "inputs": [
+    {
+      "contractId": "market-analytics.candles.ohlcv_1d",
+      "maxLagMinutes": 15,
+      "relation": "market_analytics.candles__base.ohlcv_1d",
+      "required": false,
+      "whenAbsent": "fail"
+    },
+    {
+      "contractId": "reference-data.security-master.instrument",
+      "maxLagMinutes": null,
+      "relation": "reference_data.security_master__base.instrument",
+      "required": false,
+      "whenAbsent": "fail"
+    },
+    {
+      "contractId": "reference-data.security-master.asset",
+      "maxLagMinutes": null,
+      "relation": "reference_data.security_master__base.asset",
+      "required": false,
+      "whenAbsent": "fail"
+    },
+    {
+      "contractId": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+      "maxLagMinutes": 7200,
+      "relation": "fx_reference.ecb_fx_rates__base.gold_eur_rates_daily",
+      "required": false,
+      "whenAbsent": "empty"
+    }
+  ],
+  "maintain": {
+    "cron": "50 3 * * *"
+  },
+  "product": "market-analytics.candles-eur",
+  "schedule": {
+    "cron": "40 0 * * *"
+  },
+  "status": "active"
+}
