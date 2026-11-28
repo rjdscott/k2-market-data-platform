@@ -16,6 +16,8 @@ unit_tests:
       Open is the trade first by trade_ts (offset 11 at 10:00:10), not by offset; two trades at
       10:00:50 are ordered by the venue row's key, so close is ordinal 2's. Offset 13, the venue's
       later delivery of offset 11's trade, is not counted. No trade falls in 10:01, so it has no row.
+      The 10:02 trade's price times quantity has 15 fractional digits, all kept: a product rounded
+      to 6 (what Trino does when the operands' precisions add past 38) fails here.
     overrides:
       macros:
         is_incremental: false
@@ -28,11 +30,11 @@ unit_tests:
           union all select 'kraken', 'i-aaa', timestamp '2026-01-05 10:00:10 UTC', 0, 13, 1, 12, 2, true, 3
           union all select 'kraken', 'i-aaa', timestamp '2026-01-05 10:00:50 UTC', 0, 14, 1, 11, 1, false, 4
           union all select 'kraken', 'i-aaa', timestamp '2026-01-05 10:00:50 UTC', 0, 14, 2, 13, 1, false, 5
-          union all select 'kraken', 'i-aaa', timestamp '2026-01-05 10:02:00 UTC', 0, 15, 1, 20, 1, false, 6
+          union all select 'kraken', 'i-aaa', timestamp '2026-01-05 10:02:00 UTC', 0, 15, 1, 20.1234567, 1.12345678, false, 6
     expect:
       rows:
         - {venue: kraken, instrument_id: i-aaa, window_start: "2026-01-05 10:00:00 UTC", window_end: "2026-01-05 10:01:00 UTC", open: 12, high: 13, low: 10, close: 13, volume: 5, quote_volume: 58, trade_count: 4, first_trade_at: "2026-01-05 10:00:10 UTC", last_trade_at: "2026-01-05 10:00:50 UTC", through_load_seq: 6}
-        - {venue: kraken, instrument_id: i-aaa, window_start: "2026-01-05 10:02:00 UTC", window_end: "2026-01-05 10:03:00 UTC", open: 20, high: 20, low: 20, close: 20, volume: 1, quote_volume: 20, trade_count: 1, first_trade_at: "2026-01-05 10:02:00 UTC", last_trade_at: "2026-01-05 10:02:00 UTC", through_load_seq: 6}
+        - {venue: kraken, instrument_id: i-aaa, window_start: "2026-01-05 10:02:00 UTC", window_end: "2026-01-05 10:03:00 UTC", open: 20.1234567, high: 20.1234567, low: 20.1234567, close: 20.1234567, volume: 1.12345678, quote_volume: 22.607833866651426, trade_count: 1, first_trade_at: "2026-01-05 10:02:00 UTC", last_trade_at: "2026-01-05 10:02:00 UTC", through_load_seq: 6}
 
   - name: ohlcv_1m_recomputes_a_late_trades_window
     model: candles__ohlcv_1m
