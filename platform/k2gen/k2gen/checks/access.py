@@ -57,20 +57,30 @@ lists none), and each input O's model reads, O's policy for R is at least as str
 - row scope: if I scopes R to values V on column c, O scopes R to a subset of V, on a column
   declared to derive from I.c (`access.inherit-row-scope`).
 
+These three are all a policy holds (model.RolePolicy), so they are all "at least as strict"
+compares: more minutes on a column derived from the input's, every derived column masked or none,
+a subset of values on a column derived from the input's.
+
 **What a model reads** (A1 of the 2026-11-28 review: the port's list is the author's claim, and
 Trino lets a builder read every input port of its product): each `k2_input` target of O's model,
 and of each sibling model it reaches through `ref()`, read by `sql.model_reads`; an expression that
-module cannot name stands for every input port. One the port does not declare is
-`access.input-undeclared`, on the product file, naming the model, the input and the chain. One
-declared and never read is no finding: it only adds a floor.
+module cannot name stands for every input port. A registered transform (build `{code: name@major}`)
+is code k2gen does not read at all, so it reads every input port of its product: it is held to the
+policy of each and lists each in its port (plan 005: a registered transform as strict as any
+input). One the port does not declare is `access.input-undeclared`, on the product file, naming the
+model, the input and the chain. One declared and never read is no finding: it only adds a floor.
 
 A role I offers with no policy constrains nothing. **Derivation** is the column's ODCS
-`transformSourceObjects`, each entry `<contract id>.<column>` of an input. SQL does not tell it
-(a column may be computed from any other), so the conservative rule: where a policy needs a
-derivation the documents do not declare, the check does not guess but asks for it
+`transformSourceObjects`, each entry `<contract id>.<column>` of an input, or of a table of O's own
+product (gold from its silver, a column from another of its table), which the rules follow to the
+input columns that one derives from. SQL does not tell it (a column may be computed from any other),
+so the conservative rule: where a policy needs a derivation the documents do not declare, on O's
+column or on any own column on the way, the check does not guess but asks for it
 (`access.inherit-undeclared`): for a delay or a row scope, on the column of O that carries it; for
 a mask, on every column of O not masked for R, since any of them might be computed from the masked
-one. Not proven here: that O's delay column is never earlier than I's (for candles the window end,
+one. An entry naming no column of an input of O or of its product's tables is
+`access.lineage-unknown`: a misspelt entry would leave a column computed from a masked one shown.
+Not proven here: that O's delay column is never earlier than I's (for candles the window end,
 not its start). A declared derivation is the author's claim; ARCHITECTURE-V2 4.6 leaves that to a
 generated test. A product's own tables (silver from its bronze) are not inputs: no document states
 that derivation, and one owner writes both policies.
@@ -348,6 +358,10 @@ def _reads(product: _Product, contract: dict[str, Any], documents: Mapping[str, 
     sibling's through the product's own ref() chain included. An expression k2gen cannot read
     (sql.model_reads) stands for every input port of the product, all that Trino lets its builder
     read."""
+    if _build(contract) == "code":  # no code is read: its fence is every input port of its product
+        code = _props(contract)["build"]["code"]
+        return {p["contractId"]: f"build {{code: {code}}}, a registered transform k2gen cannot read, so any input port"
+                for p in product.doc.get("inputPorts", [])}
     here = f"models/{contract['name']}.sql"
     text = documents.get(f"{product.path}/{here}")
     if _build(contract) != "dbt" or text is None:
@@ -376,9 +390,44 @@ def _reads(product: _Product, contract: dict[str, Any], documents: Mapping[str, 
     return out
 
 
-def _derives(column: dict[str, Any]) -> set[str] | None:
+def _lineage(column: dict[str, Any], own: dict[str, dict[str, Any]], seen: frozenset[str] = frozenset()) -> set[str] | None:
+    """The input columns `column` derives from: its transformSourceObjects, an entry naming a
+    column of a table in `own` (its product's, its own table included) replaced by what that column
+    derives from. None, the safe side, when a column on the way declares no derivation, is not in
+    its table, or is reached twice (a cycle): the rules then ask for the derivation
+    (access.inherit-undeclared) rather than read part of one as all of it."""
     sources = column.get("transformSourceObjects")
-    return None if sources is None else set(sources)
+    if sources is None:
+        return None
+    out: set[str] = set()
+    for source in sources:
+        cid, _, name = source.rpartition(".")
+        if cid not in own:
+            out.add(source)
+            continue
+        found = next((c for c in _columns(own[cid]) if c["name"] == name), None)
+        derives = None if found is None or source in seen else _lineage(found, own, seen | {source})
+        if derives is None:
+            return None
+        out |= derives
+    return out
+
+
+def _unknown_lineage(path: str, o: dict[str, Any], derives_from: dict[str, dict[str, Any] | None]) -> list[Finding]:
+    """Each entry of O's transformSourceObjects naming no column of `derives_from`: O's inputs and
+    its product's tables, None for an input the set does not hold (docs' finding, not this one)."""
+    out = []
+    for column in _columns(o):
+        for source in column.get("transformSourceObjects", []):
+            cid, _, name = source.rpartition(".")
+            table = derives_from.get(cid)
+            if cid in derives_from and (table is None or name in {c["name"] for c in _columns(table)}):
+                continue
+            what = f"{cid} has no column {name}" if cid in derives_from else f"{cid} is neither an input of {o['id']} nor a table of its product"
+            out.append(_err("lineage-unknown", path,
+                            f"{o['id']}.{column['name']} derives from {source}, but {what}: a misspelt derivation leaves a column "
+                            f"computed from a masked one shown; name <contract id>.<column> of an input or of the product's own tables"))
+    return out
 
 
 def _inheritance(roles: dict[str, Any], products: dict[str, _Product], documents: Mapping[str, bytes]) -> list[Finding]:
@@ -386,9 +435,11 @@ def _inheritance(roles: dict[str, Any], products: dict[str, _Product], documents
     fences = {model.fence(p.name): p for p in products.values()}
     out = []
     for product in products.values():
+        own = {t["id"]: t for t in product.tables.values()}
         for path, o in product.tables.items():
-            columns = {c["name"]: c for c in _columns(o)}
+            lineage = {c["name"]: _lineage(c, own) for c in _columns(o)}
             declared, reads = _inputs(product, o), _reads(product, o, documents, fences)
+            out += _unknown_lineage(path, o, {**{i: contracts.get(i) for i in [*declared, *reads]}, **own})
             for input_id, chain in reads.items():
                 if input_id not in declared:
                     out.append(_err("input-undeclared", f"{product.path}/{model.V2_PRODUCT_FILE}",
@@ -412,30 +463,33 @@ def _inheritance(roles: dict[str, Any], products: dict[str, _Product], documents
                                         f"offering it here"))
                         continue
                     for floor in floors:
-                        out += _inherit(path, o, columns, role, mine, input_id, floor, _policies(i).get(floor, {}))
+                        out += _inherit(path, o, lineage, role, mine, input_id, floor, _policies(i).get(floor, {}))
     return out
 
 
-def _carrier(path: str, o: dict[str, Any], column: dict[str, Any] | None, role: str, kind: str, source: str) -> Finding | None:
+def _carrier(path: str, o: dict[str, Any], lineage: dict[str, set[str] | None], column: str, role: str, kind: str,
+             source: str) -> Finding | None:
     """None when `column` (O's column carrying the policy) is declared to derive from `source`."""
-    if column is None:
+    if column not in lineage:
         return None  # an unknown column is policy-column-unknown
-    derives = _derives(column)
+    derives = lineage[column]
     if derives is None:
         return _err("inherit-undeclared", path,
-                    f"{o['id']}'s {kind} for {role} is on {column['name']}, and k2gen cannot tell that it derives from {source}, "
-                    f"the input's {kind} column; declare transformSourceObjects: [{source}] on {column['name']}")
+                    f"{o['id']}'s {kind} for {role} is on {column}, and k2gen cannot tell that it derives from {source}, "
+                    f"the input's {kind} column; declare transformSourceObjects: [{source}] on {column}, and on each "
+                    f"column of its own product it names")
     if source not in derives:
         return _err(f"inherit-{'delay' if kind == 'delay' else 'row-scope'}", path,
-                    f"{o['id']}'s {kind} for {role} is on {column['name']}, which derives from {', '.join(sorted(derives))}, not from "
+                    f"{o['id']}'s {kind} for {role} is on {column}, which derives from {', '.join(sorted(derives))}, not from "
                     f"{source}, the input's {kind} column")
     return None
 
 
-def _inherit(path: str, o: dict[str, Any], columns: dict[str, dict[str, Any]], role: str, mine: dict[str, Any],
+def _inherit(path: str, o: dict[str, Any], lineage: dict[str, set[str] | None], role: str, mine: dict[str, Any],
              input_id: str, floor: str, theirs: dict[str, Any]) -> list[Finding]:
     """O's policy for `role` against `theirs`, I's policy for `floor` (the role itself, or a role
-    roles.yaml declares it within)."""
+    roles.yaml declares it within); `lineage` is each column of O to the input columns it derives
+    from (_lineage)."""
     out: list[Finding | None] = []
     if "delay" in theirs:
         need, source = theirs["delay"]["minutes"], f"{input_id}.{theirs['delay']['column']}"
@@ -444,7 +498,7 @@ def _inherit(path: str, o: dict[str, Any], columns: dict[str, dict[str, Any]], r
             out.append(_err("inherit-delay", path, f"{input_id} delays {floor} by {need} minutes on {source}; {o['id']} has {have} for "
                                                    f"{role}: delay it by at least {need} minutes on a column derived from {source}"))
         else:
-            out.append(_carrier(path, o, columns.get(mine["delay"]["column"]), role, "delay", source))
+            out.append(_carrier(path, o, lineage, mine["delay"]["column"], role, "delay", source))
     if "rowScope" in theirs:
         source, allowed = f"{input_id}.{theirs['rowScope']['column']}", theirs["rowScope"]["values"]
         extra = [v for v in mine["rowScope"]["values"] if v not in allowed] if "rowScope" in mine else None
@@ -453,17 +507,16 @@ def _inherit(path: str, o: dict[str, Any], columns: dict[str, dict[str, Any]], r
             out.append(_err("inherit-row-scope", path, f"{input_id} scopes {floor} to {allowed} on {source}; {o['id']} {have} for {role}: "
                                                        f"scope it to a subset of {allowed} on a column derived from {source}"))
         else:
-            out.append(_carrier(path, o, columns.get(mine["rowScope"]["column"]), role, "row scope", source))
+            out.append(_carrier(path, o, lineage, mine["rowScope"]["column"], role, "row scope", source))
     masked = {f"{input_id}.{x}" for x in theirs.get("mask", [])}
-    for name, column in columns.items() if masked else ():
+    for name, derives in lineage.items() if masked else ():
         if name in mine.get("mask", []):
             continue
-        derives = _derives(column)
         if derives is None:
             out.append(_err("inherit-undeclared", path,
                             f"{input_id} masks {', '.join(sorted(masked))} for {floor}, and k2gen cannot tell whether {o['id']}.{name} "
-                            f"is computed from it; declare transformSourceObjects on {name} (the input columns it derives from), "
-                            f"or mask {name} for {role}"))
+                            f"is computed from it; declare transformSourceObjects on {name} (the input columns it derives from, "
+                            f"and on each column of its own product it names), or mask {name} for {role}"))
         elif derives & masked:
             out.append(_err("inherit-mask", path, f"{o['id']}.{name} derives from {', '.join(sorted(derives & masked))}, which the "
                                                   f"input masks for {floor}; mask {name} for {role} on {o['id']}"))

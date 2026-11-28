@@ -197,6 +197,15 @@ cases:
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: partitioning, value: [station_id]}}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.read_at]}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/1/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.station_id]}
+  # lineage: what the inherit-* rules follow names real columns
+  - name: a derivation from a misspelt input column, which would leave a column computed from a masked one shown
+    code: access.lineage-unknown
+    changes:
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/2/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.operator_note, sensor-net.station-readings.silver_readings.statoin_id]}
+  - name: a derivation from a table the output neither reads nor shares a product with
+    code: access.lineage-unknown
+    changes:
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/1/transformSourceObjects, value: [sensor-net.station-readings.bronze_readings.station_id]}
   # coverage: tests/access/expectations.yaml
   - name: no read row for a role with a policy
     code: access.expectation-missing

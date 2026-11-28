@@ -18,7 +18,7 @@ CODES = {"principal-duplicate", "principal-collides", "role-undeclared", "policy
          "role-requirement-unmet", "grant-unknown-principal", "grant-unknown-role", "grant-role-not-offered", "grant-two-roles",
          "grant-to-platform", "inherit-role", "inherit-delay", "inherit-mask", "inherit-row-scope", "inherit-undeclared",
          "expectation-missing", "expectation-weak", "expectation-unknown-principal", "delay-type", "row-scope-unpartitioned",
-         "connector-role", "input-undeclared", "role-within-invalid"}
+         "connector-role", "input-undeclared", "role-within-invalid", "lineage-unknown"}
 SILVER = "contracts/sensor-net/station-readings/silver_readings.odcs.yaml"
 GOLD = "contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml"
 
@@ -132,17 +132,20 @@ def test_an_output_at_least_as_strict_on_every_dimension_passes() -> None:
     assert codes(changed(steps)) == set()
 
 
+# gold offers delayed_reader over silver's, which masks operator_note; readings derives from it, masked
+MASKED = [
+    {"file": SILVER, "set": "customProperties/6/value/delayed_reader",
+     "value": {"delay": {"column": "read_at", "minutes": 20}, "mask": ["operator_note"]}},
+    {"file": GOLD, "append": "roles", "value": {"role": "delayed_reader", "access": "read"}},
+    {"file": GOLD, "append": "customProperties", "value": {"property": "policies", "value": {"delayed_reader": {
+        "delay": {"column": "load_date", "minutes": 20}, "mask": ["readings"]}}}},
+    {"file": GOLD, "set": "schema/0/properties/0/physicalType", "value": "timestamp(6) with time zone"},
+    _derived(0, "read_at"), _derived(1, "station_id"), _derived(2, "operator_note"), _derived(3, "value"),
+]
+
+
 def test_a_masked_input_column_may_reach_the_output_masked() -> None:
-    steps = [
-        {"file": SILVER, "set": "customProperties/6/value/delayed_reader",
-         "value": {"delay": {"column": "read_at", "minutes": 20}, "mask": ["operator_note"]}},
-        {"file": GOLD, "append": "roles", "value": {"role": "delayed_reader", "access": "read"}},
-        {"file": GOLD, "append": "customProperties", "value": {"property": "policies", "value": {"delayed_reader": {
-            "delay": {"column": "load_date", "minutes": 20}, "mask": ["readings"]}}}},
-        {"file": GOLD, "set": "schema/0/properties/0/physicalType", "value": "timestamp(6) with time zone"},
-        _derived(0, "read_at"), _derived(1, "station_id"), _derived(2, "operator_note"), _derived(3, "value"),
-    ]
-    assert codes(changed(steps)) == set()
+    assert codes(changed(MASKED)) == set()
 
 
 def test_an_output_may_offer_a_role_within_one_its_input_offers() -> None:
@@ -282,6 +285,63 @@ def test_public_reader_within_full_reader_would_offer_internal_data_publicly() -
     assert codes(changed(steps)) == {"access.role-within-invalid"}
     assert codes(changed(steps[1:])) == {"access.inherit-role"}
     assert codes(changed([{"file": "contracts/access/roles.yaml", "set": "roles/full_reader/within", "value": ["public_reader"]}])) == set()
+
+
+def test_a_registered_transform_is_held_to_every_input_port() -> None:
+    """Plan 005: a registered transform as strict as any input. k2gen reads no code, so gold as a
+    transform reads every input port: over bronze, which its port omits and which offers no role,
+    it is refused twice, where the dbt model reading silver alone is no finding."""
+    code = {"file": GOLD, "set": "customProperties/1/value", "value": {"code": "daily_load@1"}}
+    assert codes(changed([code])) == set()
+    found = access.check(docset(changed([code, BRONZE_PORT])), None)
+    assert {f.code for f in found} == {"access.input-undeclared", "access.inherit-role"}, [f.message for f in found]
+    (undeclared,) = [f for f in found if f.code == "access.input-undeclared"]
+    assert "build {code: daily_load@1}, a registered transform k2gen cannot read" in undeclared.message
+
+
+WEEKLY = "contracts/ops-insight/daily-load/gold_weekly.odcs.yaml"
+
+
+def _weekly(masked: bool) -> set[str]:
+    """MASKED with a sibling of gold, gold_weekly, each column derived from gold's of its name,
+    delayed 20 minutes on load_date, readings masked or not: the inherit-* and lineage codes
+    `access.check` reports."""
+    documents = changed(MASKED)
+    weekly = model.parse(GOLD, documents[GOLD])
+    weekly |= {"id": "ops-insight.daily-load.gold_weekly", "name": "gold_weekly"}
+    weekly["schema"][0] |= {"id": "gold_weekly", "name": "gold_weekly", "physicalName": "daily_load.gold_weekly"}
+    for c in weekly["schema"][0]["properties"]:
+        c["transformSourceObjects"] = [f"ops-insight.daily-load.gold_daily_load.{c['name']}"]
+    if not masked:
+        del next(p for p in weekly["customProperties"] if p["property"] == "policies")["value"]["delayed_reader"]["mask"]
+    assert model.schema_errors("contract", weekly) == []
+    port = {"name": "gold_weekly", "version": "1.0.0", "contractId": "ops-insight.daily-load.gold_weekly",
+            "inputContracts": [{"id": "ops-insight.daily-load.gold_daily_load", "version": "1.0.0"}]}
+    documents = changed([{"file": WEEKLY, "text": yaml.safe_dump(weekly, sort_keys=False)},
+                         {"file": DAILY, "append": "outputPorts", "value": port}], documents)
+    return {c for c in codes(documents) if c.startswith(("access.inherit", "access.lineage"))}
+
+
+def test_a_column_derived_through_a_sibling_is_held_to_the_input_column_it_comes_from() -> None:
+    """Lineage naming the product's own table is followed to the input's columns: weekly's readings
+    come from silver's operator_note through gold's, so shown it is refused; weekly's delay on a
+    column from gold's load_date is on silver's read_at, so it passes."""
+    assert _weekly(masked=False) == {"access.inherit-mask"}
+    assert _weekly(masked=True) == set()
+
+
+def test_lineage_through_own_tables_is_none_where_any_step_declares_none() -> None:
+    """The safe side: a column on the way with no derivation, one its table lacks, or a cycle makes
+    the whole derivation undeclared (access.inherit-undeclared then asks for it), never partial."""
+    def table(**columns: list[str] | None) -> dict[str, Any]:
+        return {"schema": [{"properties": [{"name": n, **({} if s is None else {"transformSourceObjects": s})}
+                                           for n, s in columns.items()]}]}
+
+    own = {"d.p.a": table(x=["d.q.i.x"], y=None, z=["d.p.a.z"]),
+           "d.p.b": table(w=["d.p.a.x", "d.q.i.v"], u=["d.p.a.y", "d.q.i.v"], t=["d.p.a.nope"], s=["d.p.a.z"])}
+    column = {c["name"]: c for c in own["d.p.b"]["schema"][0]["properties"]}
+    assert access._lineage(column["w"], own) == {"d.q.i.x", "d.q.i.v"}
+    assert [access._lineage(column[n], own) for n in ("u", "t", "s")] == [None, None, None]
 
 
 ENRICHED = FIXTURES / "enriched"
