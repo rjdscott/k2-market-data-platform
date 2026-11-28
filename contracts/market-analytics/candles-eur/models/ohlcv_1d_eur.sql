@@ -22,13 +22,15 @@
 -- paused (its port's whenAbsent empty) turn only those days rate_missing; the next build with the
 -- rates back rewrites them. Older rows keep what they were built with; make rebuild recomputes all.
 --
--- Decimal typing (to prove in the slot, with the query in the step's report): Trino types a
--- quotient of decimal(p1,s1) by decimal(p2,s2) as decimal(min(38, p1 + s2 + max(0, s2 - s1)),
--- max(s1, s2)). The prices are decimal(38,18) and eur_rate decimal(20,10), so each price is cast to
--- decimal(28,18) first: 28 + 10 is 38, so the quotient is decimal(38,18), the contract's type, every
--- fractional digit kept and the last rounded half up. Uncast, it would need 48 digits, past the 38
--- where Trino 484 cut a decimal product's scale to 6 on live (ohlcv_1m's quote_volume). A price of
--- ten integer digits or more fails the cast, and the build, rather than round.
+-- Decimal typing: Trino types a quotient of decimal(p1,s1) by decimal(p2,s2) with scale
+-- max(s1, s2) while p1 + s2 + max(0, s2 - s1) fits in 38 digits, and cuts the scale past that.
+-- The prices are decimal(38,18) and eur_rate decimal(20,10), so each price is cast to
+-- decimal(28,18) first: 28 + 10 is 38, and the quotient is decimal(38,18), the contract's type,
+-- its last digit rounded half up. Measured on Trino 484 (2026-11-29, a throwaway lake):
+-- typeof(decimal(28,18) / decimal(20,10)) is decimal(38,18), and 12400.5 / 1.2345678901 is
+-- 10044.405090590489512036; uncast, decimal(38,18) / decimal(20,10) is decimal(38,8), every
+-- quotient silently rounded to 8 digits. A price of ten integer digits or more fails the cast,
+-- and the build, rather than round.
 {{ config(materialized='incremental') }}
 with candles as (
   select c.venue, c.instrument_id, c.window_start, c.window_end, c.open, c.high, c.low, c.close

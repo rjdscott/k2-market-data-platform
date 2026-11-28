@@ -7,14 +7,15 @@
 -- is stated, not passed off as a fixing); a null leg nulls it. A table rebuilt whole on every run:
 -- some thirty currencies make about a thousand pairs a day.
 --
--- Decimal typing (to prove in the slot, with the query in the step's report): Trino types a
--- quotient of decimal(p1,s1) by decimal(p2,s2) as decimal(min(38, p1 + s2 + max(0, s2 - s1)),
--- max(s1, s2)). Both legs are decimal(20,10), so the quote leg is cast to decimal(28,18) first:
--- 28 + 10 is 38, and the quotient is decimal(38,18), the contract's type, its last digit rounded
--- half up. Uncast it would be decimal(30,10), whose ten fractional digits leave a cross of two
--- far-apart currencies few significant ones; wider operands would pass 38, where Trino 484 cut a
--- decimal product's scale to 6 on live. The gold contract holds a rate to ten integer digits,
--- which the cast keeps.
+-- Decimal typing: Trino types a quotient of decimal(p1,s1) by decimal(p2,s2) with scale
+-- max(s1, s2) while p1 + s2 + max(0, s2 - s1) fits in 38 digits, and cuts the scale past that.
+-- Both legs are decimal(20,10), so the quote leg is cast to decimal(28,18) first: 28 + 10 is 38,
+-- and the quotient is decimal(38,18), the contract's type, its last digit rounded half up.
+-- Measured on Trino 484 (2026-11-29, a throwaway lake): typeof(decimal(28,18) / decimal(20,10))
+-- is decimal(38,18), and 2 / 1.2345678901 is 1.620000014610780132; a decimal(38,18) dividend
+-- instead gives decimal(38,8). Uncast, the scale would be the legs' ten digits, which leave a
+-- cross of two far-apart currencies few significant ones. The gold contract holds a rate to ten
+-- integer digits, which the cast keeps.
 {{ config(materialized='table') }}
 with gold as (
   select g.rate_date, g.currency, g.rate, g.is_carried, g.carried_days, g.rate_available_at

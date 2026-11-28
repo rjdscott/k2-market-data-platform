@@ -6,9 +6,9 @@
 #
 # Exact decimals: the first test's legs have up to 10 fractional digits, and each expected cross
 # was computed exactly (Python decimal, 100 digits, quantized half up to 18 places). A quotient
-# whose scale Trino cut (to 6, as it cut a product on live, or to the legs' 10) or truncated instead
-# of rounding (BBB to AAA, to EUR and to CCC, and CCC to AAA and to EUR round up at the 18th digit)
-# fails it.
+# whose scale Trino cut (to 8, as it types decimal(38,18) / decimal(20,10), or to the legs' 10) or
+# truncated instead of rounding (BBB to AAA, to EUR and to CCC, and CCC to AAA and to EUR round up
+# at the 18th digit) fails it.
 unit_tests:
   - name: fx_rates_daily_crosses_every_ordered_pair_from_its_euro_legs
     model: fx_crosses__fx_rates_daily  # the dbt name, <fence>__<table> (k2gen.model.dbt_model)

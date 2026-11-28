@@ -7,8 +7,9 @@
 #
 # Exact decimals: the i-aaa row of the first test has prices of 18 and rates of 10 fractional
 # digits, and each expected euro value was computed exactly (Python decimal, 100 digits, quantized
-# half up to 18 places). A quotient whose scale Trino cut (to 6, as it cut a product on live) or
-# truncated instead of rounding (high_eur and close_eur round up at the 18th digit) fails it.
+# half up to 18 places). A quotient whose scale Trino cut (to 8, as it types an uncast
+# decimal(38,18) / decimal(20,10)) or truncated instead of rounding (high_eur and close_eur round
+# up at the 18th digit) fails it.
 unit_tests:
   - name: ohlcv_1d_eur_values_each_quote_by_the_newest_rate_known_at_window_end
     model: candles_eur__ohlcv_1d_eur  # the dbt name, <fence>__<table> (k2gen.model.dbt_model)
@@ -110,12 +111,17 @@ unit_tests:
     model: candles_eur__ohlcv_1d_eur
     description: >-
       An incremental run: the newest candle is 12 January, so the run rewrites 6 to 12 January,
-      and 5 January, exactly seven days before, is not touched. The ECB input is absent (paused),
-      read as zero rows: the euro quote is still valued, AAA is rate_missing.
+      and 5 January, exactly seven days before, is not touched: its row, built before, is not in
+      what the run hands the MERGE. The ECB input is absent (paused), read as zero rows: the euro
+      quote is still valued, AAA is rate_missing.
     overrides:
       macros:
         is_incremental: true  # a later run: the table exists
     given:
+      - input: this  # the table as an earlier build left it; dbt requires it of an incremental run's test
+        format: sql
+        rows: |
+          select cast('kraken' as varchar) as venue, cast('i-eee' as varchar) as instrument_id, cast(timestamp '2026-01-05 00:00:00 UTC' as timestamp(6) with time zone) as window_start, cast(timestamp '2026-01-06 00:00:00 UTC' as timestamp(6) with time zone) as window_end, cast('EUR' as varchar) as quote_asset, cast('EUR' as varchar) as quote_currency, cast(null as date) as rate_date, cast(1 as decimal(20, 10)) as eur_rate, cast(5 as decimal(38, 18)) as open_eur, cast(5 as decimal(38, 18)) as high_eur, cast(5 as decimal(38, 18)) as low_eur, cast(5 as decimal(38, 18)) as close_eur, false as rate_missing
       - input: source('candles', 'ohlcv_1d')
         format: sql
         rows: |
