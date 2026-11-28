@@ -1,12 +1,12 @@
 {
   "catalogs": [
     {
-      "user": "pub_ecb_fx_rates",
+      "user": "pub_ecb_fx_rates|pub_fx_crosses",
       "catalog": "fx_reference",
       "allow": "all"
     },
     {
-      "user": "dbt_ecb_fx_rates|pub_ecb_fx_rates|svc\\.platform",
+      "user": "dbt_ecb_fx_rates|dbt_fx_crosses|pub_ecb_fx_rates|pub_fx_crosses|svc\\.platform",
       "catalog": "fx_reference_build",
       "allow": "all"
     },
@@ -51,7 +51,7 @@
       "allow": "all"
     },
     {
-      "user": "dbt_candles_eur|dbt_quality_results|svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
+      "user": "dbt_candles_eur|dbt_fx_crosses|dbt_quality_results|svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
       "catalog": "fx_reference",
       "allow": "read-only"
     },
@@ -81,12 +81,12 @@
       "allow": "read-only"
     },
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master|svc\\.platform",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master|svc\\.platform",
       "catalog": "system",
       "allow": "read-only"
     },
     {
-      "group": "ecb_fx_rates__full_reader",
+      "group": "ecb_fx_rates__full_reader|fx_crosses__full_reader",
       "catalog": "fx_reference",
       "allow": "read-only"
     },
@@ -111,7 +111,7 @@
       "allow": "read-only"
     },
     {
-      "group": "access_canary__delayed_reader|access_canary__full_reader|access_canary__public_reader|calendars__full_reader|candles__delayed_reader|candles__full_reader|candles_eur__delayed_reader|candles_eur__full_reader|canonical_trades__delayed_reader|canonical_trades__full_reader|currency_master__full_reader|ecb_fx_rates__full_reader|kraken_instruments__full_reader|kraken_trades__delayed_reader|kraken_trades__full_reader|security_master__full_reader",
+      "group": "access_canary__delayed_reader|access_canary__full_reader|access_canary__public_reader|calendars__full_reader|candles__delayed_reader|candles__full_reader|candles_eur__delayed_reader|candles_eur__full_reader|canonical_trades__delayed_reader|canonical_trades__full_reader|currency_master__full_reader|ecb_fx_rates__full_reader|fx_crosses__full_reader|kraken_instruments__full_reader|kraken_trades__delayed_reader|kraken_trades__full_reader|security_master__full_reader",
       "catalog": "system",
       "allow": "read-only"
     },
@@ -131,6 +131,18 @@
       "user": "pub_ecb_fx_rates",
       "catalog": "fx_reference_build",
       "schema": "ecb_fx_rates",
+      "owner": true
+    },
+    {
+      "user": "dbt_fx_crosses",
+      "catalog": "fx_reference_build",
+      "schema": "fx_crosses__base",
+      "owner": true
+    },
+    {
+      "user": "pub_fx_crosses",
+      "catalog": "fx_reference_build",
+      "schema": "fx_crosses",
       "owner": true
     },
     {
@@ -271,7 +283,7 @@
     {
       "user": "svc\\.platform",
       "catalog": "fx_reference_build",
-      "schema": "ecb_fx_rates__base",
+      "schema": "ecb_fx_rates__base|fx_crosses__base",
       "privileges": [
         "SELECT"
       ]
@@ -309,7 +321,7 @@
       ]
     },
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master",
       "catalog": "system",
       "schema": "metadata",
       "table": "analyze_properties|catalogs|column_properties|materialized_view_properties|materialized_views|schema_properties|table_comments|table_properties",
@@ -318,7 +330,7 @@
       ]
     },
     {
-      "group": "access_canary__delayed_reader|access_canary__full_reader|access_canary__public_reader|calendars__full_reader|candles__delayed_reader|candles__full_reader|candles_eur__delayed_reader|candles_eur__full_reader|canonical_trades__delayed_reader|canonical_trades__full_reader|currency_master__full_reader|ecb_fx_rates__full_reader|kraken_instruments__full_reader|kraken_trades__delayed_reader|kraken_trades__full_reader|security_master__full_reader",
+      "group": "access_canary__delayed_reader|access_canary__full_reader|access_canary__public_reader|calendars__full_reader|candles__delayed_reader|candles__full_reader|candles_eur__delayed_reader|candles_eur__full_reader|canonical_trades__delayed_reader|canonical_trades__full_reader|currency_master__full_reader|ecb_fx_rates__full_reader|fx_crosses__full_reader|kraken_instruments__full_reader|kraken_trades__delayed_reader|kraken_trades__full_reader|security_master__full_reader",
       "catalog": "system",
       "schema": "jdbc",
       "table": "attributes|catalogs|columns|procedure_columns|procedures|pseudo_columns|schemas|super_tables|super_types|table_types|tables|types|udts",
@@ -327,7 +339,7 @@
       ]
     },
     {
-      "group": "access_canary__delayed_reader|access_canary__full_reader|access_canary__public_reader|calendars__full_reader|candles__delayed_reader|candles__full_reader|candles_eur__delayed_reader|candles_eur__full_reader|canonical_trades__delayed_reader|canonical_trades__full_reader|currency_master__full_reader|ecb_fx_rates__full_reader|kraken_instruments__full_reader|kraken_trades__delayed_reader|kraken_trades__full_reader|security_master__full_reader",
+      "group": "access_canary__delayed_reader|access_canary__full_reader|access_canary__public_reader|calendars__full_reader|candles__delayed_reader|candles__full_reader|candles_eur__delayed_reader|candles_eur__full_reader|canonical_trades__delayed_reader|canonical_trades__full_reader|currency_master__full_reader|ecb_fx_rates__full_reader|fx_crosses__full_reader|kraken_instruments__full_reader|kraken_trades__delayed_reader|kraken_trades__full_reader|security_master__full_reader",
       "catalog": "system",
       "schema": "metadata",
       "table": "analyze_properties|catalogs|column_properties|materialized_view_properties|materialized_views|schema_properties|table_comments|table_properties",
@@ -386,6 +398,47 @@
       ]
     },
     {
+      "user": "dbt_fx_crosses",
+      "catalog": "fx_reference_build",
+      "schema": "fx_crosses__base",
+      "privileges": [
+        "SELECT",
+        "INSERT",
+        "DELETE",
+        "UPDATE",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "dbt_fx_crosses",
+      "catalog": "fx_reference",
+      "schema": "ecb_fx_rates__base",
+      "table": "gold_eur_rates_daily",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "pub_fx_crosses",
+      "catalog": "fx_reference_build",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_fx_crosses",
+      "catalog": "fx_reference",
+      "schema": "fx_crosses__base",
+      "table": "fx_rates_daily|fx_rates_daily\\$refs",
+      "privileges": [
+        "SELECT",
+        "GRANT_SELECT"
+      ]
+    },
+    {
       "user": "dbt_access_canary",
       "catalog": "governance_build",
       "schema": "access_canary__base",
@@ -433,6 +486,15 @@
       "user": "dbt_quality_results",
       "catalog": "fx_reference",
       "schema": "ecb_fx_rates__base",
+      "table": "dq_test_results",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "dbt_quality_results",
+      "catalog": "fx_reference",
+      "schema": "fx_crosses__base",
       "table": "dq_test_results",
       "privileges": [
         "SELECT"
@@ -1007,6 +1069,15 @@
     },
     {
       "user": "svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
+      "catalog": "fx_reference",
+      "schema": "fx_crosses__base",
+      "table": "fx_rates_daily\\$refs",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
       "catalog": "governance",
       "schema": "access_canary__base",
       "table": "events\\$refs",
@@ -1208,6 +1279,15 @@
       "catalog": "fx_reference",
       "schema": "ecb_fx_rates",
       "table": "gold_eur_rates_daily",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "fx_crosses__full_reader",
+      "catalog": "fx_reference",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily",
       "privileges": [
         "SELECT"
       ]
@@ -1489,7 +1569,7 @@
   ],
   "system_session_properties": [
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_kraken_instruments|pub_kraken_trades|pub_quality_results|pub_security_master|svc\\.catalog|svc\\.platform|svc\\.runs",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_quality_results|pub_security_master|svc\\.catalog|svc\\.platform|svc\\.runs",
       "allow": true
     }
   ],
@@ -1499,7 +1579,7 @@
       "allow": true
     },
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_kraken_instruments|pub_kraken_trades|pub_quality_results|pub_security_master|svc\\.catalog|svc\\.runs",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_quality_results|pub_security_master|svc\\.catalog|svc\\.runs",
       "property": "statistics_enabled",
       "allow": true
     }
@@ -1514,7 +1594,7 @@
       ]
     },
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master|k2_release_000000000000|p\\.analyst\\-a|p\\.canary\\-delayed|p\\.canary\\-full|p\\.canary\\-scoped|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_kraken_instruments|pub_kraken_trades|pub_quality_results|pub_security_master|svc\\.api|svc\\.catalog|svc\\.operator|svc\\.partner\\-dashboard|svc\\.runs",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master|k2_release_000000000000|p\\.analyst\\-a|p\\.canary\\-delayed|p\\.canary\\-full|p\\.canary\\-scoped|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_quality_results|pub_security_master|svc\\.api|svc\\.catalog|svc\\.operator|svc\\.partner\\-dashboard|svc\\.runs",
       "allow": [
         "execute"
       ]

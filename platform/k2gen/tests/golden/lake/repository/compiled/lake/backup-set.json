@@ -31,6 +31,12 @@
       "kind": "table",
       "mode": "rebuild",
       "ref": "audited",
+      "table": "fx_reference.fx_crosses__base.fx_rates_daily"
+    },
+    {
+      "kind": "table",
+      "mode": "rebuild",
+      "ref": "audited",
       "table": "governance.access_canary__base.events"
     },
     {

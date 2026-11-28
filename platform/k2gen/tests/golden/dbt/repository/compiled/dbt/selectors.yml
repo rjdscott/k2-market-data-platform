@@ -6,6 +6,12 @@ selectors:
   definition:
     method: fqn
     value: k2.fx_reference.ecb_fx_rates
+- name: fx_crosses
+  description: 'fx-reference.fx-crosses: its seeds and models, with their tests and unit tests; built as dbt_fx_crosses (the
+    wrapper''s dbt build --selector).'
+  definition:
+    method: fqn
+    value: k2.fx_reference.fx_crosses
 - name: access_canary
   description: 'governance.access-canary: its seeds and models, with their tests and unit tests; built as dbt_access_canary
     (the wrapper''s dbt build --selector).'

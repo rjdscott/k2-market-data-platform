@@ -12,7 +12,9 @@
       "name": "fx_reference",
       "namespaces": [
         "ecb_fx_rates",
-        "ecb_fx_rates__base"
+        "ecb_fx_rates__base",
+        "fx_crosses",
+        "fx_crosses__base"
       ],
       "remoteSigningEnabled": false
     },

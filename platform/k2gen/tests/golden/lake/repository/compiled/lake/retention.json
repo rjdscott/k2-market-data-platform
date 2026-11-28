@@ -1,6 +1,7 @@
 {
   "fx_reference.ecb_fx_rates__base.gold_eur_rates_daily": 7,
   "fx_reference.ecb_fx_rates__base.silver_rates": 7,
+  "fx_reference.fx_crosses__base.fx_rates_daily": 7,
   "governance.access_canary__base.event_offsets": 7,
   "governance.access_canary__base.events": 1,
   "governance.quality_results__base.test_results": 7,

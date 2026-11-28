@@ -1,0 +1,82 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: fx-reference.fx-crosses.fx_rates_daily
+name: fx_rates_daily
+version: 1.0.0
+domain: fx-reference
+description:
+  purpose: >-
+    One row per TARGET day and ordered pair of distinct currencies that both have a row of
+    fx-reference.ecb-fx-rates.gold_eur_rates_daily that day, the euro included on every day: the
+    cross from their two euro legs, whether a leg was carried, and when both could first be known.
+  limitations: >-
+    A cross is this product's quotient of two ECB reference rates, not an ECB fixing: is_carried
+    and carried_days state the carried legs, as the ECB's terms require of modified data. Reuse
+    cites the ECB as the source and keeps those two columns.
+team:
+  name: fx-reference-team
+schema:
+  - id: fx_rates_daily
+    name: fx_rates_daily
+    physicalName: fx_crosses.fx_rates_daily
+    physicalType: table
+    properties:
+      - name: rate_date
+        physicalType: date
+        transformSourceObjects: [fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate_date]
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 1
+        description: A TARGET day of the ECB product; no weekend or TARGET holiday has a row.
+        customProperties:
+          - property: time
+            value: event
+      - name: base_currency
+        physicalType: varchar
+        transformSourceObjects: [fx-reference.ecb-fx-rates.gold_eur_rates_daily.currency]
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 2
+        description: The currency one unit of which rate prices, an ISO 4217 code; EUR for the euro.
+      - name: quote_currency
+        physicalType: varchar
+        transformSourceObjects: [fx-reference.ecb-fx-rates.gold_eur_rates_daily.currency]
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 3
+        description: The currency rate is in, an ISO 4217 code, never base_currency; EUR for the euro.
+      - name: rate
+        physicalType: decimal(38,18)
+        transformSourceObjects: [fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate]
+        description: >-
+          Units of quote_currency per one unit of base_currency: the quote's euro rate divided by
+          the base's (a euro leg is 1), rounded half up to 18 fractional digits; null when either
+          leg's rate is null.
+      - name: is_carried
+        physicalType: boolean
+        transformSourceObjects: [fx-reference.ecb-fx-rates.gold_eur_rates_daily.is_carried, fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate]
+        required: true
+        description: True when either leg is an earlier day's fixing the ECB product carried to this day; false when rate is null.
+      - name: carried_days
+        physicalType: integer
+        transformSourceObjects: [fx-reference.ecb-fx-rates.gold_eur_rates_daily.carried_days]
+        description: >-
+          The greater of the two legs' TARGET days since their currency's last published fixing (a
+          euro leg's is 0): 0 when both are published that day, 1 to 5 while either is carried, 6
+          or more when rate is null.
+      - name: rate_available_at
+        physicalType: timestamp(6) with time zone
+        transformSourceObjects: [fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate_available_at, fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate]
+        description: >-
+          When the cross could first be used, in UTC: the later of its two legs' rate_available_at,
+          a euro leg's never later than the other's. Null when rate is null.
+roles:
+  - role: full_reader  # every row and column, no policy; held by nobody yet (grants.yaml)
+    access: read
+customProperties:
+  - property: layer
+    value: gold
+  - property: build
+    value: dbt
+  - property: backup
+    value: rebuild  # rebuilt from the ECB product's gold table on every run

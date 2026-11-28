@@ -1,0 +1,122 @@
+{
+  "id": "fx-reference.fx-crosses",
+  "name": "fx-crosses",
+  "domain": "fx-reference",
+  "version": "1.0.0",
+  "status": "active",
+  "type": "consumerAligned",
+  "owner": "fx-reference-team",
+  "purpose": "How many units of one currency one unit of another is worth on each TARGET day, for every ordered pair of the currencies the ECB fixes and the euro: the quote currency's euro rate divided by the base currency's, both from the ECB's reference rates.",
+  "limitations": "Computed by this product from the ECB's euro reference rates, not published by the ECB: a cross is the quotient of two fixings, rounded half up to 18 fractional digits, not a market rate. Where either leg is a rate the ECB product carried from an earlier day, the cross is carried too (is_carried, carried_days), and is null once either leg is more than five TARGET days old. The ECB's terms (fx-reference.ecb-fx-rates) apply: cite \"Source: European Central Bank\", keep is_carried and carried_days, and say the crosses and carried rows are not ECB fixings. The ECB discourages using its rates for transactions: do not price, settle or trade with these.",
+  "usage": "Read fx_reference.fx_crosses.fx_rates_daily, keyed by (rate_date, base_currency, quote_currency): rate is quote units per one base unit, so the euro in US dollars is base EUR, quote USD. Join on rate_available_at, not rate_date, to use a cross only once both legs were published.",
+  "issued": "2026-01-01T00:00:00Z",
+  "periodicity": "50 15 * * 1-5",
+  "productFile": "documents/contracts/fx-reference/fx-crosses/product.odps.yaml",
+  "inputs": [
+    {
+      "contractId": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+      "version": "1.1.0",
+      "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily",
+      "required": true,
+      "maxLagMinutes": 7200
+    }
+  ],
+  "outputs": [
+    {
+      "contractId": "fx-reference.fx-crosses.fx_rates_daily",
+      "relation": "fx_reference.fx_crosses.fx_rates_daily",
+      "build": "dbt",
+      "testedRef": "audited",
+      "contractFile": "documents/contracts/fx-reference/fx-crosses/fx_rates_daily.odcs.yaml",
+      "layer": "gold",
+      "version": "1.0.0",
+      "purpose": "One row per TARGET day and ordered pair of distinct currencies that both have a row of fx-reference.ecb-fx-rates.gold_eur_rates_daily that day, the euro included on every day: the cross from their two euro legs, whether a leg was carried, and when both could first be known.",
+      "columns": [
+        {
+          "name": "rate_date",
+          "type": "date",
+          "required": true,
+          "primaryKey": true,
+          "description": "A TARGET day of the ECB product; no weekend or TARGET holiday has a row.",
+          "time": "event",
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "base_currency",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": true,
+          "description": "The currency one unit of which rate prices, an ISO 4217 code; EUR for the euro.",
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "quote_currency",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": true,
+          "description": "The currency rate is in, an ISO 4217 code, never base_currency; EUR for the euro.",
+          "primaryKeyPosition": 3
+        },
+        {
+          "name": "rate",
+          "type": "decimal(38,18)",
+          "required": false,
+          "primaryKey": false,
+          "description": "Units of quote_currency per one unit of base_currency: the quote's euro rate divided by the base's (a euro leg is 1), rounded half up to 18 fractional digits; null when either leg's rate is null."
+        },
+        {
+          "name": "is_carried",
+          "type": "boolean",
+          "required": true,
+          "primaryKey": false,
+          "description": "True when either leg is an earlier day's fixing the ECB product carried to this day; false when rate is null."
+        },
+        {
+          "name": "carried_days",
+          "type": "integer",
+          "required": false,
+          "primaryKey": false,
+          "description": "The greater of the two legs' TARGET days since their currency's last published fixing (a euro leg's is 0): 0 when both are published that day, 1 to 5 while either is carried, 6 or more when rate is null."
+        },
+        {
+          "name": "rate_available_at",
+          "type": "timestamp(6) with time zone",
+          "required": false,
+          "primaryKey": false,
+          "description": "When the cross could first be used, in UTC: the later of its two legs' rate_available_at, a euro leg's never later than the other's. Null when rate is null."
+        }
+      ],
+      "retentionDays": null,
+      "roles": [
+        {
+          "role": "full_reader",
+          "inWords": "every row and column"
+        }
+      ],
+      "readers": [],
+      "dbtDocs": "dbt-docs/#!/model/model.k2.fx_crosses__fx_rates_daily"
+    }
+  ],
+  "joinKeys": [],
+  "lineage": {
+    "nodes": [
+      {
+        "id": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+        "product": "fx-reference.ecb-fx-rates",
+        "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily"
+      },
+      {
+        "id": "fx-reference.fx-crosses.fx_rates_daily",
+        "product": "fx-reference.fx-crosses",
+        "relation": "fx_reference.fx_crosses.fx_rates_daily"
+      }
+    ],
+    "edges": [
+      {
+        "from": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+        "to": "fx-reference.fx-crosses.fx_rates_daily"
+      }
+    ]
+  },
+  "tag": "v3.0.0-alpha.3-rc.1"
+}

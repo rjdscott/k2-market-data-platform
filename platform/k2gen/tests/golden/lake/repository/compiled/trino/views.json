@@ -25,6 +25,20 @@
       "relation": "fx_reference.ecb_fx_rates.silver_rates"
     },
     {
+      "base": "fx_reference.fx_crosses__base.fx_rates_daily",
+      "columns": [
+        "rate_date",
+        "base_currency",
+        "quote_currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_fx_crosses",
+      "relation": "fx_reference.fx_crosses.fx_rates_daily"
+    },
+    {
       "base": "governance.access_canary__base.events",
       "columns": [
         "id",

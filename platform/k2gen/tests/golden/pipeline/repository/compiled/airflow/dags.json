@@ -107,6 +107,20 @@
       ]
     },
     {
+      "dagId": "fx_crosses",
+      "pipeline": "compiled/products/fx-reference.fx-crosses/pipeline.json",
+      "product": "fx-reference.fx-crosses",
+      "schedule": "50 15 * * 1-5",
+      "status": "active",
+      "tasks": [
+        "resolve",
+        "build",
+        "expire",
+        "record",
+        "maintain"
+      ]
+    },
+    {
       "dagId": "kraken_instruments",
       "pipeline": "compiled/products/market-capture.kraken-instruments/pipeline.json",
       "product": "market-capture.kraken-instruments",

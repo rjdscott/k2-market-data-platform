@@ -12,6 +12,10 @@ select cast(null as varchar) as "product_id", cast(null as varchar) as "run_id",
 union all
 select 'fx-reference.ecb-fx-rates' as "product_id", "run_id", "dbt_invocation_id", "release_id", "run_started_at", "writer", "unique_id", "test_name", "tested", "status", "failures", "execution_time", "message" from "fx_reference"."ecb_fx_rates__base"."dq_test_results" where "writer" = 'dbt_ecb_fx_rates'
 {%- endif %}
+{%- if k2_test_results_exist('fx_reference', 'fx_crosses__base') %}
+union all
+select 'fx-reference.fx-crosses' as "product_id", "run_id", "dbt_invocation_id", "release_id", "run_started_at", "writer", "unique_id", "test_name", "tested", "status", "failures", "execution_time", "message" from "fx_reference"."fx_crosses__base"."dq_test_results" where "writer" = 'dbt_fx_crosses'
+{%- endif %}
 {%- if k2_test_results_exist('governance', 'access_canary__base') %}
 union all
 select 'governance.access-canary' as "product_id", "run_id", "dbt_invocation_id", "release_id", "run_started_at", "writer", "unique_id", "test_name", "tested", "status", "failures", "execution_time", "message" from "governance"."access_canary__base"."dq_test_results" where "writer" = 'dbt_access_canary'

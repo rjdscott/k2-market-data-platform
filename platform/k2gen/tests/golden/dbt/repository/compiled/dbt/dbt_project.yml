@@ -44,6 +44,9 @@ models:
       ecb_fx_rates:
         +database: fx_reference_build
         +schema: ecb_fx_rates__base
+      fx_crosses:
+        +database: fx_reference_build
+        +schema: fx_crosses__base
     governance:
       access_canary:
         +database: governance_build
