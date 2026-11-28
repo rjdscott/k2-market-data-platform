@@ -129,3 +129,5 @@ make check-docs
 A unit test covers a trade earlier than its symbol's first fetch, which must still resolve
 through the version that opens at `1970-01-01`. The soak's benchmark document carries the
 command for every number it publishes.
+
+_Phase 004 landed 2026-11-29, tag `v3.0.0-alpha.6`. Where it differs from the text above: the 48-hour soak is not this tag's gate (the owner moved it to the beta gate on 2026-11-29: one formal soak there; the five DAGs ran on the live stack from 2026-11-28 with no failed run). No principal is granted any Kraken-derived product until the venue's terms are recorded, so the delayed reader is proven by the access canary's rule of the same shape. A restore after the loss of the host is unproven (`LAKEKEEPER_ENCRYPTION_KEY` is not backed up yet). Landing rows are never expired. The restore drill, the rebuilds and both parity checks ran on the live stack; what they found is in `docs/audits/2026-11-29-phase-004-kraken-chain.md` (E3 to E6)._

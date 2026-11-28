@@ -26,8 +26,8 @@ and reaches Airflow and Spark by `docker exec`.
 
 | # | Task | Target | Measured |
 |---|------|--------|----------|
-| 1 | Rebuild a product | none set | throwaway (group d); live, rc.4, 2026-11-28: candles, a dbt product, 44 s; a Kafka product not yet on live, its restage at live size unmeasured |
-| 2 | The products a restore left for rebuild | none set | throwaway only (`restore-path.sh` claim 17); live: not yet |
+| 1 | Rebuild a product | none set | throwaway (group d); live, rc.4, 2026-11-28: candles, a dbt product, 44 s; kraken-trades, a Kafka product, after the restore drill: 127 s, its whole landing restaged |
+| 2 | The products a restore left for rebuild | none set | throwaway (`restore-path.sh` claim 17); live, 2026-11-28, after the drill, in its printed order: access-canary 30 s, kraken-trades 127 s, canonical-trades 32 s, candles 62 s, quality-results 32 s (`date` around each command) |
 | 3 | A rebuild that failed, or was killed | < 5 min | throwaway only (group d claims 3 and 4); live: not yet |
 
 ---
@@ -153,7 +153,7 @@ rebuild` runs over that hold, and only once every product upstream of it that th
 rebuilt. Its full refresh passed, the restore hold is released too, and the DAG unpaused if the
 restore paused it and no other hold is open.
 
-**Recovery**, in the order `make restore` printed, not yet run on the live stack:
+**Recovery**, in the order `make restore` printed, run on the live stack 2026-11-28. A product whose own dbt output the restore recreated empty (access-canary's `events`, quality-results' `test_results`) needs a release from `v3.0.0-alpha.6-rc.6` on: an earlier wrapper refuses it (`tag None and newest audited run record <id> differ, and no unfinished run explains it`), and the fixed one says `reconcile <table>: no snapshot and no tag, its audited record <id> names one that is gone; this full refresh rebuilds it`:
 
 ```bash
 make rebuild PRODUCT=market-capture.kraken-trades

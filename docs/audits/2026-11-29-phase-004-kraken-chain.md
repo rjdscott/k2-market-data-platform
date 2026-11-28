@@ -179,3 +179,26 @@ Run by the orchestrator on the stack after this audit:
 - Still not run on the live stack: `make restore`, `make restore-drill` (after the soak), `make rebuild`
   of a Kafka product.
 
+### The restore drill on the live stack (2026-11-28 UTC, appended)
+
+Run by the orchestrator, on rc.4, after the owner moved the 48-hour soak to the beta gate (2026-11-29):
+
+- `make restore-drill` refused twice, as designed, while the five-minute DAGs ran (a run record written
+  after the backup began). With every DAG paused and drained and a fresh `make backup && make
+  backup-verify`: `drill: damage done in 10.4 s: the catalog database emptied; 18 location(s) emptied`,
+  `restore: the audited tags equal the run records; 0 pending, 3 table(s) recreated`, `restore: OK in
+  60.3 s`, `drill: restore passed in 60.3 s (checks, damage and restore 124.4 s)`.
+- The rebuilds it printed: kraken-trades 127 s (its whole landing restaged), canonical-trades 32 s,
+  candles 62 s; then `make product-verify`, `make parity-silver` and `make parity-ohlcv` PASS. The two
+  governance products were refused, findings this audit did not have:
+
+| # | Severity | File | Claim | Reality | Fix | Resolved in |
+|---|----------|------|-------|---------|-----|-------------|
+| E4 | HIGH | `docker/dbt-runner/k2_dbt.py` (`reconcile`) | "a product make restore left for rebuild is rebuilt over its restore hold" (`mk/rebuild.mk`) | a product whose own dbt output the restore recreated empty (access-canary's `events`, quality-results' `test_results`: `rebuild` class, not in the backup) was refused: `tag None and newest audited run record <id> differ, and no unfinished run explains it`. `restore-path.sh` recreates only a Kafka bronze, so no proof met it | under `--full-refresh`, an output with no snapshot and no tag is recorded `reconciled` and built over, and its two drift lines let through; unit tests for both directions | `a3c378f` |
+| E5 | MED | `scripts/deploy.py` (verify), `docs/runbooks/lake-backup-and-restore.md` 3b | (a fix can be deployed during a recovery) | between a restore and its rebuilds the drift check and the live access suite fail on the recreated tables, so the deploy of rc.5, which carried the fix for E4, was rolled back at verify, and the rollback's verify failed for the same reason (`exit 3`); the stack stayed healthy on rc.4. The two products were rebuilt by `make rebuild` with `K2_RELEASES` pointing at a directory whose `pointers/airflow` named the sealed rc.6 release, then rc.6 deployed and verified | stated in the runbook: rebuild before any deploy. Open: deploy's verify does not know a table awaiting its rebuild under a restore hold from drift | open |
+| E6 | LOW | `docs/runbooks/lake-backup-and-restore.md` 3b | "after a manual `make backup`" | on a stack with DAGs every five minutes no backup stays current long enough: the DAGs must be paused and drained first | the runbook says so, with the refusal's text | `a3c378f` |
+
+- After the rebuilds: `make deploy` of rc.6 `is live and verified` (live access suite 108 PASS, drift
+  clean), `make health` and `make release-verify` PASS, every DAG unpaused. `make hold` and `make
+  unhold` on kraken-trades had run on rc.4 (both exit 0, the next scheduled run green).
+
