@@ -201,4 +201,16 @@ Run by the orchestrator, on rc.4, after the owner moved the 48-hour soak to the 
 - After the rebuilds: `make deploy` of rc.6 `is live and verified` (live access suite 108 PASS, drift
   clean), `make health` and `make release-verify` PASS, every DAG unpaused. `make hold` and `make
   unhold` on kraken-trades had run on rc.4 (both exit 0, the next scheduled run green).
+- E4, after an independent review of its first fix (rc.6): a rebuild whose tests failed, or that was
+  killed after dbt's commit, left a state the next rebuild refused, and nothing checked the reader view
+  while the output had no tag. Resolved in `9b246a4`: a lost output has its reader view dropped as the
+  publisher and any untested main dropped, is built as a first build, and only its exact drift lines
+  are let through. Proven on a throwaway lake by `bash scripts/verify/restore-path.sh <release dir>`,
+  `restore-path: 23 PASS, 0 FAIL in 739 s` (claims 20 to 23: the access canary's output destroyed by the
+  drill, a rebuild with a failing test, the next rebuild, the view and the reader after it). The same
+  run found that a second `make restore` before the rebuilds failed its drift check on the recreated
+  output; resolved in `aa3c5e5` (`scripts/restore.py`).
+- Open, found by that work and not run: the restore hold's list of recreated tables also names a table
+  that was registered or re-pointed with its data, which `make rebuild` could then refuse as recreated
+  empty.
 

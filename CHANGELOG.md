@@ -166,7 +166,10 @@ Found by the restore drill on the live stack (rc.4), fixed in rc.6:
 - `make rebuild` of a product whose own dbt output a restore had recreated empty was refused by the
   wrapper's reconcile (no tag against an audited record). Under `--full-refresh` such an output is now
   recorded as reconciled and built over; any other run and any other drift line is refused as before.
-  The throwaway drill had no such product: its recreated table was a Kafka bronze.
+  A failed or killed rebuild of such an output leaves a state the next rebuild accepts; its reader
+  view is dropped until the rebuild publishes. `restore-path.sh` now destroys and rebuilds the access
+  canary's output (23 claims); a second `make restore` before the rebuilds no longer fails its drift
+  check on the recreated output.
 
 Found by `make parity-ohlcv` on the live stack (rc.3), fixed in rc.4:
 
