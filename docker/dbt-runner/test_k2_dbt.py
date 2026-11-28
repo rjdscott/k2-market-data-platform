@@ -219,6 +219,9 @@ class Fake:
         elif m := re.fullmatch(rf"DROP TABLE {q}", stmt):
             assert role == "builder", "drop as " + role
             del self.tables[".".join(m.groups())]
+        elif m := re.fullmatch(rf"DROP VIEW {q}", stmt):
+            assert role == "publisher", "drop view as " + role
+            del self.views[f"{m[1].removesuffix('_build')}.{m[2]}.{m[3]}"]
         else:
             raise AssertionError(f"unexpected statement {stmt}")
         self.check()
@@ -835,6 +838,158 @@ def test_an_unfinished_run_on_a_never_tagged_table_drops_it():
                              event="started", table_name=OUT, snapshot_before=None, snapshot_after=None))
     w.reconcile(ctx(), fake)
     assert OUT not in fake.tables and fake.records[-1]["event"] == "reconciled"
+
+
+class Catalog:
+    """catalog_drift.Catalog over a Fake's tables and views: what Lakekeeper answers of them."""
+
+    def __init__(self, fake, warehouse):
+        self.fake, self.warehouse = fake, warehouse
+
+    def _tables(self):
+        return {tuple(r.split(".")[1:]): t for r, t in self.fake.tables.items() if r.startswith(f"{self.warehouse}_build.")}
+
+    def namespaces(self):
+        return ["access_canary", "access_canary__base"]
+
+    def tables(self, ns):
+        return [name for s, name in self._tables() if s == ns]
+
+    def views(self, ns):
+        return [r.split(".")[2] for r in self.fake.views if r.split(".")[1] == ns]
+
+    def table(self, ns, name):
+        t = self._tables().get((ns, name))
+        if t is None:
+            return None
+        at = f"s3://lake/{ns}/{name}"
+        return {"location": at, "current-schema-id": t["main"],
+                "refs": {ref: {"type": kind, "snapshot-id": t[key]} for ref, kind, key in (("main", "branch", "main"), ("audited", "tag", "tag"))
+                         if t[key] is not None},
+                "snapshots": [{"snapshot-id": s, "schema-id": s, "manifest-list": f"{at}/metadata/snap-{s}.avro"} for s in t["snaps"]],
+                "snapshot-log": [{"snapshot-id": s} for s in t["snaps"]],
+                "schemas": [{"schema-id": s, "fields": [{"name": c} for c in cols]} for s, (cols, _) in t["snaps"].items()]}
+
+    def view(self, ns, name):
+        rel = f"{self.warehouse}.{ns}.{name}"
+        if rel not in self.fake.views:
+            return None
+        v = self.fake.view_of[build_rel(rel, "__base")]
+        return {"properties": {w.catalog_drift.OWNER_PROPERTY: v.owner}, "current-version-id": 1,
+                "versions": [{"version-id": 1, "representations": [{"dialect": "trino", "sql": self.fake.view_sql(v)}]}]}
+
+
+class Catalogued(Fake):
+    """A Fake whose drift check is catalog_drift.drift itself over Catalog: the lines it really says."""
+
+    def drift(self):
+        views = {("governance", "access_canary"): {v.relation.split(".")[2]: {"view": v, "base": tuple(v.base.split(".")[1:]), "record": rel}
+                                                  for rel, v in self.view_of.items()}}
+        tables = {("governance", "access_canary__base"): {v.base.split(".")[2] for v in self.view_of.values()}}
+        want = {"namespaces": {"governance": {"access_canary", "access_canary__base"}}, "tables": tables, "views": views,
+                "pending_tables": tables, "results": {("governance", "access_canary__base")}, "sql": w.catalog_drift.generated_sql}
+        def newest(rel):
+            return next((r["snapshot_after"] for r in reversed(self.records) if r["table_name"] == rel and r["event"] == "audited"), None)
+        real, w.catalog_drift.Catalog = w.catalog_drift.Catalog, lambda uri, warehouse: Catalog(self, warehouse)
+        try:
+            found = w.catalog_drift.drift("http://lakekeeper", want, newest, only={("governance", "access_canary"), ("governance", "access_canary__base")},
+                                          left=[])
+        finally:
+            w.catalog_drift.Catalog = real
+        return {**found, "differences": found["differences"] + self.extra_drift}
+
+
+def lost(views=(VIEW,)):
+    """After a restore's drill: each output published, then OUT's table recreated empty (no snapshot,
+    no tag, the backup's schema) with its audited record and its view kept."""
+    fake = Catalogued(views)
+    for rel in fake.view_of:
+        fake.seed(rel)
+    fake.tables[OUT] = {"snaps": {}, "schema": dict(V1), "main": None, "tag": None}
+    return fake
+
+
+def test_a_full_refresh_builds_a_lost_output_again_as_a_first_build():
+    fake = lost()
+    assert len(fake.drift()["differences"]) == 2  # the view over a base with no tag, the tag: what a restore leaves
+    def during(f):  # dbt's commit, untested until its tests end: no view may read it
+        assert VIEW.relation not in f.views
+    fake.after_dbt = during
+    assert w.run(ctx(full_refresh=True), fake) == (0, [])
+    t = fake.tables[OUT]
+    assert t["tag"] == t["main"] and t["snaps"][t["tag"]][1] and fake.views[VIEW.relation] == V1 and fake.violations == []
+    assert [s.split(" SECURITY")[0] for r, s in fake.statements if r == "publisher"] == [
+        'DROP VIEW "governance_build"."access_canary"."events"', 'CREATE OR REPLACE VIEW "governance_build"."access_canary"."events"']
+    assert events(fake, "access_canary/r1") == [("reconciled", OUT), ("started", OUT), ("audited", OUT)]
+    assert fake.drift()["differences"] == []
+
+
+def test_a_lost_output_whose_rebuild_fails_its_tests_is_built_by_the_next_rebuild():
+    fake = lost()
+    fake.dbt_code, fake.dbt_status = 1, "fail"
+    assert w.run(ctx(full_refresh=True), fake) == (1, [])
+    assert OUT not in fake.tables and VIEW.relation not in fake.views  # what a first build's failure leaves
+    fake.dbt_code, fake.dbt_status = 0, "pass"
+    assert w.run(ctx(run="access_canary/r2", full_refresh=True), fake) == (0, [])
+    t = fake.tables[OUT]
+    assert t["tag"] == t["main"] and fake.views[VIEW.relation] == V1 and fake.violations == [] and fake.drift()["differences"] == []
+
+
+def test_a_lost_output_whose_rebuild_was_killed_after_dbt_committed_is_built_again():
+    fake = lost()
+    def killed(f):
+        raise Crash
+    fake.after_dbt = killed
+    with pytest.raises(Crash):
+        w.run(ctx(full_refresh=True), fake)
+    untested = fake.tables[OUT]["main"]
+    assert untested is not None and fake.tables[OUT]["tag"] is None
+    fake.after_dbt = None
+    assert w.run(ctx(run="access_canary/r2", full_refresh=True), fake) == (0, [])
+    assert [(r["run_id"], r["snapshot_before"]) for r in fake.records if r["event"] == "reconciled"] == [
+        ("access_canary/r1", None), ("access_canary/r1", untested)]  # the dead run's own row: its main dropped
+    t = fake.tables[OUT]
+    assert t["tag"] == t["main"] and untested not in t["snaps"] and fake.views[VIEW.relation] == V1 and fake.violations == []
+
+
+def test_a_lost_output_beside_a_published_one_is_built_again_through_the_drift_lines_it_names():
+    fake = lost(views=(VIEW, VIEW2))
+    two = ctx(outputs=((OUT, VIEW), (OUT2, VIEW2)), full_refresh=True)
+    seen, real = [], fake.drift
+    def drift():
+        found = real()
+        seen.extend(found["differences"])
+        return found
+    fake.drift = drift
+    fake.dbt_code, fake.dbt_status = 1, "fail"
+    assert w.run(two, fake)[0] == 1
+    fake.dbt_code, fake.dbt_status = 0, "pass"
+    assert w.run(dataclasses.replace(two, run_id="access_canary/r2"), fake) == (0, [])
+    assert set(seen) == w.lost_lines(two, two.outputs[0])  # the tag, then the table, missing; the view missing in both
+    assert fake.views[VIEW.relation] == V1 and fake.violations == [] and real()["differences"] == []
+
+
+@pytest.mark.parametrize("decoy", [
+    "DRIFT tag governance.access_canary__base.events: 'audited' names snapshot 5, never this table's main (not in its snapshot log): "
+    "a moved or grafted tag",
+    "DRIFT tag governance.x.access_canary__base.events: no 'audited' tag",  # another table whose name ends the same
+])
+def test_a_full_refresh_still_refuses_any_other_line_on_a_lost_output(decoy):
+    fake = lost()
+    fake.extra_drift = [decoy]
+    assert w.run(ctx(full_refresh=True), fake) == (3, []) and fake.dbt_calls == []
+
+
+def test_a_run_that_is_not_a_full_refresh_refuses_a_lost_output_and_changes_nothing():
+    fake = lost()
+    assert w.run(ctx(), fake) == (3, []) and fake.dbt_calls == [] and fake.statements == [] and VIEW.relation in fake.views
+
+
+def test_a_full_refresh_refuses_a_missing_tag_whose_audited_snapshot_is_still_held():
+    fake = Catalogued()
+    fake.seed()
+    fake.tables[OUT]["tag"] = None  # its tested rows are still here: a tag removed, not a table lost
+    assert w.run(ctx(full_refresh=True), fake) == (3, []) and fake.dbt_calls == [] and fake.statements == []
 
 
 def test_a_tag_ahead_of_the_records_gets_its_audited_row_and_its_view():

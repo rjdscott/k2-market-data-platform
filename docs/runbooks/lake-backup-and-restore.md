@@ -53,8 +53,8 @@ names must sit under the table's location, or the run fails.
 | 1 | A copy of the live backup set | < 5 min | 1 s, the copy's own line (`backup-lake: OK in 1 s`), live, 2026-11-27, run `runs/20261127T100533Z`: 60 files |
 | 2 | Check the newest copy | < 1 min | `backup-verify: OK: 0 problem(s)` on that run, live, 2026-11-27; its time not recorded |
 | 3 | A failed or stale copy | next run | not induced; the error paths are exercised by `tests/test_backup_lake.py` |
-| 4 | `make restore` | none yet | last verified: throwaway, 2026-11-28 (`restore-path.sh`, the restore inside the drill: 31.7 s); live: not yet |
-| 5 | `make restore-drill` | none yet | last verified: throwaway, 2026-11-28 (`bash scripts/verify/restore-path.sh <release dir>`, `19 PASS, 0 FAIL in 671 s`; the drill 57.9 s with its checks and damage, claim 10); live: not yet. The rebuilds it leaves are [rebuild-a-product.md](./rebuild-a-product.md)'s, unmeasured at live size |
+| 4 | `make restore` | none yet | last verified: throwaway, 2026-11-28 (`restore-path.sh`, the restore inside the drill: 31.7 s); live, inside the drill, 2026-11-28: 60.3 s |
+| 5 | `make restore-drill` | none yet | last verified: throwaway, 2026-11-28 (`bash scripts/verify/restore-path.sh <release dir>`, `19 PASS, 0 FAIL in 671 s`; the drill 57.9 s with its checks and damage, claim 10); live: 2026-11-28 (UTC), `make restore-drill CONFIRM=<id>` on `v3.0.0-alpha.6-rc.4`: `drill: damage done in 10.4 s`, `restore: OK in 60.3 s`, `drill: restore passed in 60.3 s (checks, damage and restore 124.4 s)`. The rebuilds it leaves are [rebuild-a-product.md](./rebuild-a-product.md)'s, unmeasured at live size |
 
 ---
 
@@ -240,7 +240,7 @@ make backup && make backup-verify && make health
 > **Built on the phase 004 exit branch, not in the live release.** `make restore` and `make
 > restore-drill` (`scripts/restore.py`, `mk/restore.mk`) and the restore key they write with came after
 > `v3.0.0-alpha.6-rc.1`, whose lake-init makes no restore user. Last verified: throwaway, 2026-11-28
-> (`bash scripts/verify/restore-path.sh <release dir>`, `19 PASS, 0 FAIL in 671 s`); live: not yet.
+> (`bash scripts/verify/restore-path.sh <release dir>`, `19 PASS, 0 FAIL in 671 s`); live: 2026-11-28 (UTC), `make restore-drill CONFIRM=<id>` on `v3.0.0-alpha.6-rc.4`: `drill: damage done in 10.4 s`, `restore: OK in 60.3 s`, `drill: restore passed in 60.3 s (checks, damage and restore 124.4 s)`, then the five products it left for rebuild rebuilt ([rebuild-a-product.md](./rebuild-a-product.md) section 2).
 > The throwaway had no Airflow (`--no-airflow`) and no Trino port on the host (`--holds-in-network`), so
 > the pause, the drain and the selective unpause, and the holds written from the host, are proven by
 > `tests/test_restore.py` against fakes only. Every message quoted is the code's own text.
@@ -405,9 +405,16 @@ table's location in warehouses `k2` and `governance` that `make rebuild` can reb
 bronze is spared). Then 3a from step 3. The domain warehouses are left, so their `audited` tags come back
 from the dump and are held to the run records.
 
-**Recovery**, not yet run on the live stack:
+**Recovery**, run on the live stack 2026-11-28 (rc.4). On a stack whose DAGs run every five minutes, pause
+every DAG and let its runs end before the backup: a run record written after the backup began refuses the
+drill (`the run cannot put back what the drill would destroy (take a fresh make backup): ... a run record
+was written at <time>, after the run began`), as it did twice on the live stack before the DAGs were
+paused. The drill never unpauses a DAG it found paused, so unpause them after the rebuilds. Rebuild every
+product the restore prints before any `make deploy`: until then the drift check and the live access suite
+fail on the recreated tables, and a deploy is rolled back at its verify step.
 
 ```bash
+docker exec k2-airflow-scheduler airflow dags pause <dag> -y      # each DAG that is not paused; note which
 make backup && make backup-verify
 make restore-drill                                   # refused: prints what it destroys, and the CONFIRM it needs
 make restore-drill CONFIRM=<live release id>

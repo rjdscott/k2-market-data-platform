@@ -13,10 +13,13 @@ layouts and commands, without notice. `3.0.0` is reserved for the release gate t
 
 ## [Unreleased]
 
-Phase 004 of the unified product platform plan, "Kraken trades, instruments and the security master",
-as merged to `main` in pull request #257 and live as the release candidate `3.0.0-alpha.6-rc.1` since
-2026-11-28, in its 48-hour soak; then its exit branch `feat/phase-004-exit` (rebuild, restore, verify,
-parity and the chaos scripts), which no release carries yet. Each entry says what proves it: a unit
+## [3.0.0-alpha.6] - 2026-11-29
+
+Phase 004 of the unified product platform plan, "Kraken trades, instruments and the security master":
+pull request #257 (live as release candidates from 2026-11-28), its exit work in #258 (rebuild, restore,
+verify, parity and the chaos scripts), and the fix the live restore drill called for. The release
+candidates rc.1, rc.3, rc.4 and rc.6 ran on the live stack; rc.2 was refused at `make release` and rc.5
+was rolled back at its verify step. Each entry says what proves it: a unit
 suite, a throwaway lake, or the live stack.
 
 ### Decided
@@ -158,6 +161,16 @@ From the exit branch, in no release yet:
 
 ### Fixed
 
+Found by the restore drill on the live stack (rc.4), fixed in rc.6:
+
+- `make rebuild` of a product whose own dbt output a restore had recreated empty was refused by the
+  wrapper's reconcile (no tag against an audited record). Under `--full-refresh` such an output is now
+  recorded as reconciled and built over; any other run and any other drift line is refused as before.
+  A failed or killed rebuild of such an output leaves a state the next rebuild accepts; its reader
+  view is dropped until the rebuild publishes. `restore-path.sh` now destroys and rebuilds the access
+  canary's output (23 claims); a second `make restore` before the rebuilds no longer fails its drift
+  check on the recreated output.
+
 Found by `make parity-ohlcv` on the live stack (rc.3), fixed in rc.4:
 
 - Candles `quote_volume` kept only six fractional digits of each price times quantity: Trino 484 types
@@ -207,12 +220,16 @@ Found on the exit branch, none of them yet in a release:
 
 ### Known and open
 
-- Live is `3.0.0-alpha.6-rc.4` since 2026-11-28 18:29 UTC (rc.1 first, rc.3 for an hour, rc.2 never
-  deployed); the 48-hour soak's clock restarted with it. Run on the live stack under rc.4: `make
-  product-verify`, `make parity-silver`, `make parity-ohlcv`, `make rebuild` of candles.
-- Not yet run on the live stack, each proven on a throwaway lake only: `make restore`, `make
-  restore-drill` (after the soak: the drill destroys and restores the lake), `make rebuild` of a Kafka
-  product, `make hold` and `make unhold`, an accept-data-loss run through Airflow.
+- Run on the live stack before the tag (rc.4 to rc.6, 2026-11-28 UTC): `make product-verify`, `make
+  parity-silver`, `make parity-ohlcv`, `make hold` and `make unhold`, `make restore-drill` (which runs
+  `make restore`), and `make rebuild` of every product the restore left. Not yet run on a stack: an
+  accept-data-loss run through Airflow; a restore after the loss of the host.
+- The 48-hour soak is not a gate of this tag: the owner moved it to the beta gate on 2026-11-29 (one
+  formal soak there). The five DAGs have run on the live stack since 2026-11-28 with no failed run.
+- After a restore, rebuild what it prints before any deploy: the drift check and the live access suite
+  fail on a recreated table until its rebuild, and a deploy is rolled back at its verify step.
+- A backup taken while DAGs run cannot feed the drill: pause and drain them first
+  (`lake-backup-and-restore.md` section 3b).
 - `make engine-keys` must run before the first deploy of a release with the restore key: its compose
   file refuses lake-init without `K2_RESTORE_S3_*`, and that deploy's lake-init makes the MinIO user.
   The drill checks only that the key is set, not that MinIO accepts it.
@@ -666,7 +683,8 @@ v3 lake-first stack (tag `v3-phase-e`).
 - The plan's later phases (P4 to P7) are not done, so the contracts, marts and gates
   may still change.
 
-[Unreleased]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.5.1...HEAD
+[Unreleased]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.6...HEAD
+[3.0.0-alpha.6]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.5.1...v3.0.0-alpha.6
 [3.0.0-alpha.5.1]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.5...v3.0.0-alpha.5.1
 [3.0.0-alpha.5]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.4...v3.0.0-alpha.5
 [3.0.0-alpha.4]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.3...v3.0.0-alpha.4
