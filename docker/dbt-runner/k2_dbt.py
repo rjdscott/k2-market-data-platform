@@ -4,8 +4,10 @@
     k2-dbt docs --release <id> --out <dir>    # the release's dbt docs site, no warehouse (docs())
 
 --full-refresh (make rebuild, scripts/rebuild.py) adds dbt's own --full-refresh to step 4's one
-invocation and changes nothing else: every step below, the publish guard and the run records are
-the same code on the same path, so a rebuilt output reaches readers only as any build's does.
+invocation, and lets reconcile build a lost output again (no tag, and its newest audited snapshot
+gone from the table: a restore recreated it empty, or it is missing) as a first build: its view
+and any untested main dropped. Every other step, the publish guard and the run records are the
+same code on the same path, so a rebuilt output reaches readers only as any build's does.
 
 The frozen contract is docs/development/phase-001-interfaces.md, "Run-time contracts", "The dbt
 wrapper"; the measurements behind it are spikes (d), (f) and (g) of
@@ -342,6 +344,29 @@ def restore(io: Any, o: Output, target: int | None, tagged: bool) -> None:
     io.sql("builder", restore_statement(o.relation, target, tagged, at_target, io.columns(o.relation, None), o.partitioning, o.sort))
 
 
+def held(io: Any, rel: str) -> set[int]:
+    """Every snapshot an output's table holds, as the builder; none while the table is missing."""
+    return set() if io.refs("builder", rel) is None else io.snapshots(rel)
+
+
+def drop_view(view: k2.View) -> str:
+    """The publisher's DROP of a reader view, through the build catalog as create_view names it."""
+    catalog, namespace, name = view.relation.split(".")
+    return f"DROP VIEW {relation(f'{k2.build_catalog(catalog)}.{namespace}.{name}')}"
+
+
+def lost_lines(ctx: Ctx, o: Output) -> set[str]:
+    """What the drift check (catalog_drift.drift) says of an output reconcile found lost, its view
+    dropped: its table without a tag, or missing, and its view missing, each a DRIFT line while
+    another output of the product is published (a PENDING line otherwise). Exact strings: any
+    other line on the same table (a tag grafted, a view put back) refuses."""
+    _, ns, table = o.relation.split(".")
+    _, view_ns, view_name = o.view.relation.split(".")
+    base = f"{ctx.warehouse}.{ns}.{table}"
+    return {f"DRIFT tag {base}: no 'audited' tag", f"DRIFT table {base}: missing; the release declares it",
+            f"DRIFT view {o.view.relation} ({ctx.warehouse}.{view_ns}.{view_name}): missing; its product has published"}
+
+
 def stop_orphans(ctx: Ctx, io: Any) -> None:
     """Step 1, first: a build killed mid-statement (docker rm -f, on_kill, a scheduler crash) stops
     the client, not the query, which Trino runs on until query.client.timeout; a CTAS or MERGE that
@@ -379,7 +404,7 @@ def reconcile(ctx: Ctx, io: Any) -> None:
             elif row["event"] in ("rolled_back", "reconciled") and after is not None:
                 restored.setdefault(rel, set()).add(after)
     tags: dict[str, int | None] = {}
-    lost: set[str] = set()  # outputs a restore recreated empty, which this full refresh rebuilds
+    lost: list[Output] = []
     for o in ctx.outputs:
         main, tag = heads(io, o.relation)
         tags[o.relation] = tag
@@ -388,16 +413,25 @@ def reconcile(ctx: Ctx, io: Any) -> None:
         if unfinished is not None and not RUN_ID.fullmatch(unfinished):
             raise Refused(f"{o.relation}: run record {unfinished!r} is not a run id")
         clean = main == tag or main in restored.get(o.relation, set())
-        if ctx.full_refresh and main is None and tag is None and audited.get(o.relation) is not None:
-            # A restore recreated this output empty (scripts/restore.py: a `rebuild` table is not in
-            # the backup): no snapshot, no tag, and records of builds whose snapshots are gone. Only a
-            # full refresh, which `make rebuild` runs under the product's hold, may build over it; any
-            # other run is still refused below.
-            log(f"reconcile {o.relation}: no snapshot and no tag, its audited record {audited[o.relation]} names one that is gone; "
-                "this full refresh rebuilds it")
-            record(ctx, io, run_id=ctx.run_id, event="reconciled", table_name=o.relation, snapshot_before=None, snapshot_after=None,
-                   detail="recreated empty by a restore: rebuilt by this full refresh")
-            lost.add(o.relation)
+        if ctx.full_refresh and tag is None and audited.get(o.relation) is not None and audited[o.relation] not in held(io, o.relation):
+            # Lost: no tag, and the table (recreated empty by a restore, or missing) no longer holds
+            # the snapshot its newest audited record names, so no tested row is left to restore to.
+            # Only a full refresh (make rebuild) builds it again, as a first build: its view dropped
+            # first, so nothing serves the build before its tests (and a failed build leaves what a
+            # first build's does); an untested main (a rebuild killed after dbt's commit) dropped as
+            # a never-tagged output's is. publish() creates the view after the tag commit. Any other
+            # run is refused below.
+            done = [f"its newest audited snapshot {audited[o.relation]} is gone and it has no tag"]
+            if io.view_sql(o.view) is not None:
+                io.sql("publisher", drop_view(o.view))
+                done.append(f"view {o.view.relation} dropped")
+            if main is not None:
+                restore(io, o, None, False)
+                done.append(f"untested main {main} dropped")
+            log(f"reconcile {o.relation}: {', '.join(done)}; this full refresh builds it again")
+            record(ctx, io, run_id=unfinished or ctx.run_id, event="reconciled", table_name=o.relation, snapshot_before=main,
+                   snapshot_after=None, detail=f"{'; '.join(done)}: left for this full refresh to build")
+            lost.append(o)
             continue
         if tag != audited.get(o.relation):
             # Only a run that died between its tag commit and its audited row explains this: its
@@ -429,13 +463,8 @@ def reconcile(ctx: Ctx, io: Any) -> None:
         if have is None or catalog_drift.tokens(have) != catalog_drift.tokens(want):
             log(f"reconcile {o.view.relation}: the view is put back to the tagged columns")
             io.sql("publisher", lake.view_update(o.view, cols, cols)[1])
-    # The drift check names a lost output's missing tag twice (`DRIFT tag <warehouse>.<namespace>.<table>:
-    # no 'audited' tag`, and `DRIFT view <view>: its base <the same> has no audited tag to read`); those
-    # are what this run is here to end. Every other line still refuses.
-    gone = [".".join(rel.split(".")[-2:]) for rel in lost]
-    def awaited(line: str) -> bool:
-        return any((line.startswith("DRIFT tag ") and f".{g}: " in line) or line.endswith(f".{g} has no audited tag to read") for g in gone)
-    differences = [d for d in io.drift()["differences"] if not awaited(d)]
+    let_through = {line for o in lost for line in lost_lines(ctx, o)}
+    differences = [d for d in io.drift()["differences"] if d not in let_through]
     if differences:
         for line in differences:
             log(line)
