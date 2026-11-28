@@ -62,7 +62,10 @@ select
   min(c.price) as low,
   max_by(c.price, row(c.trade_ts, c.kafka_partition, c.kafka_offset, c.trade_ordinal)) as close,
   sum(c.quantity) as volume,
-  cast(sum(cast(c.price as decimal(30, 12)) * cast(c.quantity as decimal(30, 10))) as decimal(38, 18)) as quote_volume,
+  -- The two precisions add to 38, so Trino keeps the product's 22 fractional digits. Wider operands
+  -- (30 and 30) made it round every product to 6 (decimal(38,6)), which the live parity check found.
+  -- A price or quantity of more than eight integer digits fails the cast, and the build, rather than round.
+  cast(sum(cast(c.price as decimal(20, 12)) * cast(c.quantity as decimal(18, 10))) as decimal(38, 18)) as quote_volume,
   count(*) as trade_count,
   min(c.trade_ts) as first_trade_at,
   max(c.trade_ts) as last_trade_at,

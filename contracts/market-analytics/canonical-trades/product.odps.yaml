@@ -6,7 +6,7 @@ apiVersion: v1.1.0
 kind: DataProduct
 id: market-analytics.canonical-trades
 name: canonical-trades
-version: 1.0.0
+version: 1.0.1
 status: active
 domain: market-analytics
 type: consumerAligned
@@ -44,7 +44,7 @@ inputPorts:
         value: 15  # three of the venue's five-minute runs: a venue that has not published for that long is shown late
 outputPorts:
   - name: trades
-    version: 1.0.0
+    version: 1.0.1
     contractId: market-analytics.canonical-trades.trades
     inputContracts:
       - id: market-capture.kraken-trades.silver_trade

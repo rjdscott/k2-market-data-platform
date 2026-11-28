@@ -2,12 +2,12 @@
   "id": "market-analytics.candles",
   "name": "candles",
   "domain": "market-analytics",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "status": "active",
   "type": "consumerAligned",
   "owner": "analytics-team",
   "purpose": "Open, high, low, close, volume, quote volume and trade count per venue, instrument and time window, at one minute, five minutes, one hour and one day, windows half-open and in UTC.",
-  "limitations": "Kraken only, as canonical-trades is. A window with no trade has no row, rather than a row carried from the last close. A candle is final only once every trade in its window has reached canonical-trades: a trade published late (a venue frame held and taken back) recomputes its candles on the next build, at every timeframe. A venue's later delivery of a trade (is_duplicate) is not counted. quote_volume rounds each price to 12 and each quantity to 10 fractional digits before multiplying, which loses nothing while the listing's pair_decimals and lot_decimals are at most those. The venues' terms of reuse are not yet recorded: the product stays owner-only until they are.",
+  "limitations": "Kraken only, as canonical-trades is. A window with no trade has no row, rather than a row carried from the last close. A candle is final only once every trade in its window has reached canonical-trades: a trade published late (a venue frame held and taken back) recomputes its candles on the next build, at every timeframe. A venue's later delivery of a trade (is_duplicate) is not counted. quote_volume rounds each price to 12 and each quantity to 10 fractional digits before multiplying, which loses nothing while the listing's pair_decimals and lot_decimals are at most those. A price or a quantity of more than eight integer digits fails the build rather than round. The venues' terms of reuse are not yet recorded: the product stays owner-only until they are.",
   "usage": "Read market_analytics.candles.ohlcv_1m, ohlcv_5m, ohlcv_1h or ohlcv_1d, keyed by (venue, instrument_id, window_start); a window is [window_start, window_end) in UTC, so a day is a UTC day. A delayed_reader sees a candle once window_end is at least 20 minutes old.",
   "issued": "2026-01-01T00:00:00Z",
   "periodicity": "4-59/5 * * * *",
@@ -15,7 +15,7 @@
   "inputs": [
     {
       "contractId": "market-analytics.canonical-trades.trades",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "relation": "market_analytics.canonical_trades.trades",
       "required": true,
       "maxLagMinutes": 15
