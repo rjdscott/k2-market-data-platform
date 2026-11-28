@@ -12,7 +12,8 @@
 # Claims, one PASS or FAIL line each, then `<n> PASS, <m> FAIL`; a FAIL stops the run:
 #   1 to 3 run-path.sh's claims 1 to 3: calendars built; ECB's good fixture loaded, audited, published; ECB built
 #   4 the Kafka chain as run-path.sh builds it (a Redpanda joins, K2_THROWAWAY_REDPANDA=1): currency-master, kraken-instruments,
-#     security-master, kraken-trades on the synthetic frames, canonical-trades, candles; every trade in ohlcv_1m
+#     security-master, kraken-trades on the synthetic frames, canonical-trades, candles; every trade in ohlcv_1m. Then the
+#     access canary, whose own dbt output is a rebuild table of warehouse governance (claims 20 to 23)
 #   5 the backup: scripts/backup-lake.sh --dump of the catalog database, then scripts/backup_lake.py copy
 #     in the tools image with the backup key, twice (two runs); backup_lake.py verify OK on the newest
 #   6 refused (exit 2) before anything is paused, held or written: a run older than the newest, and a
@@ -33,27 +34,55 @@
 #     refused as existing (412): nothing written
 #  11 every restore table registered at the backup's metadata, its rows as before the damage
 #  12 every landing object back, key for key and size for size
-#  13 kraken-trades' bronze recreated empty with its columns; the whole rebuild tables kept, refs and all,
-#     currency-master's bronze (a file product's, which the drill spares) among them
-#  14 (R3) every product held (restore) before any k2 table came back; released after but kraken-trades and
-#     everything downstream of it, held with make rebuild's mark, the rebuild order printed
-#  15 catalog_drift.py --runs clean: each audited tag equal to its newest audited run record
-#  16 a second restore on the restored lake puts nothing back, moves nothing, ends no hold left for rebuild
+#  13 kraken-trades' bronze and the canary's output recreated empty with their columns; the whole rebuild tables
+#     kept, refs and all, currency-master's bronze (a file product's, which the drill spares) among them
+#  14 (R3) every product held (restore) before any k2 table came back; released after but the canary, kraken-trades
+#     and everything downstream of it, held with make rebuild's mark, the rebuild order printed
+#  15 catalog_drift.py --runs: each audited tag equal to its newest audited run record; its only differences the
+#     canary output's two lines (no tag, its view's base untagged), awaiting its rebuild
+#  16 a second restore on the restored lake puts nothing back, moves nothing, ends no hold left for rebuild,
+#     and takes the canary output's drift lines as awaiting that rebuild
 #  17 (R3) make rebuild (scripts/rebuild.py's rebuild(), scripts/lib/restore_path_rebuild.py's stand-ins for
 #     Airflow and the scheduler's one-shot) refuses canonical-trades before kraken-trades, then rebuilds the
-#     three in the printed order, each ending its restore hold; ohlcv_1m holds every trade, as before the
-#     damage, and a scheduled cycle after takes one more trade, none skipped
+#     four in the printed order (the canary after claim 21's failure), each ending its restore hold; ohlcv_1m
+#     holds every trade, as before the damage, and a scheduled cycle after takes one more trade, none skipped
 #  18 (R6) ECB's gold missing one data file is not whole: a restore recreates it and holds ECB for rebuild
 #  19 a restore table replaced by another table of its name: the restore is refused (exit 2), no hold written
+#  20 (E4) the canary built and audited before the backup; after the drill its output has no snapshot and no tag,
+#     its product held for rebuild with that table in the hold's mark, the restored reader view serving no row
+#  21 make rebuild of the canary on a release of this tree whose model writes a seed row twice (the plant of
+#     dbt-failing-test.sh): its key test fails, exit 1; the wrapper's lost-output line, and the restored view
+#     dropped by the publisher through Trino under the release's rules (gone from the catalog) before the
+#     build; no tag, the restore hold kept, the lock released
+#  22 the next make rebuild of the canary (this release) accepts that state: exit 0, its lost-output line, the
+#     restore hold ended
+#  23 after it the canary's audited tag is main and its newest audited run record, the rebuild's run; the reader
+#     view made again by publish, the release's generated SQL; p.canary-full reads the seed's rows;
+#     catalog_drift.py --runs clean
 #
 # One container job (run-path-lib.sh's guards); a killed run leaves the lake to
 # `bash scripts/lib/throwaway-lake.sh down restore-path`, the images to `docker rmi dbt-runner:restore-path tools:restore-path`.
+# Claims 20 to 23 are evaluated last, so claims 1 to 19 keep the numbers the audits cite; their steps run in place.
 set -uo pipefail
 # shellcheck source=scripts/lib/run-path-lib.sh
 . "$(dirname "$0")/../lib/run-path-lib.sh"
-rp_start restore-path "${1:-}" 19
+rp_start restore-path "${1:-}" 23
 TOOLS=tools:restore-path
 trap 'rp_cleanup; docker rmi -f "$TOOLS" >/dev/null 2>&1' EXIT
+AC=governance.access-canary
+# claim 21's release: this tree with the canary writing seed row 1 twice, so its k2_unique_key data test fails
+# on the built table (the plant of scripts/chaos/dbt-failing-test.sh and kafka-path.sh d3)
+rp_fail_release "$(cat <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1]) / "contracts/governance/access-canary/models/events.sql"
+sql = p.read_text()
+tail = "\nfrom {{ ref('access_canary__event_offsets') }}\n"
+assert sql.endswith(tail) and sql.count(tail) == 1, "the canary model no longer ends 'from <its seed>': move the plant"
+p.write_text(sql.removesuffix(tail) + "\nfrom (select * from {{ ref('access_canary__event_offsets') }} union all select * from "
+             "{{ ref('access_canary__event_offsets') }} where cast(id as bigint) = 1) as offsets\n")
+PY
+)"
 rp_image
 docker build -q -f docker/tools/Dockerfile -t "$TOOLS" . > "$W/tools-build.log" 2>&1 || { tail -20 "$W/tools-build.log" >&2; die "the tools image did not build"; }
 export K2_THROWAWAY_REDPANDA=1
@@ -97,6 +126,7 @@ rp_build      # 3
 build "$ID" reference-data.currency-master cm-1  # security-master's required input, its bronze empty here
 listing ki-1 listing-1.json; build "$ID" "$KI" ki-1; build "$ID" "$SM" sm-1
 kseed "$RP/frames.jsonl"; trades kt-1; build "$ID" "$CT" ct-1; build "$ID" "$CA" ca-1
+build "$ID" "$AC" ac-1  # its output is a rebuild table in warehouse governance: the drill destroys it (claims 13, 20)
 rpy state "$ID" built
 pclaim chain   # 4
 
@@ -160,18 +190,24 @@ pclaim restored  # 11
 pclaim landings  # 12
 pclaim rebuilt   # 13
 pclaim holds     # 14
-ran drift-runs docker run --rm --network "$NET" --user "$(id -u):$(id -g)" -e K2_TRINO_HOST=trino -e K2_TRINO_INTERNAL_PORT=8443 \
-  -v "$STATE/releases:/k2/releases:ro" -v "$REPO/scripts:/opt/k2/scripts:ro" \
-  -v "$S/principals/svc.runs.password:/run/k2-secrets/runs.password:ro" -v "$S/tls/ca.pem:/run/k2-secrets/tls/ca.pem:ro" \
-  "$TOOLS" /opt/k2/venv/bin/python /opt/k2/scripts/verify/catalog_drift.py --release "/k2/releases/$ID" --runs
+drift() {  # drift <label>: catalog_drift.py --runs on the live release, as svc.runs, in-network
+  ran "$1" docker run --rm --network "$NET" --user "$(id -u):$(id -g)" -e K2_TRINO_HOST=trino -e K2_TRINO_INTERNAL_PORT=8443 \
+    -v "$STATE/releases:/k2/releases:ro" -v "$REPO/scripts:/opt/k2/scripts:ro" \
+    -v "$S/principals/svc.runs.password:/run/k2-secrets/runs.password:ro" -v "$S/tls/ca.pem:/run/k2-secrets/tls/ca.pem:ro" \
+    "$TOOLS" /opt/k2/venv/bin/python /opt/k2/scripts/verify/catalog_drift.py --release "/k2/releases/$ID" --runs
+}
+drift drift-runs
 pclaim tags      # 15
 
 BK=$B ran again restore run
 rpy state "$ID" again
 pclaim again     # 16
 
-rebuildx() { P=$P NET=$NET STATE=$STATE IMAGE=$IMAGE ID=$ID ran "$1" python3 scripts/lib/restore_path_rebuild.py "$2"; }
+rebuildx() {  # rebuildx <label> <product> [release id, default the live one]
+  P=$P NET=$NET STATE=$STATE IMAGE=$IMAGE ID=${3:-$ID} ran "$1" python3 scripts/lib/restore_path_rebuild.py "$2"; }
 rebuildx rb-ct-first "$CT"
+rebuildx rb-ac-fail "$AC" "$IDF"; rpy state "$ID" acfail  # claim 21: its key test fails
+rebuildx rb-ac "$AC"; rpy state "$ID" acbuilt; drift drift-ac  # claims 22 and 23
 rebuildx rb-kt "$KT"; rebuildx rb-ct "$CT"; rebuildx rb-ca "$CA"
 rpy state "$ID" rebuilt
 kseed "$RP/more.jsonl"; trades kt-2; build "$ID" "$CT" ct-2; build "$ID" "$CA" ca-2
@@ -188,4 +224,8 @@ rpy plant "$ID" k2.ecb_fx_rates.audit_checks
 BK=$B ran planted restore run
 rpy state "$ID" planted
 pclaim refused-lake  # 19
+pclaim canary-lost     # 20
+pclaim canary-fail     # 21
+pclaim canary-rebuilt  # 22
+pclaim canary-served   # 23
 finish

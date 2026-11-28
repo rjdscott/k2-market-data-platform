@@ -54,7 +54,8 @@ The writers, each named before it writes, none of them MinIO's root pair:
     with its schema, partitioning, sort order and properties. Whole: its metadata file, and every manifest
     list, manifest, data and delete file of its main and audited snapshots, in one listing of its location;
  8. the drift check with the run records (catalog_drift's runs_reader): each audited tag equal to its
-    newest audited run record, nothing else different but the tables recreated; else exit 1, every hold
+    newest audited run record, nothing else different but the tables recreated (by this run, or by an
+    earlier one whose rebuild a restore hold still awaits); else exit 1, every hold
     kept and every DAG left paused;
  9. the holds released but those of products left for rebuild, which only `make rebuild PRODUCT=...` ends
     once its full refresh passes (upstream first: the order is printed); the DAGs this restore paused
@@ -578,7 +579,12 @@ def run_lake(a: argparse.Namespace, lake: Any = None, store: Any = None, holds: 
         if bad := hold_problems(products(release), holds, True):
             raise Refused("not every product is held by this restore alone, so a DAG or a rebuild could write while its "
                           "tables come back: " + "; ".join(bad))
-    out: dict[str, Any] = {"phase": a.phase, "lines": [], "changed": [], "recreated": []}
+    out: dict[str, Any] = {"phase": a.phase, "lines": [], "changed": [], "recreated": [], "awaiting": []}
+    if a.phase == "rest":
+        # The rebuild tables an earlier restore recreated whose make rebuild has not passed (its restore
+        # hold still says so): the drift check takes their lines as this run's recreated tables' lines.
+        out["awaiting"] = sorted({t for p in products(release) for h in holds(p) for t in (rb.awaiting(h) or {}).get("recreated", [])}
+                                 & set(m["rebuild"]))
     for t in platform if a.phase == "platform" else others:
         action, line = restore_table(t, run, lake, store)
         out["lines"].append(f"table {t['table']}: {line}")
@@ -879,7 +885,7 @@ def finish(st: Stack, rel: Path, run: Path, say: Callable[[str], None], t0: floa
             "say they wait for a rebuild; every hold kept, every DAG left paused")
         return FAILED
     d = last_json(st.sh(docker_run(st, "drift", "--release", f"{MOUNT['release']}/{rel.name}", "--recreated",
-                                   json.dumps(rest["recreated"])), capture_output=True, text=True), "drift")
+                                   json.dumps(sorted({*rest["recreated"], *rest["awaiting"]}))), capture_output=True, text=True), "drift")
     for line in d["rebuild"]:
         say(f"  REBUILD {line}")
     if d["bad"]:
