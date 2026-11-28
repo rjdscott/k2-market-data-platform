@@ -27,6 +27,9 @@ LK = f"{env['lakekeeper']}/catalog"
 ROWS = {"k2.ecb_fx_rates.bronze_daily": ("dbt_ecb_fx_rates", "lake.ecb_fx_rates.bronze_daily"),
         "governance.run_records.run_record": ("svc.runs", "governance_build.run_records.run_record"),  # k2runs.TABLE, as svc.runs reads it
         "fx_reference.ecb_fx_rates__base.gold_eur_rates_daily": ("p.analyst-a", "fx_reference.ecb_fx_rates.gold_eur_rates_daily")}
+# The access canary: a product whose own dbt output is a rebuild table (not in the backup), which the drill destroys
+AC, CANARY, CANARY_VIEW = "governance.access-canary", "governance.access_canary__base.events", "governance.access_canary.events"
+CANARY_BUILD = "governance_build.access_canary__base.events"  # as the wrapper names it, and its run records
 cmd, args = sys.argv[1], sys.argv[2:]
 
 
@@ -76,13 +79,26 @@ def state(rid):
     a = trino.run("svc.runs", "SELECT product_id, kind, CAST(held_at AS varchar), CAST(released_at AS varchar), reason "
                   "FROM governance.run_records.holds")
     out["holds"] = None if a.error else sorted(a.rows, key=lambda x: [str(v) for v in x])
+    view = cd.Catalog(LK, "governance").view(*CANARY_VIEW.split(".")[1:])
+    read = trino.run("p.canary-full", f"SELECT count(*) FROM {CANARY_VIEW}")  # a grantee, through the reader view
+    record = trino.run("svc.runs", "SELECT run_id, snapshot_after FROM governance_build.run_records.run_record "  # k2runs.NEWEST's row
+                       f"WHERE table_name = '{CANARY_BUILD}' AND event = 'audited' AND snapshot_after IS NOT NULL "
+                       "ORDER BY recorded_at DESC LIMIT 1")
+    out["canary"] = {"view": view and {"uuid": view.get("view-uuid"), **cd.view_state(view)},
+                     "rows": None if read.error else read.rows[0][0], "read": read.says(),
+                     "record": None if record.error or not record.rows else record.rows[0]}
     return out
 
 
-def open_restore(rows):
-    """{product: reason} of each open restore hold: a hold row no release row of its held_at follows."""
+def open_restore(rows, kind="restore"):
+    """{product: reason} of each open hold of the kind: a hold row no release row of its held_at follows."""
     ended = {(p, k, h) for p, k, h, r, _ in rows if r is not None}
-    return {p: why for p, k, h, r, why in rows if k == "restore" and r is None and (p, k, h) not in ended}
+    return {p: why for p, k, h, r, why in rows if k == kind and r is None and (p, k, h) not in ended}
+
+
+def mark(reason):
+    """What a restore hold's reason says it left for rebuild (scripts/rebuild.py's AWAITING), or {}."""
+    return json.loads(reason.rsplit(" k2.restore.rebuild=", 1)[1]) if " k2.restore.rebuild=" in (reason or "") else {}
 
 
 def newest_manifest():
@@ -97,10 +113,11 @@ def text(name):
 
 def claim(name, rid):
     s = {k: json.loads(text(f"restore-{k}.json") or "null")
-         for k in ("built", "refused", "prepg", "postpg", "after", "again", "rebuilt", "cycle", "notwhole", "planted")}
+         for k in ("built", "refused", "prepg", "postpg", "after", "again", "acfail", "acbuilt", "rebuilt", "cycle", "notwhole", "planted")}
     m = newest_manifest()
     dags = sorted(d["product"] for d in json.loads(Path(f"/work/releases/{rid}/compiled/airflow/dags.json").read_text())["dags"])
     out = text("drill.out")
+    seed_rows = len(Path(f"/work/releases/{rid}/documents/contracts/governance/access-canary/seeds/event_offsets.csv").read_text().splitlines()) - 1
     if name == "chain":
         runs = ("cm-1", "ki-1", "sm-1", "kt-1", "ct-1", "ca-1")
         c = s["built"]["chain"]
@@ -115,11 +132,11 @@ def claim(name, rid):
         what = "Postgres down: the catalog's answer is an error, not a loss: the restore fails (exit 1), nothing dropped or replayed, every table as it was"
     elif name == "rebuild-order":
         first = text("rb-ct-first.err")
-        left = ["market-capture.kraken-trades", "market-analytics.canonical-trades", "market-analytics.candles"]
+        left = [AC, "market-capture.kraken-trades", "market-analytics.canonical-trades", "market-analytics.candles"]
         b, rb_, cy = s["built"]["chain"], s["rebuilt"]["chain"], s["cycle"]["chain"]
         checks = [(text("rb-ct-first.rc").strip() == "2" and "make rebuild PRODUCT=market-capture.kraken-trades" in first,
                    f"canonical-trades before kraken-trades: exit {text('rb-ct-first.rc').strip()}: {first.strip()[-200:]}"),
-                  (all(text(f"rb-{x}.rc").strip() == "0" for x in ("kt", "ct", "ca")), f"rebuilds: {[text(f'rb-{x}.rc').strip() for x in ('kt', 'ct', 'ca')]}"),
+                  (all(text(f"rb-{x}.rc").strip() == "0" for x in ("ac", "kt", "ct", "ca")), f"rebuilds: {[text(f'rb-{x}.rc').strip() for x in ('ac', 'kt', 'ct', 'ca')]}"),
                   (not open_restore(s["rebuilt"]["holds"] or []), f"holds still open: {sorted(open_restore(s['rebuilt']['holds'] or []))}"),
                   (rb_ == b, f"after the rebuilds {rb_}, before the damage {b}"),
                   (cy["canonical"] == cy["candles"] == b["canonical"] + 1, f"one more trade, a scheduled cycle: {cy}")]
@@ -151,7 +168,7 @@ def claim(name, rid):
     elif name == "refused-drill":
         no, stale, lacks, nopol, badkey = (text(f"{x}.err") for x in ("noconfirm", "stale", "lacks", "nopolicy", "badkey"))
         checks = [(text("noconfirm.rc").strip() == "2" and "the drill destroys" in no and f"CONFIRM={rid}" in no
-                   and "rebuild table(s) k2.kraken_trades.bronze_trade" in no and "k2.currency_master.bronze_currencies file product bronze" in no,
+                   and f"rebuild table(s) {CANARY}, k2.kraken_trades.bronze_trade (not in the run" in no and "k2.currency_master.bronze_currencies file product bronze" in no,
                    f"without CONFIRM: exit {text('noconfirm.rc').strip()}: {no.strip()[-300:]}"),
                   (text("stale.rc").strip() == "2" and "cannot put back" in stale and "governance.run_records.holds" in stale,
                    f"a commit after the run: exit {text('stale.rc').strip()}: {stale.strip()[-300:]}"),
@@ -166,7 +183,7 @@ def claim(name, rid):
                    and all((s["refused"]["tables"][t] or {}).get("metadata") == (s["built"]["tables"][t] or {}).get("metadata")
                            for t in s["built"]["tables"] if t != "governance.run_records.holds"), "the refused drill changed the lake")]
         what = ("the drill refuses (exit 2) before any pause, hold or damage, the lake as it was: without CONFIRM, saying what it "
-                "destroys (the rebuild table it names) and spares (a file product's bronze); on a run older than a commit since it; "
+                "destroys (the rebuild tables it names) and spares (a file product's bronze); on a run older than a commit since it; "
                 "when the live release names a table the run lacks, or makes no restore user; with a restore key MinIO does not hold")
     elif name == "drill":
         rc = text("drill.rc").strip()
@@ -195,17 +212,17 @@ def claim(name, rid):
         what = f"every landing object back: {sum(len(v) for v in s['after']['landings'].values())} object(s)"
     elif name == "rebuilt":
         spared = "k2.currency_master.bronze_currencies"  # a file product's bronze: the drill leaves it
-        k2 = [t for t in m["rebuild"] if t.startswith("k2.") and s["built"]["tables"].get(t) and t != spared]
-        bad = [t for t in k2 if f"rebuild {t}: its files are gone: dropped without purge, recreated empty" not in out
+        gone = [t for t in m["rebuild"] if t.startswith(("k2.", "governance.")) and s["built"]["tables"].get(t) and t != spared]
+        bad = [t for t in gone if f"rebuild {t}: its files are gone: dropped without purge, recreated empty" not in out
                or (s["after"]["tables"].get(t) or {}).get("columns") != s["built"]["tables"][t]["columns"]
                or (s["after"]["tables"].get(t) or {}).get("snapshots") != 0]
         kept = [t for t in m["rebuild"] if (t == spared or not t.startswith(("k2.", "governance."))) and s["built"]["tables"].get(t)]
         bad += [t for t in kept if f"rebuild {t}: whole: kept" not in out or s["after"]["tables"][t]["refs"] != s["built"]["tables"][t]["refs"]]
-        checks = [(k2 and kept and not bad, f"wrong: {bad}; recreated {k2}; kept {kept}")]
-        what = (f"rebuild tables whose files went recreated empty with their columns ({', '.join(k2)}); the whole ones kept with "
+        checks = [(CANARY in gone and kept and not bad, f"wrong: {bad}; recreated {gone}; kept {kept}")]
+        what = (f"rebuild tables whose files went recreated empty with their columns ({', '.join(gone)}); the whole ones kept with "
                 f"their refs ({len(kept)}, {spared} among them)")
     elif name == "holds":
-        left = ["market-capture.kraken-trades", "market-analytics.canonical-trades", "market-analytics.candles"]
+        left = [AC, "market-capture.kraken-trades", "market-analytics.canonical-trades", "market-analytics.candles"]
         still = open_restore(s["after"]["holds"] or [])
         held = [x.split()[1] for x in out.splitlines() if x.startswith("  held ")]
         order = [x.split("PRODUCT=")[1].split()[0] for x in out.splitlines() if x.startswith("restore: rebuild ")]
@@ -215,16 +232,20 @@ def claim(name, rid):
                    f"open after: {sorted(still)}, want {left} each with its rebuild mark"),
                   (order == left, f"the rebuild order printed: {order}")]
         what = (f"every product of dags.json ({len(dags)}) held (restore) before its tables came back; released after but the "
-                f"{len(left)} left for rebuild (the recreated bronze's product and all downstream), printed in order: {', '.join(left)}")
+                f"{len(left)} left for rebuild (the recreated tables' products and all downstream), printed in order: {', '.join(left)}")
     elif name == "tags":
         d, rc = text("drift-runs.out"), text("drift-runs.rc").strip()
         compared = [x for x in d.splitlines() if x.startswith("SKIP tag")]
-        checks = [(rc == "0" and "clean, the catalog equals the release" in d, f"catalog_drift.py --runs exit {rc}: {d.strip()[-300:]}"),
+        # the one dbt output the drill recreated names itself twice until its rebuild (claims 21 to 23); nothing else differs
+        awaited = [f"DRIFT view {CANARY_VIEW}: its base {CANARY} has no audited tag to read", f"DRIFT tag {CANARY}: no 'audited' tag"]
+        lines = [x for x in d.splitlines() if x.startswith("DRIFT ")]
+        checks = [(rc == "1" and sorted(lines) == sorted(awaited) and f": {len(awaited)} difference(s);" in d, f"catalog_drift.py --runs exit {rc}: {d.strip()[-400:]}"),
                   (not compared, f"tags not held to the run records: {compared[:2]}"),
                   ("the audited tags equal the run records" in out, "restore did not report the tags equal")]
         tagged = [t for t, v in s["after"]["tables"].items() if v and "audited" in v["refs"]]
         checks.append((tagged and all(s["after"]["tables"][t]["refs"] == s["built"]["tables"][t]["refs"] for t in tagged), f"tags {tagged}"))
-        what = f"catalog_drift.py --runs clean: each audited tag ({len(tagged)}) equal to its newest audited run record, as before the damage"
+        what = (f"catalog_drift.py --runs: each audited tag ({len(tagged)}) equal to its newest audited run record, as before the damage; "
+                f"its one difference {CANARY}, recreated and awaiting its rebuild (its tag and its view's base)")
     elif name == "again":
         a = text("again.out")
         moved = [x for x in a.splitlines() if x.strip().startswith(("table", "landing", "rebuild")) and
@@ -235,14 +256,72 @@ def claim(name, rid):
                   (not moved, f"moved: {moved[:3]}"),
                   ({k: v for k, v in s["again"]["rows"].items()} == s["after"]["rows"], "rows changed"),
                   (sorted(open_restore(s["again"]["holds"] or [])) == sorted(open_restore(s["after"]["holds"] or [])),
-                   "a second restore ended a hold the first left for rebuild")]
+                   "a second restore ended a hold the first left for rebuild"),
+                  (f"  REBUILD DRIFT tag {CANARY}: no 'audited' tag" in a, f"{CANARY}'s drift lines not taken as awaiting its rebuild")]
         what = ("a second restore on the restored lake puts nothing back, registers, re-points and recreates nothing, "
-                "and keeps every hold the first left for rebuild")
+                f"keeps every hold the first left for rebuild, and takes the drift lines of {CANARY}, which the first recreated, as awaiting it")
     elif name == "refused-lake":
         err = text("planted.err")
         checks = [(text("planted.rc").strip() == "2" and "not the ones the backup holds" in err, f"exit {text('planted.rc').strip()}: {err.strip()[-200:]}"),
                   (s["planted"]["holds"] == s["notwhole"]["holds"], "the refused restore wrote a hold")]
         what = "a restore onto a lake whose restore table is another table (dropped, a new one made at its name) is refused (exit 2) before any hold or write"
+    elif name == "canary-lost":
+        b, af = s["built"], s["after"]
+        bt, at = b["tables"][CANARY] or {}, af["tables"][CANARY] or {}
+        refs, held = bt.get("refs") or {}, open_restore(af["holds"] or [])
+        checks = [(text("ac-1.build.rc").strip() == "0" and refs.get("audited") is not None and refs.get("audited") == refs.get("main")
+                   and b["canary"]["rows"] == seed_rows,
+                   f"before the backup: build exit {text('ac-1.build.rc').strip()}, refs {refs}, p.canary-full {b['canary']['read']}"),
+                  (at.get("snapshots") == 0 and at.get("refs") == {} and at.get("columns") == bt.get("columns"), f"after the drill: {at}"),
+                  (mark(held.get(AC)).get("recreated") == [CANARY], f"{AC}'s restore hold: {(held.get(AC) or 'none')[-300:]}"),
+                  (af["canary"]["view"] is not None and not af["canary"]["rows"],
+                   f"the restored view {'present' if af['canary']['view'] else 'missing'}, p.canary-full {af['canary']['read']}")]
+        what = (f"{AC} built and audited before the backup ({seed_rows} rows to p.canary-full); after the drill its output {CANARY} has "
+                "no snapshot and no tag, its columns kept, the product held for rebuild with that table in its hold's mark, and the "
+                "restored reader view serves no row")
+    elif name == "canary-fail":
+        f, err = s["acfail"], text("rb-ac-fail.err")
+        held, locks = open_restore(f["holds"] or []), open_restore(f["holds"] or [], "rebuild")
+        tag = ((f["tables"][CANARY] or {}).get("refs") or {}).get("audited")
+        failed = [x.split(" FAIL ")[1].split()[1] for x in err.splitlines() if " FAIL " in x and " of " in x]
+        lost = [x for x in err.splitlines() if x.startswith(f"k2-dbt: reconcile {CANARY_BUILD}: its newest audited snapshot ")]
+        checks = [(text("rb-ac-fail.rc").strip() == "1" and "k2-dbt build --full-refresh exited" in err, f"exit {text('rb-ac-fail.rc').strip()}: {err.strip()[-300:]}"),
+                  (failed and all(x.startswith("k2_unique_key") for x in failed), f"failed nodes {failed}: not the canary's key test"),
+                  (len(lost) == 1 and lost[0].endswith(f", view {CANARY_VIEW} dropped; this full refresh builds it again"), f"the lost-output line: {lost}"),
+                  (s["after"]["canary"]["view"] is not None and f["canary"]["view"] is None, f"the reader view after the failed rebuild: {f['canary']['view']}"),
+                  (tag is None and not f["canary"]["rows"], f"tag {tag}, p.canary-full {f['canary']['read']}"),
+                  (mark(held.get(AC)).get("recreated") == [CANARY] and AC not in locks, f"restore hold {(held.get(AC) or 'none')[-200:]}; lock {locks.get(AC)}")]
+        what = (f"make rebuild of {AC} on a release whose model writes row 1 twice: its key test fails, exit 1; the wrapper took the output "
+                "as lost and dropped the restored reader view as the publisher (gone from the catalog: the DROP VIEW passed the release's "
+                "rules on Trino) before the build, so no reader saw it; no tag, the restore hold kept with its mark, the lock released")
+    elif name == "canary-rebuilt":
+        out, err = text("rb-ac.out"), text("rb-ac.err")
+        was = s["built"]["tables"][CANARY]["refs"]["audited"]
+        line = f"k2-dbt: reconcile {CANARY_BUILD}: its newest audited snapshot {was} is gone and it has no tag; this full refresh builds it again"
+        checks = [(text("rb-ac.rc").strip() == "0", f"exit {text('rb-ac.rc').strip()}: {err.strip()[-300:]}"),
+                  (line in err.splitlines(), f"the lost-output line: {[x for x in err.splitlines() if 'reconcile' in x][:2]}"),
+                  (f"rebuild: released the restore hold on {AC}" in out and AC not in open_restore(s["acbuilt"]["holds"] or []),
+                   f"{AC}'s restore hold: {open_restore(s['acbuilt']['holds'] or []).get(AC, 'ended')[-200:]}")]
+        what = (f"the next make rebuild of {AC} (the release's own model) accepts what the failed one left and passes: exit 0, the wrapper "
+                f"logging its lost-output line (audited snapshot {was} gone, no tag, no view left to drop), the restore hold ended")
+    elif name == "canary-served":
+        a, d, rc = s["acbuilt"], text("drift-ac.out"), text("drift-ac.rc").strip()
+        refs, view = (a["tables"][CANARY] or {}).get("refs") or {}, a["canary"]["view"] or {}
+        run = next((x.split(" run ")[1].split()[0] for x in text("rb-ac.out").splitlines() if " locked (" in x), None)
+        spec = cd.expected(Path(f"/work/releases/{rid}"))["views"][("governance", CANARY_VIEW.split(".")[1])][CANARY_VIEW.split(".")[2]]
+        tag = refs.get("audited")
+        want = cd.generated_sql(spec["view"], list(spec["view"].columns), tag) if tag else None
+        checks = [(tag is not None and tag == refs.get("main") and a["canary"]["record"] == [run, tag],
+                   f"refs {refs}; the newest audited run record {a['canary']['record']}, the rebuild's run {run}"),
+                  (view.get("owner") == spec["view"].owner and view.get("dialects") == ["trino"] and len(view.get("sql") or []) == 1
+                   and cd.tokens(view["sql"][0]) == cd.tokens(want or ""), f"the view {view}, the release's SQL {want!r}"),
+                  (view.get("uuid") and view["uuid"] != (s["after"]["canary"]["view"] or {}).get("uuid"), "the view is the restored one, not publish's"),
+                  (a["canary"]["rows"] == seed_rows, f"p.canary-full {a['canary']['read']}"),
+                  (rc == "0" and "clean, the catalog equals the release" in d and not [x for x in d.splitlines() if x.startswith("SKIP tag")],
+                   f"catalog_drift.py --runs exit {rc}: {d.strip()[-300:]}")]
+        what = (f"after it {CANARY}'s audited tag is main and its newest audited run record (the rebuild's run); the reader view, made "
+                f"again by publish, owned by {spec['view'].owner} with the release's generated SQL at that tag; p.canary-full reads its "
+                f"{seed_rows} rows; catalog_drift.py --runs clean")
     else:
         raise SystemExit(f"no claim {name}")
     failed = [why for ok, why in checks if not ok]

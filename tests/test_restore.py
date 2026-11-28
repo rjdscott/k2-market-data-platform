@@ -436,7 +436,25 @@ def test_the_rest_phase_needs_a_restore_hold_on_every_product_and_no_rebuild_loc
         assert store.puts == [] and lake.calls == []  # nothing put back, nothing registered
     out = r.run_lake(a, lake, store, holds=lambda p: open_("restore"))
     assert [c[:2] for c in lake.calls] == [("register", T)] and out["changed"] == [T] and out["recreated"] == []
+    assert out["awaiting"] == []
     assert "s3://k2-landing/fx/ecb/2026/f.xml" in store.puts and not any("/holds/" in u for u in store.puts)
+
+
+def test_the_rest_phase_names_the_rebuild_tables_an_earlier_restore_left_awaiting_their_rebuild(tmp_path):
+    rel, run = release(tmp_path), write_run(tmp_path / "b", STAMP)
+    # an earlier restore's mark names its rebuild table and, as plan's own() may, a restore table: only the first is awaited
+    left = {"kind": "restore", "held_by": "x", "held_at": "t",
+            "reason": "make restore left it" + r.rb.AWAITING + json.dumps({"run": STAMP, "recreated": [REB, T], "unpause": True})}
+    out = r.run_lake(lake_args(rel, run, "rest"), FakeLake(), FakeStore(),
+                     holds=lambda p: [left] if p == "fx-reference.ecb-fx-rates" else open_("restore"))
+    assert out["awaiting"] == [REB] and out["recreated"] == []
+
+
+def test_the_drift_step_takes_an_earlier_restores_awaited_tables_as_recreated(tmp_path):
+    rec = Rec(answers={"rest": {"lines": [], "changed": [], "recreated": ["k2.kraken_trades.bronze_trade"], "awaiting": [REB]}})
+    r.restore(stack(tmp_path, rec), None, say=lambda s: None)
+    cmd = rec.argv["drift"]
+    assert json.loads(cmd[cmd.index("--recreated") + 1]) == sorted(["k2.kraken_trades.bronze_trade", REB])
 
 
 def test_the_platform_phase_puts_the_holds_back_and_refuses_another_table(tmp_path):
@@ -483,7 +501,7 @@ class Rec:
         self.help = help_ or "usage: k2-dbt build\n\noptions:\n  --release RELEASE\n  --full-refresh\n"
         self.answers = {"key": {"lines": ["key k2-lake/warehouse/k2: listed; a put refused as existing (412)"]}, "check": {"problems": [], "changes": {}, "locations": {T: LOC}, "refs_lost": [], "stale": []},
                         "platform": {"lines": ["table holds: ok"], "changed": [], "recreated": []},
-                        "rest": {"lines": [], "changed": [], "recreated": []},
+                        "rest": {"lines": [], "changed": [], "recreated": [], "awaiting": []},
                         "drift": {"bad": [], "rebuild": [], "pending": [], "left": [], "skipped": []}, **(answers or {})}
         self.argv, self.t = {}, 0.0
 
@@ -577,7 +595,8 @@ def test_a_dag_paused_before_the_restore_is_never_unpaused(tmp_path):
 def test_a_product_left_for_rebuild_and_all_downstream_stay_held_and_paused(tmp_path):
     changed = {"k2.kraken_trades.bronze_trade": "recreate", T: "same"}
     rec = Rec(answers={"check": {"problems": [], "changes": changed, "locations": {}, "refs_lost": [], "stale": []},
-                       "rest": {"lines": [], "changed": ["k2.kraken_trades.bronze_trade"], "recreated": ["k2.kraken_trades.bronze_trade"]}})
+                       "rest": {"lines": [], "changed": ["k2.kraken_trades.bronze_trade"], "recreated": ["k2.kraken_trades.bronze_trade"],
+                                "awaiting": []}})
     said = []
     assert r.restore(stack(tmp_path, rec), None, say=said.append) == r.OK
     left = ["market-capture.kraken-trades", "market-analytics.canonical-trades", "market-analytics.candles"]
@@ -593,7 +612,7 @@ def test_a_product_left_for_rebuild_and_all_downstream_stay_held_and_paused(tmp_
 
 
 def test_a_table_changed_that_the_check_did_not_plan_fails_with_every_hold_kept(tmp_path):
-    rec = Rec(answers={"rest": {"lines": [], "changed": [REB], "recreated": [REB]}})
+    rec = Rec(answers={"rest": {"lines": [], "changed": [REB], "recreated": [REB], "awaiting": []}})
     assert r.restore(stack(tmp_path, rec), None, say=lambda s: None) == r.FAILED
     assert "holds release" not in rec.calls and not any(c.startswith("unpause") for c in rec.calls)
 
