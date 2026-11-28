@@ -206,7 +206,8 @@ The old data catalog, notebooks and labs are archived in
 [`legacy/v3-lake-ingest/`](./legacy/v3-lake-ingest/); the new catalog is k2-api's catalog site. The
 new labs are the [dbt labs](./docs/development/dbt-labs/README.md): on the ECB products a source and
 a model, an incremental merge with a unit test, a failing test that rolls back; on Kraken's,
-`UNNEST WITH ORDINALITY` with window flags, and type-2 history from listings.
+`UNNEST WITH ORDINALITY` with window flags, and type-2 history from listings; and point-in-time
+joins across three domains, on `candles-eur`.
 
 Grafana is on http://localhost:3000, Airflow on http://localhost:8090 and Trino on
 https://localhost:8443, by password only ([ADR-060](./docs/adr/ADR-060-trino-logins-by-password-over-tls-under-a-local-ca.md)).

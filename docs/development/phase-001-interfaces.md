@@ -810,3 +810,25 @@ three domains shaped as `candles-eur`, laid over the repository's documents: `k2
 it, fails it with `access.inherit-delay` when its `delayed_reader` delay is 10 minutes over
 candles' 20, and with `access.inherit-role` when it also reads `security-master.asset`, which
 offers no role (`tests/test_checks_access.py`, `test_the_enriched_fixture_*`).
+
+2026-11-29, three sentences above overtaken by the build (an amendment, appended; the text above
+stays as frozen):
+
+- **The catalog document.** "`asOfColumn` is not in it yet" no longer holds for `joinKeys`: since
+  W3-8 (`f3a2520`) each key carries `asOfColumn` beside `asOf` (`dependentRequired` in
+  `catalog-product.schema.json`, so never one without the mode) and `product`, the target's product
+  id, absent in a release compiled before phase 005. A column's `references` still carry
+  `relation`, `column` and `asOf` alone. The page's "Joinable to" reads `joinKeys`
+  (`platform/catalog-site/k2site.py`, `_sec_joinable`).
+- **The enriched fixture's role finding.** `security-master.asset` offers `full_reader` since
+  2026-11-28, so reading it is no longer a finding: `test_the_enriched_fixture_over_an_input_offering_no_role_fails`
+  removes asset's `roles` first, and then finds `access.inherit-role` for both roles on the fixture
+  and on `candles-eur` itself, which reads asset too.
+- **A daily fixing read as a history** (the section above, step W3-6): `candles-eur` maps
+  `valid_from` and `recorded_at` only, since it reads the rates by known time alone; `valid_to` is
+  `rate_as_of.sql`'s, which tests both modes. A row the ECB product no longer carries (rate null,
+  no `rate_available_at`) is recorded at 16:00 Frankfurt time of its `rate_date`, so the currency
+  is `rate_missing` from then on (`contracts/market-analytics/candles-eur/models/ohlcv_1d_eur.sql`).
+
+The relationship rule stands as frozen: a target is a declared input port of the referring product
+(`docs.foreign-key-not-read`).
