@@ -19,6 +19,9 @@ cases:
   - code: docs.schema-invalid
     changes:
       - {file: contracts/ops-insight/daily-load/product.odps.yaml, remove: status}
+  - code: docs.schema-invalid
+    changes:  # a relationship's `to` is host-less, <domain>/<product>/<table>.odcs.yaml#..., never a URL
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/1/relationships/0/to, value: "https://k2.example/sensor-net/station-readings/silver_readings.odcs.yaml#/schema/silver_readings/properties/station_id"}
   # places
   - code: docs.property-repeated
     changes:
