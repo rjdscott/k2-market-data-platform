@@ -13,7 +13,8 @@
 #                  spool through land, bronze audit and publish, the dbt wrapper, a refused batch and its
 #                  clearing, a rolled-back build, expire and maintain; then the phase 004 chain with rows,
 #                  instruments from a spooled listing, security master, trades from synthetic frames on the
-#                  topic, canonical trades and candles, a held trade released, a paused input, a failed venue test
+#                  topic, canonical trades and candles, a held trade released, a paused input, a failed venue test;
+#                  then phase 005's fx-crosses and candles-eur, exact to 18 digits, the latter partial with ECB paused
 #   rehearsal      make deploy-rehearsal FAST=1: the deploy chain on compose project k2-rehearsal, its
 #                  slow repetitive sections skipped (about 7 min); FULL=1 runs the whole chain (about 25 min)
 #

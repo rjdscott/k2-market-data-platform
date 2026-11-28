@@ -2,9 +2,9 @@
 throwaway lake's tools container: /work is the lake's state, /work/rp the run's files.
 
     run_path_probe.py setup <release id>            the namespaces and the run-record table
-    run_path_probe.py seed <release id> <fixture> <run>   a spool entry, as fetch.py leaves one
+    run_path_probe.py seed <release id> <fixture> <run> [product]   a spool entry, as fetch.py leaves one (ECB's by default)
     run_path_probe.py seed-api <release id> <product> <response> <run>   a public-API page's entry, likewise
-    run_path_probe.py chain-state <label>           the phase 004 chain's tables, every row, to chain-<label>.json
+    run_path_probe.py chain-state <label> [enriched]   the phase 004 chain's tables (phase 005's), every row, to chain-<label>.json
     run_path_probe.py state <label>                 refs, snapshots and counts, to state-<label>.json
     run_path_probe.py poll <label>                  a reader on gold every 50 ms until stop-<label>
     run_path_probe.py wait-started <run id>         until the wrapper's started row of the run is in
@@ -19,8 +19,9 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime
-from decimal import Decimal
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from pathlib import Path
 
 sys.path[:0] = ["/src/scripts", "/src/scripts/verify"]
@@ -54,6 +55,14 @@ CHAIN = {"pairs": ("dbt_kraken_instruments", "lake.kraken_instruments.bronze_pai
          **{f"ohlcv_{w}": ("dbt_candles", f"market_analytics_build.candles__base.ohlcv_{w}") for w in ("1m", "5m", "1h", "1d")}}
 KT, CT, KI, SM, CA = ("market-capture.kraken-trades", "market-analytics.canonical-trades", "market-capture.kraken-instruments",
                       "reference-data.security-master", "market-analytics.candles")
+# Phase 005's two products and what they read (run-path.sh claims 19 to 21), each read as its builder
+ENRICHED = {"gold": (BUILDER, GOLD),
+            "crosses": ("dbt_fx_crosses", "fx_reference_build.fx_crosses__base.fx_rates_daily"),
+            "ohlcv_1d": CHAIN["ohlcv_1d"],
+            "instrument": ("dbt_security_master", "reference_data_build.security_master__base.instrument"),
+            "asset": ("dbt_security_master", "reference_data_build.security_master__base.asset"),
+            "eur": ("dbt_candles_eur", "market_analytics_build.candles_eur__base.ohlcv_1d_eur")}
+CE, GOLD_ID = "market-analytics.candles-eur", f"{ECB}.gold_eur_rates_daily"
 trino, env = av.connect(Path("/work/env.json"))
 LK = f"{env['lakekeeper']}/catalog"
 cmd, args = sys.argv[1], sys.argv[2:]
@@ -82,11 +91,11 @@ if cmd == "setup":  # what deploy makes before a product's first run, as dbt-wra
     for ddl in sorted((r / "compiled/lake/ddl/trino").glob("*.sql")):
         trino.ok("svc.platform", "\n".join(x for x in ddl.read_text().splitlines() if not x.startswith("--")).strip().rstrip(";"))
     print("run-path: namespaces and the run-record table made")
-elif cmd == "seed":  # seed <release id> <fixture> <run>: the entry fetch.py leaves after its download, then its own parse
+elif cmd == "seed":  # seed <release id> <fixture> <run> [product]: the entry fetch.py leaves after its download, then its own parse
     sys.path.insert(0, str(RP))
     import fetch
-    rid, fixture, run = args
-    p = pipeline(rid)
+    rid, fixture, run, *product = args
+    p = pipeline(rid, *product)
     c, dag = p["connector"], SPOOL / p["dagId"]
     data = (RP / fixture).read_bytes()
     sha = hashlib.sha256(data).hexdigest()
@@ -126,9 +135,9 @@ elif cmd == "seed-api":  # seed-api <release id> <product> <response> <run>: fet
     code = fetch.parse(release(rid) / fetch.PARSER.format(domain=p["domain"], parser=c["parser"]), entry, ["raw.1.json"], audits)
     (RP / f"{run}.seed.json").write_text(json.dumps({"exit": code, "unchanged": False, "fetchedAt": at, "sha256": page["sha256"],
                                                      "audits": audits}))
-elif cmd == "chain-state":  # chain-state <label>: every row of the chain's tables, each read as its product's builder; refs by the catalog
-    s = {}
-    for k, (user, rel) in CHAIN.items():
+elif cmd == "chain-state":  # chain-state <label> [enriched]: every row of the chain's tables (ENRICHED's), each read as its product's builder; refs by the catalog
+    tables, s = ENRICHED if args[1:] == ["enriched"] else CHAIN, {}
+    for k, (user, rel) in tables.items():
         # Times cast to varchar: Trino rounds a timestamp to milliseconds for a client that does not declare
         # the PARAMETRIC_DATETIME capability, as access_verify's does not; the varchar is every digit
         cols = trino.run(user, f"SELECT * FROM {rel} LIMIT 0", zone="UTC").columns
@@ -140,9 +149,10 @@ elif cmd == "chain-state":  # chain-state <label>: every row of the chain's tabl
         s[k] = {"error": a.says() if a.error else None, "columns": [c for c, _ in a.columns],
                 "rows": [{c: v if ty.startswith(("decimal", "varbinary")) else av.norm(ty, v) for (c, ty), v in zip(a.columns, r)} for r in a.rows],
                 "refs": {n: x["snapshot-id"] for n, x in (meta.get("refs") or {}).items()}}
-    meta = cd.Catalog(LK, "k2").table("kraken_trades", "landing") or {}
-    main = next((x for x in meta.get("snapshots") or [] if x["snapshot-id"] == (meta.get("refs") or {}).get("main", {}).get("snapshot-id")), {})
-    s["landing"] = {"records": int(main.get("summary", {}).get("total-records", 0)), "snapshots": len(meta.get("snapshots") or [])}
+    if tables is CHAIN:
+        meta = cd.Catalog(LK, "k2").table("kraken_trades", "landing") or {}
+        main = next((x for x in meta.get("snapshots") or [] if x["snapshot-id"] == (meta.get("refs") or {}).get("main", {}).get("snapshot-id")), {})
+        s["landing"] = {"records": int(main.get("summary", {}).get("total-records", 0)), "snapshots": len(meta.get("snapshots") or [])}
     (RP / f"chain-{args[0]}.json").write_text(json.dumps(s, indent=1, default=str))
 elif cmd == "state":  # state <label>: refs and snapshots by the catalog, row counts by Trino
     s = {}
@@ -540,7 +550,7 @@ elif cmd == "claim":  # claim <name> [release ids]: one PASS or FAIL line; exit 
             f"{', '.join(e for e, _ in after)}; audited = main on both outputs")
     # ---- the phase 004 chain, claims 10 to 18 (run-path.sh): chain-<label>.json, the task files, the run records
     elif name in ("instruments", "master", "trades", "held", "candles", "idle", "paused", "venue-fail", "rejected",
-                  "unknown", "repaired"):
+                  "crosses", "eur", "eur-paused", "unknown", "repaired"):
         def chain(label):
             return json.loads((RP / f"chain-{label}.json").read_text())
 
@@ -597,6 +607,22 @@ elif cmd == "claim":  # claim <name> [release ids]: one PASS or FAIL line; exit 
         def readable(st, *tables):
             bad = [(k, st[k]["error"]) for k in tables if st[k]["error"]]
             return not bad, f"read as the product's builder: {bad}"
+
+        def exact(a, b):  # a / b rounded half up to 18 fractional digits, as Trino rounds a decimal(38,18) quotient; its string
+            with localcontext() as ctx:
+                ctx.prec = 80
+                return f"{(a / b).quantize(Decimal('1e-18'), ROUND_HALF_UP):.18f}"
+
+        def fixings():  # the ECB fixture's rates, {(rate_date, currency): rate}, exact: gold's rows (claim 3)
+            return {(day.get("time"), c.get("currency")): Decimal(c.get("rate"))
+                    for day in ET.fromstring((RP / "good.xml").read_bytes()).iter() if day.get("time") for c in day}
+
+        def started(run):  # a build's started rows, and the inputs they pinned by contract id
+            got = [x for x in records(run) if x["event"] == "started"]
+            return got, {i["contractId"]: i for x in got for i in json.loads(x["inputs"] or "[]")}
+
+        def keyed(st, table):  # a candle table's rows by (venue, instrument_id, window_start)
+            return {(r["venue"], r["instrument_id"], r["window_start"]): r for r in rows(st, table)}
 
         trades_1 = fixture_trades("frames.jsonl")
         n1 = len(trades_1)
@@ -821,6 +847,113 @@ elif cmd == "claim":  # claim <name> [release ids]: one PASS or FAIL line; exit 
                 f"kt-6 exit 0: silver_trade took trades {want}, the frame without side rejected at partition {one.get('kafka_partition')} "
                 f"offset {one.get('kafka_offset')} ({one.get('reason')}, its bytes bronze's), warned {[w.split('.')[2] for w in x6.get('warned', [])]}, "
                 f"degraded; kt-7 with nothing new: no row added or changed, the frame still rejected once, still degraded")
+        # ---- phase 005, claims 19 to 21 (run-path.sh): chain-<label>.json of ENRICHED
+        elif name == "crosses":  # 19
+            st, fx = chain("fx-1"), fixings()
+            legs = {}
+            for (d, c), r in fx.items():
+                legs.setdefault(d, {"EUR": Decimal(1)})[c] = r  # the euro's own leg, rate 1
+            want = {(d, b, q): exact(leg[q], leg[b]) for d, leg in legs.items() for b in leg for q in leg if b != q}
+            got = {(r["rate_date"], r["base_currency"], r["quote_currency"]): r["rate"] for r in rows(st, "crosses")}
+            bad = sorted(k for k in want.keys() | got.keys() if got.get(k) != want.get(k))
+            # quotients with digits past the tenth, which a cut scale rounds away: Trino 484 cuts a quotient's
+            # scale when its operands' precisions are too wide, a defect that reached live once
+            fine = sorted(k for k, v in want.items() if Decimal(v) != Decimal(v).quantize(Decimal("1e-10")))
+            ex = fine[0] if fine else ("", "", "")
+            avail = {r["rate_date"]: r["rate_available_at"] for r in rows(st, "gold")}
+            off = [r for r in rows(st, "crosses") if r["is_carried"] is not False or r["carried_days"] != 0 or r["rate_available_at"] != avail.get(r["rate_date"])]
+            runs, pins = started("fx_crosses/fx-1")
+            verdict("fx-crosses builds from the ECB rates: every cross is its two euro legs' quotient, exact to 18 digits", [
+                built("fx-1"), tagged_on(st, "crosses"), readable(st, "gold", "crosses"),
+                (bool(runs) and all(x["release"] == args[1] for x in runs)
+                 and pins.get(GOLD_ID, {}).get("snapshot") == st["gold"]["refs"].get("audited") is not None,
+                 f"fx-1's started rows {runs}, gold's audited {st['gold']['refs'].get('audited')}"),
+                (len(rows(st, "crosses")) == len(want) > 0 and not bad,
+                 f"{len(rows(st, 'crosses'))} rows for the fixture's {len(want)} pairs; (key, got, want) {[(k, got.get(k), want.get(k)) for k in bad[:3]]}"),
+                (bool(fine), "no fixture quotient has a digit past the tenth: a rounded quotient would pass unseen"),
+                (not off, f"carried, or rate_available_at not gold's of the day: {off[:2]}")],
+                f"{len(want)} rows, every ordered pair of {len({c for _, c in fx})} currencies and the euro on {len(legs)} days, each the quote "
+                f"leg over the base leg half up to 18 digits (e.g. {ex[1]} to {ex[2]} on {ex[0]}: {got.get(ex)}); none carried, each "
+                f"available at gold's 16:00 Frankfurt; gold pinned at its audited {st['gold']['refs'].get('audited')}")
+        elif name == "eur":  # 20
+            b, st, fx = chain("ce-1"), chain("ce-2"), fixings()
+            # the currency master's fiat rule, as security-master's asset model reads it: circulating, not a fund, with minor units
+            fiat = {e.findtext("Ccy") for e in ET.fromstring((RP / "iso.xml").read_bytes()).iter("CcyNtry")
+                    if e.findtext("Ccy") and (e.findtext("CcyMnrUnts") or "").isdigit() and e.find("CcyNm").get("IsFund") != "true"}
+            newest = max(d for d, _ in fx)
+
+            def want(c):  # the candle valued by this probe's own arithmetic
+                quote = c["instrument_id"].rsplit("-", 1)[1]
+                cur = quote if quote in fiat else None
+                # each fixing is published at 16:00 Frankfurt on its day, before the next UTC midnight: the
+                # newest known at window_end (the candle's next midnight) is the newest of its day or before
+                day = max((d for d, x in fx if x == cur and d <= c["window_start"][:10]), default=None)
+                rate = Decimal(1) if cur == "EUR" else fx.get((day, cur))
+                return {"quote_asset": quote, "quote_currency": cur, "rate_date": day, "eur_rate": None if rate is None else f"{rate:.10f}",
+                        **{f"{p}_eur": None if rate is None else exact(Decimal(c[p]), rate) for p in ("open", "high", "low", "close")},
+                        "rate_missing": rate is None}
+            got, candles_, older = keyed(st, "eur"), keyed(st, "ohlcv_1d"), keyed(b, "eur")
+            wants = {k: want(c) for k, c in candles_.items()}
+            bad = [(k, d) for k, w in wants.items() if (d := {c: (got.get(k, {}).get(c), v) for c, v in w.items() if got.get(k, {}).get(c) != v})]
+            cases = {"a fiat quote priced": [k for k, w in wants.items() if w["quote_currency"] not in (None, "EUR") and not w["rate_missing"]],
+                     "a fixing older than the newest": [k for k, w in wants.items() if w["rate_date"] and w["rate_date"] < newest],
+                     "a euro quote": [k for k, w in wants.items() if w["quote_currency"] == "EUR"],
+                     "a stablecoin or crypto quote": [k for k, w in wants.items() if w["quote_currency"] is None],
+                     "no rate known at window_end": [k for k, w in wants.items() if w["quote_currency"] not in (None, "EUR") and w["rate_missing"]]}
+            fine = [v for w in wants.values() for p, v in w.items() if p.endswith("_eur") and v and Decimal(v) != Decimal(v).quantize(Decimal("1e-10"))]
+            kinds = {r["asset_code"]: r["kind"] for r in rows(st, "asset")}
+            runs, pins = started("candles_eur/ce-2")
+            src = {f"{CA}.ohlcv_1d": "ohlcv_1d", f"{SM}.instrument": "instrument", f"{SM}.asset": "asset", GOLD_ID: "gold"}
+            domains = sorted({c.split(".")[0] for c in pins})
+            verdict("candles-eur: every daily candle in euros at the newest fixing published by window_end, rate_missing where none; "
+                    "inputs from three domains", [
+                (seed("cm-2")["exit"] == 0, f"the currency list's parse: {seed('cm-2')}"),
+                task("cm-2", "load"), task("cm-2", "audit"), task("cm-2", "publish"), built("cm-2"), built("sm-4"),
+                ((kinds.get("USD"), kinds.get("EUR"), kinds.get("USDT"), kinds.get("BTC")) == ("fiat", "fiat", "stablecoin", "crypto"),
+                 f"the security master's asset kinds {kinds}"),
+                built("ce-1"), (bool(older), "ce-1 wrote no row: the candles before the new frames are not under test"),
+                task("kt-8", "load"), task("kt-8", "audit"), task("kt-8", "publish"), built("kt-8"), built("ct-7"), built("ca-7"), built("ce-2"),
+                tagged_on(st, "eur"), readable(st, *ENRICHED),
+                (got.keys() == candles_.keys() and len(rows(st, "eur")) == len(candles_),
+                 f"{len(rows(st, 'eur'))} rows for {len(candles_)} candles; only here {sorted(got.keys() - candles_.keys())[:3]}, "
+                 f"only in ohlcv_1d {sorted(candles_.keys() - got.keys())[:3]}"),
+                (not bad, f"(key, {{column: (got, want)}}) {bad[:2]}"),
+                (all(cases.values()) and bool(fine),
+                 f"not exercised: {[n for n, c in cases.items() if not c] + ([] if fine else ['a euro value with a digit past the tenth'])}"),
+                (all(got.get(k) == r for k, r in older.items()), f"ce-1's rows changed by ce-2: {[k for k, r in older.items() if got.get(k) != r][:3]}"),
+                (bool(runs) and all(x["release"] == args[1] for x in runs) and domains == ["fx-reference", "market-analytics", "reference-data"]
+                 and set(pins) == set(src) and all(pins[c].get("snapshot") == st[t]["refs"].get("audited") is not None for c, t in src.items()),
+                 f"ce-2's started rows {runs}; the inputs' audited {[(t, st[t]['refs'].get('audited')) for t in src.values()]}"),
+                (state_of(CE, "candles_eur/ce-2") == "complete", f"k2runs.state through ce-2 {state_of(CE, 'candles_eur/ce-2')!r}")],
+                f"{len(got)} rows, one per daily candle: " + "; ".join(
+                    f"{k[1]} {k[2][:10]} " + ("rate_missing" if w["rate_missing"] else
+                                              f"close {w['close_eur']} EUR at {w['eur_rate']}{' of ' + w['rate_date'] if w['rate_date'] else ''}")
+                    for k, w in sorted(wants.items())) +
+                f"; ce-1's rows kept; inputs {', '.join(sorted(src))} ({', '.join(domains)}), each pinned at its audited snapshot")
+        elif name == "eur-paused":  # 21
+            b, a = chain("ce-2"), chain("ce-3")
+            runs, inputs = started("candles_eur/ce-3")
+            before, after = keyed(b, "eur"), keyed(a, "eur")
+            since = (datetime.fromisoformat(max(k[2] for k in keyed(a, "ohlcv_1d"))) - timedelta(days=7)).isoformat(timespec="microseconds")
+            none = dict.fromkeys(("rate_date", "eur_rate", "open_eur", "high_eur", "low_eur", "close_eur"))
+
+            def want(k, r):  # I-4, whenAbsent empty: the seven days a build rewrites have no rate but a euro quote's; older rows kept
+                return r | none | {"rate_missing": True} if k[2] > since and r["quote_currency"] != "EUR" else r
+            moved = [k for k, r in before.items() if after.get(k) != want(k, r)]
+            lost = [k for k, r in before.items() if want(k, r) != r]
+            kept = [k for k, r in before.items() if k[2] <= since or r["quote_currency"] == "EUR"]
+            st = state_of(CE, "candles_eur/ce-3")
+            verdict("candles-eur with ecb-fx-rates paused builds, its newest seven days rate_missing but a euro quote's, and is partial", [
+                built("ce-3"),
+                (bool(runs) and all(x["release"] == args[2] for x in runs), f"ce-3's started rows {runs}"),
+                (inputs.get(GOLD_ID, {}).get("state") == "paused" and inputs.get(GOLD_ID, {}).get("snapshot") is None and len(inputs) == 4
+                 and all(i.get("snapshot") is not None for c, i in inputs.items() if c != GOLD_ID), f"its inputs {inputs}"),
+                (after.keys() == before.keys() and not moved, f"rows not as I-4 has them: {[(k, after.get(k)) for k in moved[:2]]}"),
+                (bool(lost) and any(before[k]["quote_currency"] == "EUR" for k in kept) and any(k[2] <= since for k in kept),
+                 f"not exercised: turned rate_missing {lost}, kept {kept}"),
+                (st == f"partial: {GOLD_ID}", f"k2runs.state {st!r}")],
+                f"exit 0 on release {args[2]}; the rates read as zero rows, snapshot null, state paused; {len(lost)} rows of the seven days "
+                f"rate_missing, {len(kept)} as before (a euro quote's, the older days'); k2runs.state {st!r}")
         elif name == "unknown":  # unknown-symbol.sh: claim 13's case with a listed symbol's trade in the same batch
             h, a, r = chain("kt-2"), chain("ca-2"), chain("kt-3")
             late, other = fixture_trades("unknown.jsonl")[0], fixture_trades("more.jsonl")[0]

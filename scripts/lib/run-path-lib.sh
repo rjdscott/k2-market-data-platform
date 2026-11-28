@@ -201,7 +201,9 @@ claimed() {  # claimed <name> <output> <exit>: the output's PASS, FAIL and INFO 
 # The phase 004 chain's tasks (scripts/verify/run-path.sh claims 10 to 17, and the chaos scripts
 # W2-12 to W2-17): the lake started with K2_THROWAWAY_REDPANDA=1.
 KI=market-capture.kraken-instruments SM=reference-data.security-master KT=market-capture.kraken-trades
-CT=market-analytics.canonical-trades CA=market-analytics.candles
+CT=market-analytics.canonical-trades CA=market-analytics.candles CM=reference-data.currency-master
+# phase 005's two products (run-path.sh claims 19 to 21)
+FX=fx-reference.fx-crosses CE=market-analytics.candles-eur
 kseed() {  # kseed <frames.jsonl>: frames onto Kraken's raw topic as capture frames them (throwaway-lake.sh seed)
   bash "$L" seed "$P" "$1" >> "$RP/seed.log" 2>&1 || die "the frames of $1 were not produced: $(tail -3 "$RP/seed.log")"
   echo "$P: $(tail -1 "$RP/seed.log")"
@@ -239,7 +241,7 @@ PY
 }
 rp_times() {  # INFO lines: each chain task's wall time, and one five-minute cycle's sum (kraken-trades' tasks, canonical-trades, candles)
   local f=$RP/times
-  grep -E '^(ki|sm|kt|ct|ca)-' "$f" | while read -r label code secs; do echo "INFO time $label exit $code ${secs} s"; done | tee -a "$W/claims"
+  grep -E '^(ki|sm|kt|ct|ca|cm|fx|ce)-' "$f" | while read -r label code secs; do echo "INFO time $label exit $code ${secs} s"; done | tee -a "$W/claims"
   for c in 1 4; do
     awk -v c="$c" '$1 ~ "^(kt|ct|ca)-" c "\\." {n++; s += $3} END {printf "INFO time one five-minute cycle (kt-%s, ct-%s, ca-%s): %d tasks, %.1f s\n", c, c, c, n, s}' "$f"
   done | tee -a "$W/claims"
@@ -261,24 +263,28 @@ rp_chain() {  # the chain's first cycle, each product ending in its claim (run-p
   build "$ID" "$CT" ct-1; build "$ID" "$CA" ca-1; probe chain-state ca-1
   claim trades "$ID"
 }
-# rp_fail_release's two plants on kraken-trades (run-path.sh claims 16 and 17, pause-input.sh, venue-test-fails.sh)
-PLANT_PAUSED=$(cat <<'PY'
+# rp_fail_release's plants: an input paused (run-path.sh claims 16 and 21, pause-input.sh), and a
+# venue test failed (claim 17, venue-test-fails.sh)
+plant_paused() {  # plant_paused <domain>/<product>: the patch giving that product status paused and its lifecycleChange
+  cat <<PY
 import sys
 from pathlib import Path
-p = Path(sys.argv[1]) / "contracts/market-capture/kraken-trades/product.odps.yaml"
+p = Path(sys.argv[1]) / "contracts/$1/product.odps.yaml"
 doc = p.read_text()
-assert doc.count("\nstatus: active\n") == 1 and doc.count("\ncustomProperties:\n") == 1, "kraken-trades' status or customProperties moved: move the plant"
+assert doc.count("\nstatus: active\n") == 1 and doc.count("\ncustomProperties:\n") == 1, "$1: its status or customProperties moved: move the plant"
 p.write_text(doc.replace("\nstatus: active\n", "\nstatus: paused\n").replace("\ncustomProperties:\n", """
 customProperties:
   - property: lifecycleChange
     value:
       since: "2026-11-28"
-      reason: The run path pauses the venue to prove its derived product goes partial.
+      reason: The run path pauses this input to prove its derived product goes partial.
       decision: ADR-056
-      resume: From the topic's records still held when it resumes.
+      resume: From where it stopped, on the run path's next release.
 """))
 PY
-)
+}
+PLANT_PAUSED=$(plant_paused market-capture/kraken-trades)
+PLANT_PAUSED_ECB=$(plant_paused fx-reference/ecb-fx-rates)
 PLANT_VENUE_FAIL=$(cat <<'PY'
 import sys
 from pathlib import Path
