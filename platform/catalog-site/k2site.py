@@ -418,14 +418,19 @@ def _sec_terms(doc: dict[str, Any]) -> str:
     return f"<h2>Terms and licence</h2>\n{_dl(rows)}"
 
 
+def _product_name(product: str, known: set[str]) -> str:
+    """A product's id, linked to its page when the release has one."""
+    d, p = product.split(".", 1)
+    return link(f"../../{d}/{p}/index.html", product) if product in known else e(product)
+
+
 def _sec_inputs(doc: dict[str, Any], known: set[str]) -> str:
     if not doc["inputs"]:
         return ""
     items = []
     for i in doc["inputs"]:
         product = i["contractId"].rsplit(".", 1)[0]
-        d, p = product.split(".", 1)
-        name = link(f"../../{d}/{p}/index.html", product) if product in known else e(product)
+        name = _product_name(product, known)
         lag = f", at most {e(str(i['maxLagMinutes']))} minutes late" if i.get("maxLagMinutes") is not None else ""
         need = "required" if i["required"] else "optional"
         items.append(f"<li><code>{e(i['relation'])}</code> from {name} ({need}{lag})</li>")
@@ -518,13 +523,30 @@ def _sec_tables(doc: dict[str, Any], facts: dict[str, Any], problems: list[str])
     return "<h2>Tables</h2>\n" + "".join(parts)
 
 
-def _sec_join_keys(doc: dict[str, Any]) -> str:
+def _as_of(j: dict[str, Any]) -> str:
+    """A join key's point in time in words (k2_as_of's two modes, phase-001-interfaces.md I-6)."""
+    mode, col = j.get("asOf"), j.get("asOfColumn")
+    if not mode:
+        return ""
+    if not col:  # a release compiled before phase 005 states the mode alone
+        return f", as of {e(mode)} time"
+    c = f"<code>{e(col)}</code>"
+    words = {"valid": f"the version whose <code>valid_from</code> is at or before {c} and whose <code>valid_to</code> is after it",
+             "known": f"the newest version recorded by {c}, so nothing recorded later is looked ahead to"}
+    return f", as of {c} in {e(mode)} time" + (f": {words[mode]}" if mode in words else "")
+
+
+def _sec_joinable(doc: dict[str, Any], known: set[str]) -> str:
+    """Joinable to: per declared key, the other product's table and the columns to join on."""
     if not doc.get("joinKeys"):
         return ""
-    items = [f"<li><code>{e(j['from']['relation'])}.{e(j['from']['column'])}</code> joins "
-             f"<code>{e(j['to']['relation'])}.{e(j['to']['column'])}</code>"
-             + (f" as of {e(j['asOf'])} time" if j.get("asOf") else "") + "</li>" for j in doc["joinKeys"]]
-    return "<h2>Join keys</h2>\n<ul>\n" + "\n".join(items) + "\n</ul>\n"
+    items = []
+    for j in doc["joinKeys"]:
+        here, there = (j[k]["relation"].rsplit(".", 1)[1] for k in ("from", "to"))  # a reader name ends in its table
+        of = f" of {_product_name(j['product'], known)}" if j.get("product") else ""  # absent before phase 005
+        items.append(f"<li>Table <code>{e(there)}</code>{of}, read as <code>{e(j['to']['relation'])}</code>: join on "
+                     f"<code>{e(here)}.{e(j['from']['column'])} = {e(there)}.{e(j['to']['column'])}</code>{_as_of(j)}.</li>")
+    return "<h2>Joinable to</h2>\n<ul>\n" + "\n".join(items) + "\n</ul>\n"
 
 
 def _sec_examples(doc: dict[str, Any]) -> str:
@@ -544,7 +566,7 @@ def _sec_dbt(doc: dict[str, Any]) -> str:
 def product_page(doc: dict[str, Any], facts: dict[str, Any], now: datetime, known: set[str], problems: list[str]) -> str:
     body = (_sec_header(doc) + _sec_description(doc) + _sec_lifecycle(doc) + _sec_status(doc, facts, now)
             + _sec_terms(doc) + _sec_inputs(doc, known) + _sec_tables(doc, facts, problems)
-            + _sec_join_keys(doc) + _sec_examples(doc) + _sec_dbt(doc)
+            + _sec_joinable(doc, known) + _sec_examples(doc) + _sec_dbt(doc)
             + f'<p class="muted">Generated {e(when(now))} from release tag {e(doc["tag"])}.</p>\n')
     return page(f"{doc['name']}: K2 data product", body, "../../index.html")
 
