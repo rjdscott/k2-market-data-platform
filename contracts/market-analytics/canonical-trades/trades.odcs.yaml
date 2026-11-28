@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: market-analytics.canonical-trades.trades
 name: trades
-version: 1.0.0
+version: 1.0.1
 domain: market-analytics
 description:
   purpose: >-
