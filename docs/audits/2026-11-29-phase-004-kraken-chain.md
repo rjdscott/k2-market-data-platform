@@ -157,3 +157,25 @@ change, exit 0. Its first run failed gate (j) on a runbook's `ISO 8601`, fixed b
 ## Resolutions
 
 Appended after the audit; the findings above stand as written.
+
+### Live, release candidates 3 and 4 (2026-11-28 UTC, appended)
+
+Run by the orchestrator on the stack after this audit:
+
+- rc.2 was refused at `make release` (`versions.version-reused`: canonical-trades changed under 1.0.0)
+  and never deployed; rc.3 is rc.2 with canonical-trades 1.0.1.
+- On rc.3: `make product-verify PRODUCT=market-capture/kraken-trades` and `make parity-silver
+  PRODUCT=market-capture/kraken-trades` PASS; `make parity-ohlcv` FAILED, a finding this audit did not
+  have:
+
+| # | Severity | File | Claim | Reality | Fix | Resolved in |
+|---|----------|------|-------|---------|-----|-------------|
+| E3 | HIGH | `contracts/market-analytics/candles/models/ohlcv_{1m,5m,1h,1d}.sql` (the `quote_volume` line) | "each price rounded half up to 12 and each quantity to 10 fractional digits first, the sum to 18" (`ohlcv_1m.odcs.yaml`) | Trino 484 answers `decimal(38,6)` to `typeof(cast(x as decimal(30,12)) * cast(y as decimal(30,10)))`: every product was rounded to six fractional digits before the sum, so `quote_volume` differed from the DuckDB recompute at every timeframe. No throwaway proof saw it: their test trades have too few digits | operands whose precisions add to 38 (`decimal(20,12)`, `decimal(18,10)`), a unit test trade with a 15-digit product, candles 1.0.1, the live tables rebuilt | `6e97bdf` |
+
+- rc.4 (`v3.0.0-alpha.6-rc.4`) deployed; `make rebuild PRODUCT=market-analytics/candles` passed on the
+  live stack (its first live run, a dbt product), then `make parity-ohlcv`: `every class empty over 4
+  timeframes`. `make health`, `make release-verify`, `make product-verify` PASS. The 48-hour soak's
+  clock restarted at this deploy.
+- Still not run on the live stack: `make restore`, `make restore-drill` (after the soak), `make rebuild`
+  of a Kafka product.
+

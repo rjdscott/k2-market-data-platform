@@ -15,7 +15,7 @@ the holds and their one writer are [hold-a-product.md](./hold-a-product.md)'s.
 > release's dbt runner refuses `--full-refresh`, and `make rebuild` refuses such a release before its
 > lock, changing nothing (section 0).
 > Last verified: throwaway, 2026-11-28 (`bash scripts/verify/kafka-path.sh <release dir> d`, `8 PASS,
-> 0 FAIL`, and `bash scripts/verify/restore-path.sh <release dir>` claim 17); live: not yet. On the
+> 0 FAIL`, and `bash scripts/verify/restore-path.sh <release dir>` claim 17); live: 2026-11-28 on `v3.0.0-alpha.6-rc.4`, `make rebuild PRODUCT=market-analytics/candles` (a dbt product: `rebuild: market-analytics.candles rebuilt`, the lock released, DAG `candles` unpaused; 44 s by `date` before and after), then `make parity-ohlcv` clean. A Kafka product's rebuild, a rebuild after a restore and a failed rebuild: not yet on live. On the
 > throwaway, Airflow and the scheduler's one-shot launcher are stand-ins; the holds, Spark, the dbt
 > wrapper and the lake are real. Every message quoted below is the code's own text.
 
@@ -26,7 +26,7 @@ and reaches Airflow and Spark by `docker exec`.
 
 | # | Task | Target | Measured |
 |---|------|--------|----------|
-| 1 | Rebuild a product | none set | throwaway only, not timed apart (group d); live: not yet; a Kafka product's restage at live size unmeasured |
+| 1 | Rebuild a product | none set | throwaway (group d); live, rc.4, 2026-11-28: candles, a dbt product, 44 s; a Kafka product not yet on live, its restage at live size unmeasured |
 | 2 | The products a restore left for rebuild | none set | throwaway only (`restore-path.sh` claim 17); live: not yet |
 | 3 | A rebuild that failed, or was killed | < 5 min | throwaway only (group d claims 3 and 4); live: not yet |
 
@@ -252,4 +252,4 @@ None yet: nothing here has run on the live stack.
 
 **Last verified:** 2026-11-28 on throwaway lakes: `bash scripts/verify/kafka-path.sh <release dir> d`
 (`8 PASS, 0 FAIL`) and `bash scripts/verify/restore-path.sh <release dir>` claim 17 (`19 PASS, 0 FAIL in
-671 s`, at `fc353b9`); `git merge-base` in section 0 run in this checkout. Live: not yet.
+671 s`, at `fc353b9`); `git merge-base` in section 0 run in this checkout. Live: 2026-11-28, rc.4, section 1 for `market-analytics/candles` only.

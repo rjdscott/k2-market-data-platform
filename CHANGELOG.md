@@ -158,6 +158,17 @@ From the exit branch, in no release yet:
 
 ### Fixed
 
+Found by `make parity-ohlcv` on the live stack (rc.3), fixed in rc.4:
+
+- Candles `quote_volume` kept only six fractional digits of each price times quantity: Trino 484 types
+  `decimal(30,12) * decimal(30,10)` as `decimal(38,6)`. The operands are now `decimal(20,12)` and
+  `decimal(18,10)`, whose product is exact (`decimal(38,22)`); a price or quantity of more than eight
+  integer digits fails the build rather than round. candles 1.0.1; `make rebuild
+  PRODUCT=market-analytics/candles` rebuilt the live tables and the parity check is clean. The test
+  trades of the throwaway proofs had too few digits to show it.
+- canonical-trades is 1.0.1: its model and contract text changed after rc.1, and the release gate
+  refused rc.2 for reusing 1.0.0 (`versions.version-reused`). rc.2 was never deployed.
+
 Found by the phase's reviews before any release:
 
 - A partition bronze never staged starts at the landing's first offset, never 0, so a first run on a
@@ -196,13 +207,12 @@ Found on the exit branch, none of them yet in a release:
 
 ### Known and open
 
-- Deployed as `3.0.0-alpha.6-rc.1` on 2026-11-28, the first runs of its five products' DAGs green; the
-  48-hour soak runs on it since 2026-11-28 11:21 UTC. Not yet run on a stack: `make hold` and `make
-  unhold`, an accept-data-loss run through Airflow.
+- Live is `3.0.0-alpha.6-rc.4` since 2026-11-28 18:29 UTC (rc.1 first, rc.3 for an hour, rc.2 never
+  deployed); the 48-hour soak's clock restarted with it. Run on the live stack under rc.4: `make
+  product-verify`, `make parity-silver`, `make parity-ohlcv`, `make rebuild` of candles.
 - Not yet run on the live stack, each proven on a throwaway lake only: `make restore`, `make
-  restore-drill`, `make rebuild`, `make parity-silver`, `make parity-ohlcv`. rc.1 carries none of
-  them: its lake-init makes no restore user, its dbt runner has no `--full-refresh`, its `tools` image no
-  DuckDB.
+  restore-drill` (after the soak: the drill destroys and restores the lake), `make rebuild` of a Kafka
+  product, `make hold` and `make unhold`, an accept-data-loss run through Airflow.
 - `make engine-keys` must run before the first deploy of a release with the restore key: its compose
   file refuses lake-init without `K2_RESTORE_S3_*`, and that deploy's lake-init makes the MinIO user.
   The drill checks only that the key is set, not that MinIO accepts it.

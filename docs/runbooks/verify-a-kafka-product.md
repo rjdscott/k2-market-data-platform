@@ -12,7 +12,7 @@ from and compare every column. None of them writes anything. A failed audit is
 > `v3.0.0-alpha.6-rc.1` during the soak's first day (2026-11-28 to 29), run from a checkout of that
 > branch: every check PASS. The parity targets need DuckDB in the release's `tools` image, which
 > rc.1's does not have: last verified: throwaway, 2026-11-28 (`bash scripts/verify/duckdb-landing.sh
-> <release dir>`, `7 PASS, 0 FAIL in 546 s`); live: not yet. Every message quoted is the code's own
+> <release dir>`, `7 PASS, 0 FAIL in 546 s`); live: 2026-11-28 on `v3.0.0-alpha.6-rc.4`, `make parity-silver PRODUCT=market-capture/kraken-trades` and `make parity-ohlcv` each `every class empty`. On rc.3 `make parity-ohlcv` had failed `quote_volume` at every timeframe: Trino rounded each price times quantity to six fractional digits (finding E3 of the phase 004 audit); rc.4 fixes the models and `make rebuild PRODUCT=market-analytics/candles` rebuilt the tables. Every message quoted is the code's own
 > text; no live output is pasted, since its figures are counts of captured data.
 
 **Run every command from the repo root with `set -a && . ./.env && set +a` loaded.** Each target is
@@ -25,8 +25,8 @@ no `mk/product-verify.mk`) with `K2_HOME=<the live checkout>`.
 | # | Task | Target | Measured |
 |---|------|--------|----------|
 | 1 | Offsets accounted, layers level | < 10 min (its `WAIT`) | live, rc.1, every check PASS; its time not recorded |
-| 2 | Silver against a recompute from the landing | none set | throwaway only, 2026-11-28; live: not yet |
-| 3 | Candles against a recompute from canonical-trades | none set | throwaway only, 2026-11-28; live: not yet |
+| 2 | Silver against a recompute from the landing | none set | throwaway, 2026-11-28; live, rc.4, 2026-11-28: every class empty |
+| 3 | Candles against a recompute from canonical-trades | none set | throwaway, 2026-11-28; live, rc.4, 2026-11-28: every class empty, after the rebuild finding E3 called for |
 
 ---
 
@@ -102,7 +102,7 @@ the same snapshots for as long as they are held. It reads Iceberg's files straig
 with the `tools` storage key alone, which reads every warehouse and writes none, and never through
 Trino, where no principal reads the venue's rows.
 
-**Recovery**, not yet run on the live stack:
+**Recovery**, run on the live stack 2026-11-28 (rc.4):
 
 ```bash
 make parity-silver PRODUCT=market-capture/kraken-trades           # RUN=<dag_id>/<run_id> pins another build
@@ -150,7 +150,7 @@ the models' SQL, and compares every window and value with the tables that build 
 that build's run records (`RUN=`, by default the run of `ohlcv_1m`'s newest); every timeframe of the run
 must have read the same snapshot. `through_load_seq` is bookkeeping and is not compared.
 
-**Recovery**, not yet run on the live stack:
+**Recovery**, run on the live stack 2026-11-28 (rc.4):
 
 ```bash
 make parity-ohlcv                                                   # RUN=<dag_id>/<run_id> pins another build
@@ -193,4 +193,4 @@ None yet.
 
 **Last verified:** section 1 on the live stack under `v3.0.0-alpha.6-rc.1` during the soak's first day
 (2026-11-28 to 29), every check PASS. Sections 2 and 3 on a throwaway lake, 2026-11-28: `bash
-scripts/verify/duckdb-landing.sh <release dir>`, `7 PASS, 0 FAIL in 546 s`; live: not yet.
+scripts/verify/duckdb-landing.sh <release dir>`, `7 PASS, 0 FAIL in 546 s`; live: 2026-11-28 on `v3.0.0-alpha.6-rc.4`, `make parity-silver PRODUCT=market-capture/kraken-trades` and `make parity-ohlcv` each `every class empty`.
