@@ -151,6 +151,12 @@
       "kind": "table",
       "mode": "rebuild",
       "ref": "audited",
+      "table": "market_analytics.candles_eur__base.ohlcv_1d_eur"
+    },
+    {
+      "kind": "table",
+      "mode": "rebuild",
+      "ref": "audited",
       "table": "market_analytics.canonical_trades__base.trades"
     },
     {

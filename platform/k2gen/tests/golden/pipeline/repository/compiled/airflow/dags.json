@@ -43,6 +43,20 @@
       ]
     },
     {
+      "dagId": "candles_eur",
+      "pipeline": "compiled/products/market-analytics.candles-eur/pipeline.json",
+      "product": "market-analytics.candles-eur",
+      "schedule": "40 0 * * *",
+      "status": "active",
+      "tasks": [
+        "resolve",
+        "build",
+        "expire",
+        "record",
+        "maintain"
+      ]
+    },
+    {
       "dagId": "canonical_trades",
       "pipeline": "compiled/products/market-analytics.canonical-trades/pipeline.json",
       "product": "market-analytics.canonical-trades",

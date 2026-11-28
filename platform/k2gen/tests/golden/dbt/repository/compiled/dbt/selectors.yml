@@ -24,6 +24,12 @@ selectors:
   definition:
     method: fqn
     value: k2.market_analytics.candles
+- name: candles_eur
+  description: 'market-analytics.candles-eur: its seeds and models, with their tests and unit tests; built as dbt_candles_eur
+    (the wrapper''s dbt build --selector).'
+  definition:
+    method: fqn
+    value: k2.market_analytics.candles_eur
 - name: canonical_trades
   description: 'market-analytics.canonical-trades: its seeds and models, with their tests and unit tests; built as dbt_canonical_trades
     (the wrapper''s dbt build --selector).'

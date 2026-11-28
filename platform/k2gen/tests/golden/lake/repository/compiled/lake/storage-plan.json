@@ -42,6 +42,8 @@
       "namespaces": [
         "candles",
         "candles__base",
+        "candles_eur",
+        "candles_eur__base",
         "canonical_trades",
         "canonical_trades__base"
       ],

@@ -316,7 +316,7 @@ def test_the_results_union_has_one_guarded_branch_per_writer_and_is_its_contract
     macro = dbt.emit(m)[f"{dbt.ROOT}/macros/k2_test_results.sql"]
     branches = re.findall(r"k2_test_results_exist\('(\w+)', '(\w+)'\) %\}\nunion all\nselect '([\w.-]+)' as \"product_id\", "
                           r".* from (\S+) where \"writer\" = '(\w+)'\n", macro)
-    assert [b[2] for b in branches] == [p.id for p in model.test_results_writers(m)] and len(branches) == 10
+    assert [b[2] for b in branches] == [p.id for p in model.test_results_writers(m)] and len(branches) == 11
     for catalog, schema, pid, relation, writer in branches:
         p = product(m, pid)
         base = model.base_relation(p.domain, p.name, model.TEST_RESULTS)
@@ -427,7 +427,8 @@ def test_dbt_parses_compiles_and_selects_the_tree(tmp_path: Path, name: str) -> 
             assert all(model.quote_relation(model.base_relation(q.domain, q.name, model.TEST_RESULTS)) in sql
                        for q in model.test_results_writers(m)), sql
     foreign = [sql for s, sql in compiled[False].items() if "/k2_input_relationships_" in s]
-    assert len(foreign) == (1 if name == "good" else 0)  # daily-load's station_id into its input
+    # daily-load's station_id into its input; candles-eur's instrument_id and quote_asset into the security master
+    assert len(foreign) == (1 if name == "good" else 2)
     assert all("FOR VERSION AS OF BIGINT '42'" in sql for sql in foreign)  # the foreign-key test reads the pinned snapshot too
     # each rule's test carries the rule's name; a custom dbt rule may name k2_quality itself, as a
     # warn rule must (kraken-trades' unresolved_rows_zero)

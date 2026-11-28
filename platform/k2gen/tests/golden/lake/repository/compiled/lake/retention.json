@@ -22,6 +22,7 @@
   "market_analytics.candles__base.ohlcv_1h": 7,
   "market_analytics.candles__base.ohlcv_1m": 7,
   "market_analytics.candles__base.ohlcv_5m": 7,
+  "market_analytics.candles_eur__base.ohlcv_1d_eur": 7,
   "market_analytics.canonical_trades__base.trades": 7,
   "market_capture.kraken_instruments__base.silver_listing": 7,
   "market_capture.kraken_trades__base.silver_trade": 7,

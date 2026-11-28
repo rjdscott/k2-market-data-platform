@@ -233,6 +233,7 @@ def test_an_expression_k2gen_cannot_read_stands_for_every_input_port() -> None:
 
 CURRENCY = "contracts/reference-data/currency-master/currency.odcs.yaml"
 ASSET = "contracts/reference-data/security-master/asset.odcs.yaml"
+CANDLES_EUR = "contracts/market-analytics/candles-eur/"  # reads asset, so it came after the decision
 
 
 def _no_currency_role() -> dict[str, bytes]:
@@ -241,7 +242,8 @@ def _no_currency_role() -> dict[str, bytes]:
     from test_repository_documents import repository_set
 
     assert access.check(repository_set(), None) == []
-    return changed([{"file": CURRENCY, "remove": "roles"}, {"file": ASSET, "remove": "roles"}], repository_set().documents)
+    before = {p: b for p, b in repository_set().documents.items() if not p.startswith(CANDLES_EUR)}
+    return changed([{"file": CURRENCY, "remove": "roles"}, {"file": ASSET, "remove": "roles"}], before)
 
 
 def test_the_reviewers_exploit_on_the_security_master_is_refused() -> None:
@@ -380,7 +382,7 @@ def test_the_enriched_fixture_delayed_10_minutes_over_candles_20_fails() -> None
 def test_the_enriched_fixture_over_an_input_offering_no_role_fails() -> None:
     """Plan 005's exit, the role: with the security master's asset offering no role (it offers
     full_reader since 2026-11-28), nothing stands in for it, so an output reading it offers neither
-    full_reader nor delayed_reader."""
+    full_reader nor delayed_reader: the fixture, and the real candles-eur, which reads asset too."""
     asset = "reference-data.security-master.asset"
     found = enriched(
         {"file": ASSET, "remove": "roles"},
@@ -388,8 +390,9 @@ def test_the_enriched_fixture_over_an_input_offering_no_role_fails() -> None:
                                                                 "customProperties": [{"property": "required", "value": True},
                                                                                      {"property": "maxLagMinutes", "value": None}]}},
         {"file": EUR_PRODUCT, "append": "outputPorts/0/inputContracts", "value": {"id": asset, "version": "1.0.0"}})
-    assert sorted((f.code, f.message.split(" offers ")[1].split(",")[0]) for f in found) == [
-        ("access.inherit-role", "delayed_reader"), ("access.inherit-role", "full_reader")], [f.message for f in found]
+    real = CANDLES_EUR + "ohlcv_1d_eur.odcs.yaml"
+    assert sorted((f.path, f.code, f.message.split(" offers ")[1].split(",")[0]) for f in found) == sorted(
+        (path, "access.inherit-role", role) for path in (EUR, real) for role in ("delayed_reader", "full_reader")), [f.message for f in found]
     assert all(f"its input {asset} offers neither" in f.message for f in found)
 
 

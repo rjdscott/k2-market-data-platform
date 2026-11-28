@@ -24,6 +24,10 @@ select 'governance.quality-results' as "product_id", "run_id", "dbt_invocation_i
 union all
 select 'market-analytics.candles' as "product_id", "run_id", "dbt_invocation_id", "release_id", "run_started_at", "writer", "unique_id", "test_name", "tested", "status", "failures", "execution_time", "message" from "market_analytics"."candles__base"."dq_test_results" where "writer" = 'dbt_candles'
 {%- endif %}
+{%- if k2_test_results_exist('market_analytics', 'candles_eur__base') %}
+union all
+select 'market-analytics.candles-eur' as "product_id", "run_id", "dbt_invocation_id", "release_id", "run_started_at", "writer", "unique_id", "test_name", "tested", "status", "failures", "execution_time", "message" from "market_analytics"."candles_eur__base"."dq_test_results" where "writer" = 'dbt_candles_eur'
+{%- endif %}
 {%- if k2_test_results_exist('market_analytics', 'canonical_trades__base') %}
 union all
 select 'market-analytics.canonical-trades' as "product_id", "run_id", "dbt_invocation_id", "release_id", "run_started_at", "writer", "unique_id", "test_name", "tested", "status", "failures", "execution_time", "message" from "market_analytics"."canonical_trades__base"."dq_test_results" where "writer" = 'dbt_canonical_trades'

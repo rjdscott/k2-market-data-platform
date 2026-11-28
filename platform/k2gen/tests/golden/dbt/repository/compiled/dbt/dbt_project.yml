@@ -55,6 +55,9 @@ models:
       candles:
         +database: market_analytics_build
         +schema: candles__base
+      candles_eur:
+        +database: market_analytics_build
+        +schema: candles_eur__base
       canonical_trades:
         +database: market_analytics_build
         +schema: canonical_trades__base
