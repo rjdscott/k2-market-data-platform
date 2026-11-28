@@ -183,6 +183,10 @@ expectations:
   - {principal: p.canary-full, table: market_analytics.candles__base.ohlcv_1h, denied: true}  # no grant yet: nobody holds a role on it
   - {principal: p.canary-full, table: market_analytics.candles.ohlcv_1d, denied: true}  # no grant yet: nobody holds a role on it
   - {principal: p.canary-full, table: market_analytics.candles__base.ohlcv_1d, denied: true}  # no grant yet: nobody holds a role on it
+  - {principal: p.canary-full, table: market_analytics.candles_eur.ohlcv_1d_eur, denied: true}  # no grant yet: nobody holds a role on it
+  - {principal: p.canary-full, table: market_analytics.candles_eur__base.ohlcv_1d_eur, denied: true}  # no grant yet: nobody holds a role on it
+  - {principal: p.canary-full, table: fx_reference.fx_crosses.fx_rates_daily, denied: true}  # no grant yet: nobody holds a role on it
+  - {principal: p.canary-full, table: fx_reference.fx_crosses__base.fx_rates_daily, denied: true}  # no grant yet: nobody holds a role on it
   # svc.partner-dashboard (plan 004) holds no role until the owner records Kraken's terms, so it is
   # refused everything. These denials stay true once it holds delayed_reader on silver_trade, and
   # are the ones k2gen check then asks of a holder: the base, the held table, bronze, the landing;
