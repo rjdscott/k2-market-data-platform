@@ -379,6 +379,7 @@ def reconcile(ctx: Ctx, io: Any) -> None:
             elif row["event"] in ("rolled_back", "reconciled") and after is not None:
                 restored.setdefault(rel, set()).add(after)
     tags: dict[str, int | None] = {}
+    lost: set[str] = set()  # outputs a restore recreated empty, which this full refresh rebuilds
     for o in ctx.outputs:
         main, tag = heads(io, o.relation)
         tags[o.relation] = tag
@@ -387,6 +388,17 @@ def reconcile(ctx: Ctx, io: Any) -> None:
         if unfinished is not None and not RUN_ID.fullmatch(unfinished):
             raise Refused(f"{o.relation}: run record {unfinished!r} is not a run id")
         clean = main == tag or main in restored.get(o.relation, set())
+        if ctx.full_refresh and main is None and tag is None and audited.get(o.relation) is not None:
+            # A restore recreated this output empty (scripts/restore.py: a `rebuild` table is not in
+            # the backup): no snapshot, no tag, and records of builds whose snapshots are gone. Only a
+            # full refresh, which `make rebuild` runs under the product's hold, may build over it; any
+            # other run is still refused below.
+            log(f"reconcile {o.relation}: no snapshot and no tag, its audited record {audited[o.relation]} names one that is gone; "
+                "this full refresh rebuilds it")
+            record(ctx, io, run_id=ctx.run_id, event="reconciled", table_name=o.relation, snapshot_before=None, snapshot_after=None,
+                   detail="recreated empty by a restore: rebuilt by this full refresh")
+            lost.add(o.relation)
+            continue
         if tag != audited.get(o.relation):
             # Only a run that died between its tag commit and its audited row explains this: its
             # build is main, the tag is on it, and its last record for the table is `started`.
@@ -417,11 +429,14 @@ def reconcile(ctx: Ctx, io: Any) -> None:
         if have is None or catalog_drift.tokens(have) != catalog_drift.tokens(want):
             log(f"reconcile {o.view.relation}: the view is put back to the tagged columns")
             io.sql("publisher", lake.view_update(o.view, cols, cols)[1])
-    found = io.drift()
-    if found["differences"]:
-        for line in found["differences"]:
+    # The drift check names a lost output's missing tag (`DRIFT tag <warehouse>.<namespace>.<table>: ...`);
+    # that one difference is what this run is here to end. Every other line still refuses.
+    gone = {"." + ".".join(rel.split(".")[-2:]) + ":" for rel in lost}
+    differences = [d for d in io.drift()["differences"] if not (d.startswith("DRIFT tag ") and any(g in d for g in gone))]
+    if differences:
+        for line in differences:
             log(line)
-        raise Refused(f"the catalog drift check found {len(found['differences'])} difference(s)")
+        raise Refused(f"the catalog drift check found {len(differences)} difference(s)")
 
 
 def absent(i: Input, snapshot: int | None) -> bool:

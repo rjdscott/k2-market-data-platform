@@ -837,6 +837,32 @@ def test_an_unfinished_run_on_a_never_tagged_table_drops_it():
     assert OUT not in fake.tables and fake.records[-1]["event"] == "reconciled"
 
 
+def recreated_by_a_restore():
+    """The output as a restore's drill leaves a `rebuild` table: its audited record kept, the table
+    recreated with no snapshot and no tag, and the drift check naming the missing tag."""
+    fake = Fake()
+    fake.seed()
+    fake.tables[OUT] = {"snaps": {}, "schema": None, "main": None, "tag": None}
+    fake.extra_drift = [f"DRIFT tag governance.{OUT.split('.', 1)[1]}: no 'audited' tag"]
+    return fake
+
+
+def test_a_full_refresh_builds_over_an_output_a_restore_recreated_empty():
+    fake = recreated_by_a_restore()
+    w.reconcile(ctx(full_refresh=True), fake)
+    assert fake.statements == []
+    assert (fake.records[-1]["event"], fake.records[-1]["snapshot_after"], fake.records[-1]["run_id"]) == ("reconciled", None, "access_canary/r1")
+    fake.extra_drift.append("DRIFT view governance.access_canary.planted: the release declares no such view")
+    with pytest.raises(w.Refused, match="1 difference"):  # any other difference still refuses
+        w.reconcile(ctx(full_refresh=True), fake)
+
+
+def test_a_run_that_is_not_a_full_refresh_refuses_an_output_a_restore_recreated_empty():
+    fake = recreated_by_a_restore()
+    with pytest.raises(w.Refused, match="no unfinished run explains it"):
+        w.reconcile(ctx(), fake)
+
+
 def test_a_tag_ahead_of_the_records_gets_its_audited_row_and_its_view():
     fake = Fake()
     fake.seed()
