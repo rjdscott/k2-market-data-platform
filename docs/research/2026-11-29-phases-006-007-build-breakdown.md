@@ -2,59 +2,189 @@
 
 **Question:** what exactly is built in phase 006 (catalog, metadata, lineage and usage) and phase 007 (REST
 complete, demo readiness and the tag), in what order, in steps of 15 to 30 minutes, each with its files, its
-profile (unit or one container slot), its one proving command and whether it touches the data path the 48-hour
-soak covers; which decisions are the owner's before anything is built; and when can `v3.0.0-beta.1` be tagged?
-**Status:** analysis before the work, not a decision. Nothing here is built. Where it differs from an earlier
-document, these win, later over earlier: the plan files
+kind (no container, one container slot, or the live stack), its proving command and whether it touches the data
+path the 48-hour soak covers; and when can `v3.0.0-beta.1` be tagged?
+**Status:** the version the build follows. Written 2026-11-29 at `b3d386d`, revised 2026-11-30 before it was
+published, against an independent adversarial review of `b3d386d` and the owner's final decisions (below).
+Checked against the tree at `2381fc4` (branch `phase/005-enriched-product`, merged into this one: the restore
+history fix and `make restore-prune`), live as `v3.0.0-alpha.7-rc.2`, `v3.0.0-alpha.7` not yet tagged. Where it
+differs from an earlier document, these win, later over earlier: the plan files
 [`006-catalog-metadata-lineage-usage.md`](../plans/2026-11-26-unified-product-platform/006-catalog-metadata-lineage-usage.md)
 and [`007-rest-complete-and-demo-tag.md`](../plans/2026-11-26-unified-product-platform/007-rest-complete-and-demo-tag.md)
-(their full text is in scope, nothing deferred: the owner's ruling of 2026-11-29);
-[`DECISIONS-FINAL.md`](./2026-11-26-unified-platform-architecture/DECISIONS-FINAL.md) and the
-[decisions addendum](./2026-11-26-decisions-addendum.md); the owner's rulings of 2026-11-29 on the soak (below);
-ADR-056, 058, 059, 060, 061, 062 and 063 with their Outcomes; the frozen interfaces
-[`phase-001-interfaces.md`](../development/phase-001-interfaces.md) and the schemas under `contracts/schema/`;
-`CHANGELOG.md` to the 3.0.0-alpha.7 release candidates. Its shape is the
-[phases 004 and 005 breakdown](./2026-11-28-phases-004-005-build-breakdown.md); its step ids (`D-n`, `I-n`, `W0-n`
-to `W4-n`) are this document's own. Checked against the tree at `3aba578` (branch `phase/005-enriched-product`,
-live as `v3.0.0-alpha.7-rc.2`; `v3.0.0-alpha.7` not yet tagged).
+(their full text in scope); [`DECISIONS-FINAL.md`](./2026-11-26-unified-platform-architecture/DECISIONS-FINAL.md)
+and the [decisions addendum](./2026-11-26-decisions-addendum.md); the owner's decisions table below; ADR-056 and
+ADR-058 to ADR-063 with their Outcomes; the frozen interfaces
+[`phase-001-interfaces.md`](../development/phase-001-interfaces.md) and `contracts/schema/`. Its shape is the
+[phases 004 and 005 breakdown](./2026-11-28-phases-004-005-build-breakdown.md); its step ids are its own.
+
+## For the owner, first
+
+**Plan lines that still get a stated replacement** (each needs your yes; everything else in plans 006 and 007
+is built as written):
+
+| # | Plan line | Replacement | Why it cannot run as written |
+|---|---|---|---|
+| R1 | 006: OpenLineage events "into the same governance topic" as usage | two topics, `k2.governance.query-usage` and `k2.governance.openlineage`, one landing product each | a topic is read by exactly one product (`connectors.topic-claimed-twice`, `phase-001-interfaces.md:665-667`). The literal form needs one product to land both event kinds, named for usage and holding lineage; not recommended |
+| R2 | 007: `make api-key ROTATE=1` "replaces the stored hash in a pull request; the old key stops at the deploy that carries it", and `key-rotation.sh # old key 401 after the deploy` | the old key is refused at k2-api's next read of `keys.json`, with no pull request and no deploy; `key-rotation.sh` proves exactly that | your ruling of 2026-11-26 that no credential hash is ever committed (`decisions-addendum.md:29`); `keys.json` lives under `${K2_SECRETS}` and is reread on change (`services/k2-api/k2api/keys.py:5-8`). A confirmation of your own ruling |
+| R3 | 007: `docker exec k2-trino trino --execute "SHOW CATALOGS"` | `make demo-reset` runs `SHOW CATALOGS` itself as `svc.platform` over TLS and fails if the onboarded domain's two catalogs are listed | Trino serves HTTPS with password logins only (`platform/k2gen/k2gen/emit/trino_etc.py:54-58`): the in-container CLI names no login and has no HTTP port to reach |
+| R4 | 007: `curl ... /catalog/<new domain>/<new product>/ # 200` in the block that also deploys `v3.0.0-beta.1` | run at the onboarding deploy, before the reset; `v3.0.0-beta.1` is the baseline (your D3: the onboarding is reverted on `main`), where the same curl answers 404 | M7 of the review: the tag does not contain the onboarded product, so this line holds at the showing, not at the tag |
+
+**Contingent questions**, asked only if a wave 0 proof fails or measures over the line it names:
+
+- C1, if W0-1 shows Trino's listener cannot drop a nested field (the query text sits in `metadata.query`):
+  the drop moves to the landing (`kafka.py` keeps I-2's fields only), so the query text would sit in
+  Redpanda for the topic's 48 hours, never in the lake. D5 says "dropped at the listener"; this weakens it.
+- C2, if W0-3b shows `dbt-ol`'s command cannot run beside dbt-core 1.12.7 under the dbt-runner image's lock
+  pins (`docker/dbt-runner/Dockerfile`, its k2gen pin assertion): the wrapper calls the same package's artifact
+  processor in-process after a plain `dbt build`. Same events, same package, not its command line.
+- C3, if W0-1 or W0-3 measures the usage or lineage landing over 2 GiB a month: a retention for that landing,
+  as D5 decided for usage's silver. Every Kafka landing is kept today (owner, 2026-11-28).
+
+**One sitting for access:** every grant and expectation row both phases add is listed together in
+"Access rows and grants for one sitting" below. All but the onboarding product's are in B1, so the sitting
+gates B1's merge.
+
+**Owner actions** (not decisions): approve the outbound calls to the World Bank (its terms page once, W0-5b's
+fetch, W4-5b's rehearsal fetch, and the onboarded DAG's runs at each showing); `make site-install` for the catalog's daily rerun (`mk/run.mk:49-56`, not installed; the backup
+timer is); the audience session, if the four moments must be shown to people before the tag (W5-3).
 
 ## Terms used once and then assumed
 
-- **Data path:** what the soak covers: capture, connectors, landing, bronze, dbt builds, maintain, the table catalog
-  (Lakekeeper, "the catalog service" of the owner's ruling) and storage. Its exact file list is the section
-  "Data path" below. A step marked **DP** changes it; a deploy that carries a DP change restarts the soak's clock.
-- **Soak:** one 48-hour run of the live data path with no DP change, starting once `v3.0.0-alpha.7` is live with
-  maintain and expiry clean, then 12 hours on the final beta build for REST and the catalog (owner, 2026-11-29).
-- **The batch (B1):** every DP change of both phases, merged and deployed together, once.
-- **Pinned release:** a release whose data-path images (Spark, fetch, dbt-runner, Airflow) are the soaked
-  release's, compiled by `make release-pinned` (W1-14); `make soak-diff` (W1-13) says whether a release changes
-  the data path.
-- **Container slot, unit-only, `$PYTEST`, `$DOCGATES`:** as in the phases 004 and 005 breakdown. `$PYTEST` is
-  `uv run --no-project --with pytest==9.2.0 --with pyyaml==6.0.4 --with fastavro==1.12.2 --with duckdb==1.4.4 pytest`;
-  `$DOCGATES` is `python3 scripts/check_docs.py words <files>`, `counts` and `data`, and section (a) of
-  `scripts/check-docs.sh`; `make check-docs` starts promtool, so it is a slot.
-- **The onboarding product:** plan 007's third product, from a new domain, on a branch until the walkthrough.
+- **Data path (DP):** what the soak covers: capture, connectors, landing, bronze, dbt builds, maintain, the
+  table catalog (Lakekeeper) and storage, and every file and image they run. Its exact list is "Data path"
+  below. A step marked DP changes it.
+- **B1:** the one data-path batch: every DP change of both phases, every k2gen change and every
+  `scripts/deploy.py` change, reviewed, merged and deployed once, as `v3.0.0-alpha.8-rc.1`.
+- **Soak:** 48 hours of the live data path with no DP change, from B1's live `make release-verify`; then 12
+  hours on the final beta build for the REST and catalog parts (owner, D10).
+- **SAME:** what `make soak-diff` (built by B1-T1) prints when a release changes no DP file, image, one-shot or
+  rule against B1's release, as I-1 defines it. It fails closed on any path it cannot classify.
+- **Kind:** `unit` runs with no container (any number of workers at once); `slot` is one container job on a
+  throwaway, in the one queue; `live` is an operation on the live stack and holds the slot; `review` is a
+  reviewer working beside the slot.
+- **`$PYTEST`, `$DOCGATES`:** `$PYTEST` is `uv run --no-project --with pytest==9.2.0 --with pyyaml==6.0.4
+  --with fastavro==1.12.2 --with duckdb==1.4.4 pytest`; `$DOCGATES` is `python3 scripts/check_docs.py words
+  <files>`, `counts` and `data`, and section (a) of `scripts/check-docs.sh`; `make check-docs` starts
+  promtool, so it is a slot.
+- **The onboarding product:** plan 007's third product, `macro-economy.world-gdp` (D2, the domain name
+  proposed), on branch `demo/world-gdp` until each showing.
 
 ## Method
 
-- **Two pull requests on one branch, `phase/006-007-catalog-rest-demo`:** 006 merges to `main` and is tagged
-  `v3.0.0-alpha.8`; 007 merges and is tagged `v3.0.0-beta.1`. Each step is a short-lived branch merged into the
-  phase branch; `v3.0.0-alpha.8-rc.N` and `v3.0.0-beta.1-rc.N` tags are what the maintainer deploys between merges.
-- **Owner decisions first** (D-n), then **interfaces** (I-n) where several steps share a surface, then the
-  **riskiest unknowns** (W0), each proven on a throwaway before anything builds on it.
-- **The data path changes once.** Every DP step of both phases is in wave 1 (B1), reviewed before its deploy, and
-  deployed as one release candidate. Every later deploy is a pinned release that `make soak-diff` reports SAME.
-- **Steps of 15 to 30 minutes on disjoint files.** A shared file is edited in the order of the shared-file table.
-- **One container job at a time.** Every step is `unit` or `slot`; slot steps form one queue; unit steps run beside
-  it, any number at once. A throwaway beside the live stack during the soak is logged as an overlap with its start
-  and end.
-- **`make spine-e2e` at each merge point** (M1 to M4 below; a merge point merges a group of steps, as 004 and 005
-  did), `FULL=1` before each tag, plus a scratch `make release` against real images.
-- **One adversarial review round per pull request and a phase audit at PR open**; critical and high fixed, medium
-  and low logged, a medium that silently produces wrong data counted as high. B1 has its own review before its
-  deploy, so a fix to it does not restart the clock a second time. Documents once, at the end of each phase.
-- **No real venue data or market-derived numbers are committed.** The usage, lineage and onboarding fixtures are
-  synthetic, written by hand in the publisher's or Trino's format.
+- **One branch, `phase/006-007-catalog-rest-demo`, two pull requests.** Steps are short-lived branches merged
+  into it. The 006 pull request (B1 and the rest of 006) merges to `main` and is tagged `v3.0.0-alpha.8`; the 007
+  pull request merges and the stack is tagged `v3.0.0-beta.1`. `-rc.N` tags are what the maintainer deploys.
+- **Decisions are made** (table below); **interfaces** (I-n) freeze every shared surface before its steps;
+  **wave 0** (W0-n) proves each unknown on a throwaway before anything builds on it.
+- **The data path changes once.** Everything DP is in B1, reviewed on its own, merged at B1-M1 and deployed by
+  B1-D1, where the soak's clock starts. Every later deploy is a release built from its tag (ADR-058 decision
+  1, every local image from the tag's tree), whose DP images rebuild to B1's ids because their inputs are byte
+  identical and the build cache is kept; `make soak-diff` proves it and its SAME line is reported at each.
+- **alpha.8 is B1 plus the rest of 006.** The rest of 006 (the site, the lineage route, `retention.sh`, the
+  documents) is not DP, so it is built beside B1 and rides B1's release candidate when ready, or is deployed
+  as SAME in the soak's first hours. B1 also carries 007's DP parts (the `as_of` day slots, the paged
+  connector), live and soaked from B1 on, dormant until 007's REST reads them. That keeps one soak for both
+  phases and still tags 006 when its exit criteria hold.
+- **Steps of 15 to 30 minutes on disjoint files.** A shared file is edited in the order of the shared-file
+  table. Steps the review timed at 45 to 90 minutes are split (M12).
+- **One container job at a time.** Every step is `unit`, `slot`, `live` or `review`; slot and live steps form
+  one queue. During the soak each job beside the live stack is logged in `soak-overlaps.log` (start, end, job)
+  so the soak's run times split clean runs from overlapped ones; the memory rule is W0-8's.
+- **`make spine-e2e` at each merge point**, one FULL run before each tag on the commit it tags (M10).
+- **One adversarial review round per pull request**, plus B1's own review before its deploy (access, identity,
+  secrets, deploy, data correctness); critical and high fixed, medium and low logged, a medium that silently
+  produces wrong data counted as high. Documents once per phase.
+- **No real venue data or market-derived numbers are committed.** The usage, lineage and onboarding fixtures
+  are synthetic, written by hand in Trino's, OpenLineage's or the publisher's format.
+
+## Decisions
+
+All decided by the owner; dates are the popups of 2026-11-29 and 2026-11-30, which the revision inputs do not
+split by day.
+
+| # | Decision | Decided | What it changes in the work |
+|---|---|---|---|
+| Scope | Full 006 and 007, nothing deferred | 2026-11-29/30 | every plan line built; R1 to R4 above are the only differences in form |
+| D1 | REST `as_of` at day granularity: rolling daily tags per output, one guarded view per day slot, `as_of=<date>` picks the view; readers still enter through views only | 2026-11-29/30 | I-9; B1-S1 to S8 (k2gen views, rules and coverage, the wrapper's tag commit, deploy's views step, the drift check, the access rows); W3-3; a new ADR extending ADR-061 (Accepted ADRs are immutable, `docs/adr/README.md:26-27`; ADR-061's status line names it). DP, in B1 |
+| D2 | Third product: the World Bank Indicators API, paged mode of the connector; a new domain; terms fetched once, quoted with the link, recorded before any grant; `p.analyst-a` granted once recorded | 2026-11-29/30 | the paged mode does not compile and cannot read the World Bank's page today (contradictions 20, 21): B1-P1, P2 make it, DP; W0-5; W4-1 to W4-5 on the branch. Domain proposed: `macro-economy` |
+| D3 | `make demo-reset` resets only what the demo changed: the recorded baseline release redeployed; the onboarded product removed (DAG, namespaces in every warehouse, landing, principals' passwords); verified; the onboarding pull request reverted on `main`. `make demo` runs on any live release (the release smoke test). `make backup` before each rehearsal | 2026-11-29/30 | I-8; W4-6, W4-7a to W4-7e; W0-4 (rehearsal 7c); the spool and landing a second showing needs cleared (contradiction 25) |
+| D4 | OpenLineage from the run path: the Airflow provider and `dbt-ol`, a file transport, events handed back through each one-shot's result and posted by the existing `record` task; no new network for the dbt runner; `openlineage_run_id` keeps its frozen meaning; wave 0 proves it on a throwaway (events valid, a failing emitter never fails a run, cost per task) | 2026-11-29/30 | I-4; B1-L1 to L10, O1, O2; W0-3. DP, in B1 |
+| D5 | Usage: the query id, session user, authenticated identity, source, state, error code, times, tables and columns; query text, client address and user agent dropped at the listener; readers platform-team only; the catalog shows counts, never identities; the table readers query bounded to 90 days by its model; the raw landing kept, platform-only | 2026-11-29/30 | I-2; B1-U1 to U6; W0-1; the privacy note (W2-11b) |
+| D6 | Search: a generated page that works without script, plus one same-origin filter script; CSP `script-src 'self'`; a line in the access chapter | 2026-11-29/30 | I-6; W2-3, W2-4, W2-6b, W2-7 |
+| D7 | Moment (c) on the access canary's table | 2026-11-29/30 | W4-6b |
+| D8 | Moment (d) on throwaway lakes built from the live release | 2026-11-29/30 | W4-6b |
+| D9 | No Kraken-derived rows shown or recorded; rows only from ECB, the World Bank and the canary | 2026-11-29/30 | W4-9, W4-10, W5-3 |
+| D10 | The 48-hour clock starts at the one data-path batch's deploy; 12 hours on the final beta build; live onboarding rehearsals after the 48 hours | 2026-11-29 | B1-D1; W4-13; W5 |
+| D11 | `fx-crosses` gets `full_reader` for `p.analyst-a`, the ECB's terms recorded against the product first; Kraken-derived products and `candles-eur` keep no grant; governance products platform-team only | 2026-11-29/30 | B1-A2 (rules and documents: DP, in B1) |
+| Discipline | One adversarial review round per pull request; critical and high fixed, medium and low logged; documents once per phase | 2026-11-29/30 | B1-V1, W2-10, W4-11 |
+| Hardening | Before beta, soak-breakers only. After beta: results-table snapshot expiry, run-record compaction, deploy verify after a restore (E5), a near-limit memory alert, the low review findings, phase 005's A-L4 | 2026-11-29/30 | "After the beta tag" below; `make restore-prune` on live is a soak-breaker (`CHANGELOG.md:165-167`) and runs before the clock |
+
+**Defaults taken** (engineering choices, each changeable at review):
+
+- **Day slots:** eight per dbt or code output, slot `i` = the UTC epoch day of the publish mod 8, so the seven
+  days before today are always held; on the base, tag `asof_<i>` and a marker tag `asof_<i>_<yyyymmdd>` on the
+  same snapshot, moved in the same catalog commit as `audited`; view `<table>__asof_<i>` beside the reader view,
+  the same guard over its own tag. `as_of=D` reads the slot whose marker is the newest at or before `D`, `D` from
+  today minus 7 to yesterday (UTC); otherwise 422 `as_of_unavailable`, as for a `main`-ref output. No retention
+  floor is added: Iceberg never expires a tagged snapshot and `maintain` fails if a ref vanishes
+  (`docker/lake/maintain.py:268-272`); W0-6 proves a slot survives a 1-day retention.
+- **Usage:** topic `k2.governance.query-usage`, one partition, 48 hours and 1 GiB per partition (M11: Redpanda
+  has no ACLs, `phase-001-interfaces.md:670-671`, so any container on `k2-net` can read it for that long);
+  completed events only; silver `query_usage` a `table` model over 90 days of bronze, one row per query and
+  input table; the platform's own principals (`dbt_*`, `pub_*`, `svc.*`, the release canary) excluded from every
+  count. DAG `query_usage` hourly at minute 13.
+- **Lineage:** topic `k2.governance.openlineage` (R1), the same retention; DAG `lineage_events` hourly at minute
+  43. Minutes 13 and 43 are three minutes after a five-minute chain start (`kraken-trades` is `*/5`,
+  `contracts/market-capture/kraken-trades/product.odps.yaml:116`), clear of the hourly DAGs at 17, 37 and 50.
+  The provider writes one file per event (the file transport's non-append mode, which W0-3a checks) to a
+  spool on a new volume `k2-openlineage` in `airflow-scheduler`
+  (where LocalExecutor runs every task, `docker-compose.yml:141`); `dbt-ol` writes to the one-shot's `/tmp`,
+  and the wrapper hands its events back in its result line (at most 512 KiB, over it a count). `record` posts
+  the spool to Redpanda's HTTP proxy (`redpanda:8082`, `docker-compose.yml:204`) with the standard library,
+  each file claimed by an atomic rename and deleted on a 2xx; a failed post or a task with no event fails
+  `record` as a task after the run record is written, so `AirflowTaskFailed` fires
+  (`docker/prometheus/rules/airflow-alerts.yml:59`) and the run's state is unchanged (`record` is a teardown,
+  `docker/airflow/dags/factory.py:58-61`). An event is identified by job namespace, job name, run id, event
+  type and time; silver keeps one row per identity. Datasets use Trino's naming (`trino://trino:8443`,
+  `<catalog>.<schema>.<table>`), as `dbt-ol` names them for a Trino profile; job namespace `k2`.
+- **The lineage route** is `GET /v1/lineage/{product}` as plan 006 writes it: product names are unique
+  platform-wide (`platform/k2gen/k2gen/model.py:351`). It serves the catalog document's closure (ports, the dbt
+  manifest's model edges, `model_reads`) and the run facts the site generator writes as `svc.catalog` (each
+  node's newest run, the snapshots its newest build read, the newest OpenLineage run per job) with their time,
+  so `svc.api` (which may read `t$refs` and nothing else, `model.py:295`) is not widened.
+- **Model-level lineage from the dbt manifest, in the release:** `make release` runs `dbt parse` in the tag's
+  dbt-runner image with `--network none`, as deploy's docs step already does (`scripts/deploy.py:1620-1626`),
+  and k2gen compiles the manifest's parent map, sorted, into each product's catalog document. Only the derived
+  edges are kept, so a release stays reproducible.
+- **Retirement:** `k2gen check --usage <file>`, written by deploy's preflight as `svc.platform` for each product
+  the target release retires; the rule fails closed while usage history is shorter than its 30 days (M4), so no
+  product can retire until 30 days after B1's deploy. CI, which has no stack, prints that the rule was not
+  evaluated.
+- **The cursor** is opaque base64url JSON (the snapshot id, the slot when `as_of` is given, the last key),
+  compared by an expanded lexicographic predicate with bound values; a moved tag refuses the next page with 422
+  `snapshot_moved`, which openapi.yaml says a walk across a publish meets; a table with no key keeps
+  `result_too_large`.
+- **State headers:** `K2-Product-State` on every product, contract and data answer; `Deprecation` as an RFC
+  9745 date (`@<epoch>`), `Sunset` as an RFC 8594 HTTP date, both from `lifecycleChange`; 410 `retired` on the
+  product, contract, data and lineage routes while a retired product is in the release, 404 once it leaves.
+  Plan 007's "lifecycle table" is read as the release's catalog index, where status and `lifecycleChange` live
+  (`platform/k2gen/k2gen/emit/catalog.py:154-155`); no other lifecycle table exists.
+- **A key's revocation** alone is `make api-key-revoke PRINCIPAL=` (new file `mk/api.mk`).
+- **Search:** the filter script is generated by the site from a string in `platform/catalog-site/search.py`:
+  a release ships only `.py` files of `platform/catalog-site/` (`model.PLATFORM_CODE`, `model.py:80-87`).
+- **`make access-verify` with no argument** runs every row of the live release on a throwaway lake (today a
+  usage error, `mk/access.mk:37`), so plan 006's line runs as written: "every expectation of every product".
+- **The onboarding product:** `macro-economy.world-gdp`, GDP in current US dollars for every economy, yearly,
+  from `api.worldbank.org`, `page=1, 2, ...` (the connector's page mode, `docker/fetch/fetch.py:305`), records
+  at JSON pointer `/1`, a daily schedule (an unchanged fetch exits 10). Shown twice per rehearsal from a fresh
+  branch per showing, each cut from `main` by cherry-pick and squash-merged, so a revert leaves the prepared
+  commits showable again (H5).
+- **`make demo`** prints one line per moment from real commands on whatever release is live; `make demo-reset`
+  alone checks the recorded baseline, which `make demo-baseline` writes as `${K2_RELEASES}/demo-baseline`
+  inside the tools container (ADR-058: the releases root is written only there). No mode check:
+  production mode is the to-release plan's.
+- **The recording:** browser moments as video from the existing Playwright image (`scripts/screenshots/Dockerfile`,
+  `make screenshots`), the terminal by util-linux `script --log-timing`.
 
 ## What exists today, line by line against the plans
 
@@ -62,506 +192,638 @@ live as `v3.0.0-alpha.7-rc.2`; `v3.0.0-alpha.7` not yet tagged).
 
 | Plan line | Exists (where) | Missing |
 |---|---|---|
-| Every grant and expectation for every product; the coverage rule refuses a policy without one | the coverage rule (`platform/k2gen/k2gen/checks/access.py:104-110`: a read row per holder, a row naming each unheld reader view); grants per product (`contracts/*/*/grants.yaml`; the Kraken-derived ones empty by the owner's ruling, their comments say why); the hand-written rows of `tests/access/expectations.yaml` | rows for the two new governance products and the onboarding product; REST rows a platform-held principal can run live (only `p.analyst-a`'s are `via: [sql, rest]`, `tests/access/expectations.yaml:143,150`, and live runs skip a person's rows, `scripts/access_verify.py:40-50`); the reading of "every grant" under the no-grant ruling (D11) |
-| The catalog site: search over products, columns and join keys | nothing: the site is static HTML with no script (`platform/catalog-site/k2site.py:9-11`; `services/k2-api/k2api/app.py:46-47`, CSP `default-src 'none'`), and `scripts/verify/catalog-site.sh:8-9` asserts no script | the search page and index (D6) |
-| Per product a lineage diagram | product-level nodes and edges from the output ports' `inputContracts`, direct edges only (`platform/k2gen/k2gen/emit/catalog.py:146-151`); not drawn | the transitive graph, the diagram |
-| Quality from the governance tables | the newest dbt invocation's test counts per product (`k2site.py:156-165`), quality rules by name (`k2site.py:514-515`) | each test's status by name, the last builds' outcomes |
-| Who can read (principal and role) | `readers` from grants (`emit/catalog.py:142`), drawn per role (`k2site.py:466-477`) | nothing |
-| Example queries, join keys, links to the dbt docs | `_sec_examples`, `_sec_joinable`, `_sec_dbt` (`k2site.py:539-563`) | nothing |
-| It reruns after each deploy and on a schedule, served at `/catalog/` | after each deploy and rollback (`scripts/deploy.py:1603-1643`); daily by `make site-install` (`mk/run.mk:49-56`, not installed: the owner's action); served by k2-api (`app.py:108`) | the timer's install (owner) |
-| Usage: Trino's Kafka event listener to a governance topic, landed by the platform's own Kafka connector as `governance.query-usage` | nothing: Trino's etc has no event listener (`platform/k2gen/k2gen/emit/trino_etc.py:194-206`); Redpanda has nine market topics and no governance one (`docker/redpanda/init.sh:186-196`, `contracts/domains.yaml:12-21`); the Kafka connector decodes only Confluent-framed Avro of `RawMessage` (`docker/lake/kafka.py:90`, `:711-720`), and Trino's listener writes JSON | the listener, the topics, a JSON payload kind in the Kafka connector, the product |
-| A privacy note on usage records of pseudonymous people | the principals are pseudonymous ids (`contracts/access/principals.yaml`, `kind: person`) | the note (D5) |
-| Product-level lineage from ports and model level from the dbt manifest, in the release | ports: as above; each model's reads are parsed by k2gen for the access checks (`platform/k2gen/k2gen/checks/sql.py:276`, `model_reads`); the dbt manifest is made only at deploy, by `k2-dbt docs` into the site volume (`docker/dbt-runner/k2_dbt.py:1078-1086`, `scripts/deploy.py:1620-1626`), not in the release | model-level edges in the release (departure below) |
+| Every grant and expectation; the coverage rule | the coverage rule (`platform/k2gen/k2gen/checks/access.py:100-112`); grants per product (`contracts/*/*/grants.yaml`, the Kraken-derived ones empty, their comments say why); `tests/access/expectations.yaml` | rows for the two governance products, the slot views, `fx-crosses`' grant (D11); REST rows a platform-held principal can run live (only `p.analyst-a`'s are `via: [sql, rest]`, `expectations.yaml:143,150`, and live runs skip a person's rows, `scripts/access_verify.py:40-52`) |
+| The catalog site: search over products, columns and join keys | static HTML, no script (`platform/catalog-site/k2site.py:8-11`; `services/k2-api/k2api/app.py:46-47`, CSP `default-src 'none'`); `scripts/verify/catalog-site.sh:8-9` asserts no script | the search page, its script (D6) |
+| Per product a lineage diagram | product-level nodes and edges from output ports' `inputContracts`, direct edges only (`emit/catalog.py:146-151`); not drawn | the closure, model edges, the diagram |
+| Quality from the governance tables | the newest dbt invocation's test counts per product (`k2site.py:111`, `read_facts`) | each test's status by name, the last builds' outcomes |
+| Who can read; examples, join keys, dbt docs links | `readers` from grants (`emit/catalog.py:142`), drawn per role (`k2site.py:466`); `_sec_examples`, `_sec_joinable`, `_sec_dbt` (`k2site.py:539-559`) | nothing |
+| Reruns after each deploy and on a schedule, at `/catalog/` | after each deploy and rollback (`scripts/deploy.py:1603-1643`); daily by `make site-install` (`mk/run.mk:49-56`, not installed); served by k2-api (`app.py:108`) | the timer (owner) |
+| Usage: Trino's Kafka event listener to a governance topic, landed by the platform's Kafka connector as `governance.query-usage` | no listener (`emit/trino_etc.py:194-206`); nine market topics, none governance (`docker/redpanda/init.sh:186-196`, `contracts/domains.yaml:12-21`); the connector decodes Confluent-framed Avro only (`docker/lake/kafka.py`), the listener writes JSON | the listener, the topics, a JSON payload kind, the product |
+| A privacy note | pseudonymous principals (`contracts/access/principals.yaml`, `kind: person`) | the note (D5, M11) |
+| Product level from ports, model level from the dbt manifest, in the release | ports as above; each model's reads parsed by k2gen (`platform/k2gen/k2gen/checks/sql.py:276`, `model_reads`); the manifest made at deploy by `k2-dbt docs` (`docker/dbt-runner/k2_dbt.py:1078-1086`), with no network (`scripts/deploy.py:1620-1626`), not in the release | the manifest's edges in the release (B1-C1 to C3) |
 | The reference snapshot each enriched run read, from run records | every build's `started` rows carry each input's snapshot, state and lag (`k2_dbt.py:833-837`) | shown nowhere |
-| OpenLineage events from the Airflow provider and from `dbt-ol`, into the governance topic, landed the same way | a reserved, null `openlineage_run_id` column (`platform/runs/run_record.sql:33`, `contracts/schema/run-record.schema.json:61`); the factory turns OpenLineage parent injection off (`docker/airflow/dags/factory.py:230`) | the provider (not in `docker/airflow/Dockerfile:28`), `dbt-ol` (not in `dbt/pyproject.toml`), the transport, the landed product (D4) |
-| `GET /v1/lineage/{product}?direction=up\|down` | nothing: the frozen OpenAPI has no such route (`services/k2-api/openapi.yaml:30-177`) | the route, added to the frozen document (I-4) |
-| A retirement needs deprecation first, the sunset passed, no declared reader, and no query in 30 days | deprecation first and the sunset (`platform/k2gen/k2gen/checks/versions.py:41-47`, `:118-134`); no live input port on a retired table (`:167-173`); no new reader of a deprecated product (`:174-179`, `access.py` `grant-new-on-deprecated`) | no declared reader (a grant on a retiring product), no query in 30 days (usage as an input: I-7) |
-| Retention as code: each table's `retention` compiles into the release and per-product maintenance applies it, never below the floor | compiled into `compiled/lake/retention.json` (`platform/k2gen/k2gen/emit/lake.py:224-319`); applied by `maintain` (`docker/lake/maintain.py:199-274`); its result lists what it expired (`maintain.py:327-329`), which `record` writes into the run record's detail (`factory.py:378-399`); the 7-day floor for a table another product reads (`checks/docs.py:119`, `:450-451`) | the floor for a table a reader role reads only if `as_of` is offered (D1); `scripts/verify/retention.sh`; the ADR, and ADR-028's Outcome for its section 12 (`docs/adr/ADR-028-non-goals-and-honest-limits.md:235`, no Outcome yet; phase 004 took no ADR for the landing rule) |
-| Runbook: verify access end to end; chapter 26 | `docs/runbooks/verify-access-after-a-release.md` | its end-to-end widening; chapter 26 |
+| OpenLineage events from the Airflow provider and `dbt-ol` | a reserved, null `openlineage_run_id` ("the OpenLineage run id the step emitted lineage under, a UUID; null while no lineage is emitted", `contracts/schema/run-record.schema.json:61`); the factory turns parent injection off on its one trigger (`factory.py:230`) | the provider (not in `docker/airflow/Dockerfile:28`), `dbt-ol` (not in `dbt/pyproject.toml`), the transport, the post, the product |
+| `GET /v1/lineage/{product}?direction=up\|down` | no such route (`services/k2-api/openapi.yaml`) | the route, added to the frozen document (I-4) |
+| Retirement: deprecation first, sunset passed, no declared reader, no query in 30 days | the transitions (`platform/k2gen/k2gen/checks/versions.py:41-48`, `:119-136`); no live input port on a retired table (`:171`); no new reader of a deprecated product (`:177`) | no declared reader, no query in 30 days (I-7) |
+| Retention as code, never below the floor rollback and `as_of` need | `compiled/lake/retention.json` (`emit/lake.py:224-319`); applied by `maintain` (`maintain.py:249-275`), its result in the run record's detail (`factory.py:378-399`); the 7-day floor for a table another product reads (`checks/docs.py:119`, `:450-451`) | `scripts/verify/retention.sh`; the ADR; ADR-028's Outcome for its section 12 |
+| Runbook: verify access end to end; chapter 26 | `docs/runbooks/verify-access-after-a-release.md` | the widening; chapter 26 |
 
 ### Plan 007
 
 | Plan line | Exists (where) | Missing |
 |---|---|---|
-| Keyset cursor, `next` null on the last page | the key order a page is sorted by (`services/k2-api/k2api/app.py:216-221`); a cursor is refused (`:332-333`), a page over `limit` is 422 `result_too_large` (`:435-436`) | the cursor (I-5) |
-| `as_of` only to audited snapshots in the 7-day window | refused, 422 `as_of_unavailable` (`app.py:330-331`, `openapi.yaml:18-23`); readers cannot time travel through a view, a tested property (`tests/access/expectations.yaml:80-82`, gate h1.09; `scripts/access_verify.py:20-21`) | a read path, if offered (D1) |
-| State headers, 410 for a retired product | declared, never sent (`openapi.yaml:95-97`, `:200-209`, `:286-290`); state and sunset in the release's catalog document (`emit/catalog.py:154-155`); no lifecycle table exists | the headers and 410 (I-5) |
-| Key rotation and revocation; `make api-key ROTATE=1` | rotation (`scripts/principal-secret.py:368-391`, `mk/principals.mk:15-17`), effective at once with no restart or deploy (`services/k2-api/k2api/keys.py:5-8`, `:27-49`); removal of a whole principal (`mk/principals.mk:20-21`) | a key's revocation alone; `scripts/verify/key-rotation.sh` |
+| Keyset cursor, `next` null on the last page | the key order (`services/k2-api/k2api/app.py:409-413`); a cursor refused (`:332-333`); a page over `limit` 422 `result_too_large` (`:435-436`) | the cursor (I-5) |
+| `as_of` only to audited snapshots in the 7-day window | refused, 422 `as_of_unavailable` (`app.py:330-331`); a version on a view is refused by Trino and the access suite holds it (`tests/access/expectations.yaml:80-82`, gate h1.09) | the day slots (D1, I-9) and their read |
+| State headers, 410 for a retired product | declared, never sent (`openapi.yaml`); state and sunset in the release's catalog document (`emit/catalog.py:154-155`) | the headers and 410 (I-5) |
+| Key rotation and revocation | rotation (`scripts/principal-secret.py`, `mk/principals.mk:15-17`), effective at once (`keys.py:5-8`, `:27-49`); a principal's removal (`mk/principals.mk:20-21`) | a key's revocation alone; `scripts/verify/key-rotation.sh` |
 | `make api-verify` | REST equal to SQL per row, in the access suite's REST leg (`scripts/access_verify.py:30-35`) | the target and its script |
-| The onboarding product on the public-API connector, checks posting a `k2gen diff` | the connector kind (`docker/fetch/fetch.py`, `docs/runbooks/onboard-a-public-api-product.md`); CI writes the `k2gen diff` to the run's summary (`scripts/verify/ci-validate.sh:40-44`, `.github/workflows/ci.yml:97-98`) | the product (D2) |
-| `make demo`, its reset, the walkthrough | `make restore` restores the newest complete backup run only (`scripts/restore.py:145-160`) | all three (D3) |
-| Screenshots through `make screenshots`, a recorded run | `make screenshots` captures dashboards and consoles (`Makefile:184-192`, `scripts/screenshots/shots.py`), checked by `scripts/screenshots/check.py` | the catalog and REST shots; the recording |
+| The onboarding product on the public-API connector, checks posting a `k2gen diff` | the connector kind (`docker/fetch/fetch.py`, `docs/runbooks/onboard-a-public-api-product.md`); CI writes the diff to the run's summary (`scripts/verify/ci-validate.sh:40-44`, `.github/workflows/ci.yml:97-98`); CI's median wall time 606 s, n=26 of the last 30 runs (`gh run list --workflow ci.yml --json databaseId,createdAt,updatedAt,conclusion -L 30`, 2026-11-29 22:36 UTC) | the product (D2); the paged mode it needs (contradictions 20, 21) |
+| `make demo`, its reset, the walkthrough | `make restore` restores the newest complete backup run only (`scripts/restore.py:155-162`) | all three (D3) |
+| Screenshots, a recorded run | `make screenshots` (`Makefile:184-192`, `scripts/screenshots/capture.py`, Playwright), checked by `scripts/screenshots/check.py` | the catalog and REST shots; the recording |
 
 ## Contradictions found
 
-Between the plans and the code, and between documents. Each is resolved by a default below or an owner decision.
+Between the plans and the code, and between documents; each resolved by a decision, a default or R1 to R4.
 
 | # | Says | Reality | Resolution |
 |---|---|---|---|
-| 1 | Plan 006: usage and OpenLineage events "into the same governance topic" | a topic is read by one product (`connectors.topic-claimed-twice`, `phase-001-interfaces.md:662-672`) | two topics, one per product (default) |
-| 2 | Plan 006: `GET /v1/lineage/{product}` | the OpenAPI froze "every /v1 route" (`openapi.yaml:2-3`) and addresses products by `{domain}/{product}` | `/v1/lineage/{domain}/{product}`, added through I-4 (default) |
-| 3 | Plan 006: "model level from the dbt manifest, in the release" | the release is compiled in `tools` with no dbt and no network (`scripts/deploy.py:2053-2057`); the manifest exists only in the site volume after deploy | model-level edges from k2gen's own `model_reads`, compiled into the catalog document; the dbt docs keep the manifest's graph (default) |
-| 4 | Plan 006: usage "landed the same way" by the Kafka connector | the connector decodes only Confluent-framed Avro (`kafka.py:90`, `:711-720`) | a JSON payload kind (I-3, W1-3, W1-4) |
-| 5 | Plan 006: "every grant" | the owner rules no grant on a Kraken-derived product (2026-11-29, "leave as is"); `grants.yaml` comments | D11 |
-| 6 | Plan 006: the privacy note says "how long it is kept" | every Kafka landing is never expired (owner, 2026-11-28; `phase-001-interfaces.md:429-434`) | D5 |
-| 7 | Plan 006: "retiring a product queried within 30 days fails" in `make test-k2gen` | the checks are pure functions of a document set (ADR-056 part 1) and `make release` compiles with no network | usage enters as an input file (I-7) |
-| 8 | Plan 007: `as_of` resolves to audited snapshots | Trino 484 refuses a version on a view, and readers have no base (ADR-061); the access suite holds that refusal as a security property (`expectations.yaml:80-82`) | D1 |
-| 9 | Plan 007: a rotation "replaces the stored hash in a pull request; the old key stops at the deploy that carries it" | no credential hash is ever committed (the addendum; `phase-001-interfaces.md:73-106`), and `keys.json` is reread on change (`keys.py:5-8`) | rotation is immediate; `key-rotation.sh` proves it with no deploy (default) |
-| 10 | Plan 007: "state headers from the lifecycle table" | no lifecycle table exists; the state is the release's catalog document (`emit/catalog.py:154-155`) | headers from the document (default) |
-| 11 | Plan 007: `make demo` restores "a recorded baseline with `make restore` from a named backup set" | `restore.py` refuses a run older than the newest (`scripts/restore.py:150-152`); a restore rewinds Kraken's landing past the topic's 48 hours (`docker/redpanda/init.sh:82`) and is a data-path event | D3 |
-| 12 | Plan 007: `make demo` restores a baseline, then prints "(a) the onboarded product's first audited run record" | the baseline does not hold the onboarded product | D3 |
-| 13 | Plan 007: the reset is "a revert of the onboarding merge through a pull request, a redeploy" | a release compiled from the revert against the onboarded release fails `versions.transition-not-allowed`: an active product may not leave the set (`versions.py:41-47`, `:137-142`) | the reset deploys the recorded baseline release by id, then the revert merges on `main` (D3) |
-| 14 | Plan 007: `docker exec k2-trino trino --execute "SHOW CATALOGS"` | names no user, password or HTTPS (as the replaced lines of 004 and 005) | the reset's own check over TLS (W4-8) |
-| 15 | Plan 007: `gh pr checks <pr>  # k2gen diff in the summary` | `gh pr checks` prints statuses; the diff is in the run's summary page | `gh pr checks <n>` for green, the summary page for the diff |
-| 16 | Plan 006: `make access-verify` "every expectation of every product" | without `RELEASE=` or `LIVE=1` it is a usage error (`mk/access.mk:37`); live runs only platform-held rows by design | `RELEASE=<scratch release>` for every row; `LIVE=1` for the held ones |
-| 17 | Plan 006: "the plugin is in `trinodb/trino:484`" | unproven in this repository | W0-1 |
-| 18 | This step's brief: k2-api in `platform/api/` | it is `services/k2-api/` | noted |
-| 19 | (code, not a document) the dbt-runner image copies all of `platform/k2gen/k2gen`, `contracts/schema` and `scripts/verify/catalog_drift.py` (`docker/dbt-runner/Dockerfile`), and releases build images reproducibly from the tag's tree (`scripts/deploy.py:1985-2033`) | every k2gen change, catalog work included, gives dbt builds a new image | pinned releases (W1-14) |
-
-## Owner decisions
-
-**Needed before building**, in the order they block work. Each states the options, a recommendation and the step
-it blocks.
-
-| # | Decision | Options and each one's consequence | Recommendation | Blocks |
-|---|---|---|---|---|
-| D1 | REST `as_of` | (a) Not offered at beta: 422 `as_of_unavailable` stays and the documents say so; plan 007's `as_of` line and `api-verify`'s "an `as_of` before a rollback" become stated replacements; the 7-day window still serves rollback and `k2_input`. (b) Offered at day granularity: a rolling set of daily tags kept 7 days and one guarded reader view per slot, `as_of` resolved to the newest audited snapshot at or before it; the wrapper or maintain moves the tags (data path, in B1, about four more steps and one slot proof, W0-6), seven more views and rules per output, and a reader time travel the access suite now refuses (gate h1.09). (c) Readers granted the base at a version: refused, it breaks ADR-061 | (a): Trino 484 refuses a version on a view, so any `as_of` is a new read path through the one enforcement point, and no demo moment needs it | I-5, W3-3; (b) also W0-6 and B1 |
-| D2 | The third product, its publisher and terms | (a) The ECB Data Portal's euro-area HICP inflation, monthly, unpaginated JSON from one host: the publisher whose terms the owner recorded for `ecb-fx-rates` (redistribution allowed, attribution "Source: European Central Bank", `contracts/fx-reference/ecb-fx-rates/product.odps.yaml:98-103`), to be confirmed for the Data Portal's host. (b) The World Bank Indicators API, paginated `page=<n>` from 1 (the connector's page mode, `docker/fetch/fetch.py:305`), under the licence its terms page states. (c) Another public series of the owner's choice. Each: a new domain (name the owner's, e.g. `macro-economy`), its terms quoted once from the publisher's page (W0-5) before any non-owner grant, and whether `p.analyst-a` is granted `full_reader` | (a), domain `macro-economy`, a grant to `p.analyst-a` once the terms are recorded | W0-5, W4-1 to W4-5 |
-| D3 | What `make demo` resets, and how the onboarding moment is undone | (a) As plan 007 writes it: `make restore` from a named baseline backup, then the baseline release: `restore.py` must accept a run older than the newest (a safety rule it holds today), every Kraken record landed since is lost or relanded, beyond 48 hours a below-log-start failure and an accept-data-loss run, the five rebuilds after a restore (unmeasured at live size), and a destructive operation on live data each rehearsal. (b) Reset only what the demo changes: `make demo-reset` redeploys the recorded baseline release, pauses and deletes the onboarded DAG, drops the product's namespaces (the empty warehouse stays), checks the domain's catalogs are gone and runs `make release-verify`; the operator then merges a revert of the onboarding pull request on `main`; `make demo` verifies the baseline (or the baseline plus the onboarded product) and prints each moment's evidence; live data untouched. (c) Onboard once for real at the tag; later audiences see the recording | (b), with `make backup` before each rehearsal; (c) only if W0-5's CI time makes a live pull request impractical | I-8, W4-7, W4-8 |
-| D4 | OpenLineage: source, transport, where events land | (a) As written: Airflow's OpenLineage provider and `dbt-ol`, Kafka transport to a governance topic: the Airflow and dbt-runner images change, the wrapper calls `dbt-ol`, the dbt-runner joins Redpanda's network (it is on `k2-catalog` alone today, `docker-compose.yml` service `dbt-runner`), and the factory's own operators need lineage facets, since the provider knows nothing of them: about five more DP steps and three more slot jobs, inside the one batch, and both emitters then run inside every soaked task. (b) Events built by the platform from its run records and the release (each step's inputs at their snapshots, outputs, run and job ids), OpenLineage 2-0-2, produced with each `make site` run (after every deploy, and daily once the owner installs the timer) through Redpanda's HTTP proxy with the standard library, landed as `governance.lineage-events`: no change to the run path, events minutes to a day late. (c) No events: ports, model reads and run records only, the plan's lighter form. Where they land, for (a) and (b): a topic of their own, landed by the Kafka connector | (b): the same facts as (a), from the records that already hold them, with nothing added to the soaked path; the event format stays the open standard | I-4, W0-3, B1's contents |
-| D5 | Usage records: fields, readers, retention | (i) Fields: keep the query id, the session user (the caller, also for k2-api's impersonated reads), the authenticated identity, source, state, error code, times, tables and columns; drop the query text, client address and user agent at the listener, so they never leave Trino. (ii) Readers: platform-team rows only; the retirement rule reads them as `svc.platform`; the catalog page shows per product a count of queries and of distinct principals over 30 days, never an id. (iii) Retention: (a) as every Kafka landing, never expired, stated in the privacy note; (b) N days everywhere (landing, bronze, silver): a row-expiry pass with the Spark key and offset continuity that knows an expired prefix, three more DP steps and a slot proof (W1-7a to W1-7c); (c) the silver readers query bounded to 90 days by its own model, the raw landing kept as every Kafka landing, platform-only, reviewed at the release gate | (i) and (ii) as stated, (iii)(c): the retirement rule needs 30 days, (c) bounds what any reader sees with no new data-path code | I-2, W1-5, W1-6, W2-6, the privacy note in W2-15 |
-| D6 | Search on a static site | (a) No script: a generated search page listing every product, table, column and join key with links, found with the browser's find; the CSP unchanged. (b) (a) plus one same-origin script that filters it as you type; the page works unchanged with script off; the catalog's CSP gains `script-src 'self'`, and `catalog-site.sh`'s no-script rule allows exactly that file. (c) A k2-api search route the script calls: a new route in the frozen API and a second reader of the catalog beside the site (plan 006 trap 8: one rendering) | (b) | I-6, W2-4, W2-7 |
-| D7 | Moment (c): which table shows two roles | The standing ruling allows no grant on Kraken-derived data. (a) The access canary's `events` (`contracts/governance/access-canary/events.odcs.yaml`): `full_reader`; `delayed_reader` with `event_ts` delayed 20 minutes and `note` masked; `public_reader` by region; its rows already run live in `make access-verify LIVE=1`. (b) ECB gold with a new delayed role: a delay on daily fixings shows nothing, and it needs a new principal and grant. (c) Kraken's `silver_trade` (delay and two masked columns), after the owner rules on Kraken's terms | (a) | W4-6 |
-| D8 | Moment (d): bad data stopped, live or on a throwaway | (a) On throwaway lakes from the live release, the existing `scripts/chaos/fx-bad-file.sh` and `scripts/chaos/dbt-failing-test.sh` (recorded at 126 s and 160 s, `scripts/chaos/README.md:140,142`), nothing injected into the live lake, shown beside the live lineage and run records of `candles-eur`. (b) On the live lake: a new operator command that lands a given file into a live product (none exists), and ECB's bronze `audit` left blocked until the operator's clearing statement, one more reset item | (a) | W0-7, W4-6 |
-| D9 | Kraken-derived data in front of the audience, in screenshots and the recording | Kraken's terms (read 2026-11-28) allow use "only for your own benefit", and the audience includes potential users. (a) Kraken-derived products shown by metadata only (page, lineage, state); rows only from ECB and the canary; screenshots and the recording committed only when they hold no Kraken-derived row, kept off the repository otherwise. (b) Rows shown live, nothing with rows recorded. (c) Ask Kraken | (a) | W4-9, W4-13, W4-14 |
-| D10 | The soak clock and the demo's live deploys | (i) B1 must deploy after `v3.0.0-alpha.7`, so the clock restarts once, a few hours in; or the clock starts at B1's deploy (the same end time). (ii) A new domain's deploy runs lake-init and restarts Trino, and `make demo-reset` redeploys: (a) every live rehearsal after the 48 hours and the 12 on the final build, the mechanics proven meanwhile on the rehearsal project (W0-4); (b) rehearse during the soak and restart it each time | (i) start the clock at B1's deploy; (ii)(a) | W1-18, W4-13 |
-| D11 | Plan 006's "every grant" under the no-grant ruling | Read as: every product has the grants the owner allows and an expectation row for each reader view; the five Kraken-derived products and `candles-eur` keep none (their denial rows stand); the two governance products are platform-team only; `fx-crosses` (the ECB's terms apply, its `grants.yaml` comment) takes `p.analyst-a` as `full_reader` only if the owner says so | that reading; `fx-crosses` granted, since the ECB allows redistribution with attribution | W2-12 |
-
-**Defaults taken** (engineering choices, not the owner's; each changeable at review):
-
-- The lineage route is `/v1/lineage/{domain}/{product}?direction=up|down`, the release's graph only; the snapshots
-  a run read are on the catalog page, read as `svc.catalog`, so `svc.api` (which may read `t$refs` and nothing
-  else, `model.REFS_READERS`, `platform/k2gen/k2gen/model.py:295`) is not widened.
-- The transitive graph (up and down, across products) is computed once, by the catalog emitter, into each
-  product's catalog document; the route and the page read it. Model-level edges come from k2gen's `model_reads`.
-- Two governance topics, `k2.governance.query-usage` and `k2.governance.openlineage`, one partition and seven days
-  each, created by `docker/redpanda/init.sh` and listed by the governance domain.
-- A JSON payload kind for the Kafka connector: the landing unchanged; bronze holds the value as UTF-8 text in one
-  `payload` column with the landing's lineage columns, audited as a JSON object; silver parses it in dbt.
-- `query-usage` and `lineage-events` run hourly (minutes 25 and 35), off the five-minute chain's Spark slot.
-- The retirement rule lives in `checks/versions.py`, its usage read from a file (`k2gen check --usage`); deploy's
-  preflight writes that file from live usage as `svc.platform`; CI, which has no stack, prints that the rule was
-  not evaluated.
-- The cursor is opaque base64url JSON (the snapshot id and the last key), compared by an expanded lexicographic
-  predicate; a moved tag refuses the next page with 422 `snapshot_moved`; a table with no key keeps
-  `result_too_large`.
-- `K2-Product-State` on every product, contract and data answer; `Deprecation` as an RFC 9745 date (`@<epoch>`),
-  `Sunset` as an RFC 8594 HTTP date, both from `lifecycleChange`; 410 `retired` on the product, contract, data and
-  lineage routes while a retired product is in the release, 404 once it leaves.
-- A key's revocation alone is `make api-key-revoke PRINCIPAL=` (a new mk file); rotation stays immediate.
-- The lineage diagram is inline SVG drawn in Python: no script, CSP unchanged for it.
-- OpenLineage's 2-0-2 JSON schema is vendored under `contracts/schema/` beside ODPS and ODCS; the event `producer`
-  is `https://k2.invalid/k2lineage`, the domain the repository's schema ids use; a run id is uuid5 of
-  `<dag_id>/<run_id>/<task>`, so a rerun emits the same id and silver deduplicates. The run record's
-  `openlineage_run_id` stays null under D4 (b): the step emitted nothing; the id is derivable (I-4).
-- The data-path images of every non-DP release are pinned to the soaked release's (`make release-pinned`), and
-  every deploy is reported against `make soak-diff`.
-- `make demo` uses only principals whose secrets the platform holds (the canary's, `access_verify.platform_held`);
-  the presenter repeats moment (b) on ECB gold as `p.analyst-a` by hand.
-- The recording is util-linux `script --log-timing`, already on the host; the onboarding tags are
-  `v3.0.0-beta.1-rc.<n>`; the onboarding pull request is opened at the walkthrough's start so its checks run during
-  moments (b) to (d); the demo baseline's release id is kept in `${K2_RELEASES}/demo-baseline`.
-- `make demo-reset` checks no mode: production mode is the to-release plan's (its file `005-release-gate.md`).
+| 1 | 006: usage and OpenLineage "into the same governance topic" | one reading product per topic (`phase-001-interfaces.md:665-667`) | R1 |
+| 2 | 006: `GET /v1/lineage/{product}` | the frozen API addresses products by `{domain}/{product}` | as written: product names are platform-unique (`model.py:351`) |
+| 3 | 006: "model level from the dbt manifest, in the release" | the release is compiled in `tools` with no dbt (`scripts/deploy.py:2050-2057`) | `make release` runs `dbt parse` in the tag's dbt-runner image, no network (B1-C3) |
+| 4 | 006: usage "landed the same way" | the connector decodes Confluent-framed Avro only | a JSON payload kind (I-3, B1-J1, J2) |
+| 5 | 006: "every grant" | no grant on a Kraken-derived product (owner) | D11 |
+| 6 | 006: the privacy note says "how long it is kept" | every Kafka landing is kept (owner, 2026-11-28) | D5: the landing kept, platform-only; silver 90 days |
+| 7 | 006: "retiring a product queried within 30 days fails" in `make test-k2gen` | checks are pure functions of a document set (ADR-056 part 1); `make release` has no network | usage enters as a file (I-7) |
+| 8 | 007: `as_of` resolves to audited snapshots | Trino 484 refuses a version on a view and readers have no base (ADR-061) | D1: one guarded view per day slot; the time-travel rows stay true |
+| 9 | 007: rotation through a pull request and a deploy | no credential hash is committed; `keys.json` reread on change | R2 |
+| 10 | 007: "state headers from the lifecycle table" | the state is the release's catalog document | read as that document (defaults) |
+| 11 | 007: `make demo` restores a baseline "with `make restore` from a named backup set" | `restore.py` refuses a run older than the newest (`scripts/restore.py:160-162`); a restore rewinds Kraken's landing | D3 |
+| 12 | 007: `make demo` prints the onboarded product's first audited run after restoring a baseline | the baseline does not hold it | D3: `make demo` runs on any release |
+| 13 | 007: the reset is a revert, a redeploy and `make drop` | a release compiled from the revert against the onboarded release fails `versions.transition-not-allowed`: an active product may not leave the set (`versions.py:41-48`, `:127`) | the reset deploys the recorded baseline by id, then the revert merges on `main` (D3) |
+| 14 | 007: `docker exec k2-trino trino --execute "SHOW CATALOGS"` | no login, no HTTP port | R3 |
+| 15 | 007: `gh pr checks <pr> # k2gen diff in the summary` | `gh pr checks` prints statuses; the diff is on the run's summary page | as written: the line's "summary" is that page |
+| 16 | 006: `make access-verify` | a usage error without `RELEASE=` or `LIVE=1` (`mk/access.mk:37`) | B1-A5: no argument means the live release, every row, on a throwaway |
+| 17 | 006: "the plugin is in `trinodb/trino:484`" | unproven here | W0-1 |
+| 18 | (code) the dbt-runner image copies all of `platform/k2gen/k2gen`, `contracts/schema` and `catalog_drift.py` (`docker/dbt-runner/Dockerfile`); the wrapper parses the release's documents with the image's k2gen (`k2_dbt.py:281-290`), as does the drift check (`scripts/verify/catalog_drift.py:255-262`) | any k2gen change is a dbt-runner image change; a release pinned to an older image would parse new documents with old k2gen | every k2gen change is in B1 (H1); `make release-pinned` dropped |
+| 19 | (code) the Airflow image is built from a tag, not a digest (`docker/airflow/Dockerfile:14`), and copies uv by tag (`:39`) | a rebuild after a re-push or a pruned cache gives new image ids, and soak-diff then cannot say SAME | both pinned by digest in B1-L1; the build cache is not pruned from B1's build to the tag |
+| 20 | D2: "paged mode of the connector" | k2gen refuses any pagination but `none` (`platform/k2gen/k2gen/checks/connectors.py:144-145`, `connectors.pagination-unsupported`) | B1-P1: `page` compiles, its meaning fixed as `page=<n>` from 1 |
+| 21 | the World Bank's response | a page is a JSON array `[metadata, records]`; fetch's page mode needs an object with a `records` field (`fetch.py:286-291`) | B1-P2: `records` may be a JSON pointer (`/1`); W0-5b checks the real shape |
+| 22 | D6: one same-origin script | a release ships only `.py` files of `platform/catalog-site/` (`model.py:80-87`) | the site writes `search.js` from a string in `search.py` |
+| 23 | a throwaway Airflow for W0-3 | the factory's Spark tasks `docker exec` into a fixed container name, the live one (`factory.py:92`) | W0-3a runs test DAGs over the factory's helpers, never its Spark task |
+| 24 | M6: the onboarding product through its DAG on a throwaway | the deploy rehearsal's Airflow is a CLI stand-in that runs no task (`scripts/verify/deploy_rehearsal.py:730-738`) | W4-5: the run-path machinery with a real fetch, and the factory building the branch's DAG; the DAG runs for real only at the live showing |
+| 25 | H5: a second showing the same day | fetch compares with its DAG's newest earlier fetch in the spool (`fetch.py:12-23`), so the same bytes exit 10 and nothing lands; the landing keeps the same key | the reset clears the DAG's spool directory and the product's landing prefix (W4-7c) |
+| 26 | D3: the reset removes the landing | `make drop` takes a table, a namespace or a whole bucket, not a prefix (`scripts/drop.sh:4-6`) | W4-7e: `TARGET=landing:<domain>/<product>`, the same copy, compare and backup steps |
+| 27 | a new DAG is created paused (`factory.py:472-476`) | `ProductStale_<dag>` fires from the deploy until its first success (phase 005's A-L4) | B1-D1 unpauses and triggers both governance DAGs at once and records the alert's output; the same at each showing |
 
 ## Data path
 
-**(a) The file list.** A change to any of these, merged and deployed, restarts the soak's clock.
+**(a) The list.** A change to any of these after B1-D1, deployed, restarts the clock.
 
-| Path or service | Why |
+| Path, service or release part | Why |
 |---|---|
-| `services/capture-rust/**` but `tests/` and READMEs; `config/instruments.yaml` | capture |
-| `docker/redpanda/**`; `schemas/avro/**` | the topics, their retention, the subjects `redpanda-init` registers |
-| `docker/lake/**` but `README.md` | connectors, landing, bronze, expire, maintain, compaction, lake-init and the MinIO policies |
+| `services/capture-rust/**` but tests and READMEs; `config/instruments.yaml` | capture |
+| `docker/redpanda/**`; `schemas/avro/**` | topics, retention, the subjects `redpanda-init` registers |
+| `docker/lake/**` but README | connectors, landing, bronze, expire, maintain, compaction, lake-init, the MinIO policies |
 | `docker/spark/**`, `docker/fetch/**` | the engine image; the fetch one-shot |
 | `domains/**` but `domains/*/tests/**` | parsers and audits, run in fetch |
-| `docker/airflow/dags/**`, `docker/airflow/Dockerfile`, `docker/airflow/init-db.sh` | the factory, the one-shot dispatch, the scheduler's image |
+| `docker/airflow/dags/**`, `docker/airflow/Dockerfile`, `docker/airflow/init-db.sh` | the factory, the one-shots, the scheduler's image |
 | `docker/dbt-runner/**` but `test_k2_dbt.py` | the wrapper and its image |
-| `dbt/**` but `dbt/tests/**` and READMEs | macros, profiles, the project, the package and uv locks (the Airflow and dbt-runner images both copy `dbt/uv.lock`) |
-| `platform/runs/k2runs.py`, `run_record.sql`, `holds.sql` | `resolve` and `record` load k2runs from the release (`factory.py:94`, `:351-356`), and so does the wrapper (`k2_dbt.py:864-872`) |
-| `platform/k2gen/k2gen/**`, `platform/k2gen/uv.lock`, `contracts/schema/**`, `scripts/verify/catalog_drift.py` | copied into the dbt-runner image; data path unless the release pins that image (pinned releases) |
-| `contracts/**` and `contracts/domains.yaml`, `contracts/access/*.yaml` | data path through what they compile to, below |
-| Compiled into a release: `compiled/products/**`, `compiled/airflow/**`, `compiled/dbt/**`, `compiled/lake/**`, `compiled/trino/etc/**`, `compiled/trino/views.json`; the entries of `rules.json` and `groups.txt` for the writing principals (`dbt_*`, `pub_*`, `svc.runs`, `svc.platform`, `svc.operator`); the release's `platform/` copies of the run code | what the runs read; a change to Trino's etc restarts Trino and drains every DAG (`model.NEEDS_BY_PREFIX`, `model.py:148-157`) |
-| `docker-compose.yml` services `redpanda`, `redpanda-init`, `capture-*`, `minio`, `prefect-db` (Airflow's and Lakekeeper's databases), `lakekeeper-migrate`, `lakekeeper`, `lake-init`, `spark-iceberg`, `trino`, `airflow-migrate`, `airflow-api-server` (Airflow 3's execution API: every task reports through it), `airflow-scheduler`, `airflow-dag-processor`, `fetch`, `dbt-runner`; networks `k2-net`, `k2-catalog`, `k2-egress`; volumes `redpanda-data`, `minio-data`, `postgres-data`, `k2-spool` | the services the data path runs on |
-| Live operations: a deploy `make soak-diff` does not call SAME; `make restore`, `make restore-drill`, `make rebuild`, `make drop` of a live product, an accept-data-loss run, `make hold` of a soaked product, `make engine-keys ROTATE=`, a rotated builder, publisher or `svc.runs` password, `make lake-init`, a stopped or recreated data-path container, a `.env` change to a data-path variable | each changes what runs without a file |
+| `dbt/**` but tests and READMEs | macros, profiles, packages, the lock both the Airflow and dbt-runner images copy |
+| `platform/runs/k2runs.py`, `run_record.sql`, `holds.sql` | loaded from the release by `resolve`, `record` and the wrapper (`factory.py:351-356`, `k2_dbt.py:864-872`) |
+| `platform/k2gen/**` but tests; `contracts/schema/**`; `scripts/verify/catalog_drift.py` | copied into the dbt-runner and tools images; the wrapper parses documents with them |
+| `scripts/deploy.py` | every change in B1 by rule: its views, DDL, drain and lake-init steps write the lake and the catalog |
+| `contracts/**`, `tests/access/expectations.yaml` | the release's documents, which the wrapper parses on every build (`k2_dbt.py:288-290`) |
+| Release: `documents/` and `platform/` paths of the classes above; `compiled/products/**`, `compiled/airflow/**`, `compiled/dbt/**`, `compiled/lake/**`, `compiled/trino/etc/**`, `compiled/trino/views.json`; `compiled/oneshots.json` keys `fetch` and `dbt-runner`; all of `compiled/trino/rules.json` and `groups.txt` but the release canary's entries; `manifest.json`'s images of the services below | what the runs read. Reader rules are not exempt: the wrapper's drift check reads every table rule (`catalog_drift.py:290-306`) and Trino takes the first rule that matches |
+| Compose services `redpanda`, `redpanda-init`, `capture-*`, `minio`, `prefect-db`, `lakekeeper-migrate`, `lakekeeper`, `lake-init`, `spark-iceberg`, `trino`, `airflow-migrate`, `airflow-api-server`, `airflow-scheduler`, `airflow-dag-processor`, `fetch`, `dbt-runner`; networks `k2-net`, `k2-catalog`, `k2-egress`; volumes `redpanda-data`, `minio-data`, `postgres-data`, `k2-spool`, `k2-openlineage` | the services the data path runs on, compared parsed, per service |
+| Live operations: a deploy soak-diff does not call SAME; `make restore`, `restore-drill`, `restore-prune`, `rebuild`, `drop` of a live product; an accept-data-loss run; `make hold` of a soaked product; `make engine-keys ROTATE=`; a rotated builder, publisher or `svc.runs` password; `make lake-init`; a stopped or recreated data-path container; a `.env` change to a data-path variable; `docker builder prune` or `docker system prune` | each changes what runs, or what the next build gives, without a file |
 
-**Not data path:** `services/k2-api/**`; `platform/catalog-site/**`; `scripts/**` but `catalog_drift.py`; `mk/**`,
-`Makefile`, `tests/**`, `docs/**`; `docker/prometheus/**`, `docker/grafana/**`, `docker/alertmanager/**`,
-`docker/tools/**`, `docker/airflow/statsd-mapping.yml`, `docker/airflow/tests/**`; compose services `prometheus`,
-`grafana`, `cadvisor`, `alertmanager`, `airflow-statsd`, `redpanda-console`, `tools`, `k2-api`, `clickhouse`
-(paused); compiled `compiled/catalog/**`, `compiled/api/**`, `compiled/prometheus/**`, and the reader principals'
-rules and groups.
+**Not data path:** `services/k2-api/**`; `platform/catalog-site/**` (copied into the release, never parsed:
+`model.document_kind` returns None for it, `model.py:666-678`); `scripts/**` but `catalog_drift.py` and
+`deploy.py`; `mk/**`, `Makefile`, `tests/**` but `expectations.yaml`; `docs/**`; `docker/prometheus/**`,
+`docker/grafana/**`, `docker/alertmanager/**`, `docker/tools/k2tools.py`, `docker/airflow/statsd-mapping.yml`,
+`docker/airflow/tests/**`; compose services `prometheus`, `grafana`, `cadvisor`, `alertmanager`,
+`airflow-statsd`, `redpanda-console`, `tools`, `k2-api`, `clickhouse` (paused); `compiled/catalog/**`,
+`compiled/api/**`, `compiled/prometheus/**`, `oneshots.json` key `tools` (no DAG task runs it: the factory runs
+`fetch` and `dbt-runner` only, `factory.py:484`), `provenance.json`.
 
-**The borderline cases, and why each falls where it does:**
+**(b) `make soak-diff RELEASE=<id> [FROM=<id>]`** (B1-T1; `FROM` defaults to B1's release) classifies every
+path of both releases' manifests by (a), and prints two lines: `soak-diff: data path SAME` when classification
+is complete and every DP file, DP image id, DP one-shot entry, compose DP service and rule (but the canary's)
+is equal, else `CHANGED` with each difference; and `soak-diff: serving SAME|CHANGED` over the k2-api image,
+`platform/catalog-site/**`, `compiled/catalog/**` and `compiled/api/**`. An unclassified path prints
+`soak-diff: UNCLASSIFIED <path>` and exits 2; a DP change exits 1. Its tests compile two releases of one tree
+under two tags and expect SAME, then change one file of each class.
 
-- **The DAG factory** is data path: it is every product's run, and Airflow reparses it when each task starts
-  (`factory.py:13-16`).
-- **The dbt wrapper** is data path: every build and the publish guard.
-- **k2gen's emitters** fall by output: `pipeline`, `dbt`, `lake` and `trino_etc` feed the runs; `catalog`, `api` and
-  `alerts` do not; `trino_rules` splits by principal (a writer's rule decides whether a build can write, a reader's
-  only what a reader sees). But all of k2gen is in the dbt-runner image, so any k2gen change is data path by image
-  unless the release pins that image. The pin is what lets the catalog work deploy during the soak.
-- **`k2runs.py`** is data path. The catalog page imports it (`k2site.py:36-37`) for `state` and `offset_gaps`; any
-  new reader of run records for the page goes in `platform/catalog-site/`, never in `k2runs.py`, until the soak ends.
-- **Compose** falls by service, as listed; a deploy recreates only the services whose definition or image changed.
-- **Trino** is data path at its etc (dbt builds run on it; a restart drains every DAG), not at a reader's rule (a
-  rules-only change is live in 5 s with no restart, `emit/trino_etc.py:10-13`).
-- **Lakekeeper** is data path ("the catalog service"); the catalog site is not.
+**(c) The borderline cases:** k2gen is DP whole, by image, so the catalog emitter's changes are in B1 too; a
+later k2gen fix is a DP change. The factory is DP (Airflow reparses it at each task, `factory.py:13-16`).
+Trino is DP at its etc and at every rule. The catalog site is not, nor k2-api; their changes after the final
+build's deploy restart the 12 hours instead.
 
-**(b) Each step is marked DP or not in the tables below.** **(c) The order:** every DP step is in wave 1 (B1),
-built in parallel, reviewed (W1-17), merged at M1 and deployed once as `v3.0.0-alpha.8-rc.1` (W1-18). Everything
-after it is a pinned release that `make soak-diff` calls SAME. **Soak restarts implied: one**, at B1's deploy, a few
-hours after `v3.0.0-alpha.7` (about 6 hours of work once the owner answers, estimated below); **zero** if the owner
-counts the clock from B1's deploy (D10), which ends the 48 hours at the same moment. The only later restarts are
-unplanned: a critical or high finding in B1 after its deploy, which W1-17 exists to prevent. The demo's live
-onboarding deploys come after the soak and its 12 hours (D10).
-
-**Option (a) of D4, weighed honestly.** A flag that defaults off does not help: the soak would never run the
-emitters, and turning them on at beta changes every soaked task's behaviour with no soak behind it. So (a) must be
-on from B1, adding the Airflow image, the dbt-runner image, its network, the wrapper and the factory to the batch:
-still one restart, but five more DP steps and two runtime emitters in every task of the soak. Option (b) gives
-readers the same events with nothing added to the run path, at the cost of emission minutes to a day late. That is
-why (b) is recommended.
+**(d) If a DP fix is needed after B1-D1.** The clock restarts at that fix's live `make release-verify`, and the
+12 hours restart too if the final build is already live. Fixes are batched: every DP fix known then goes into
+one release, `B1.1`, with its own adversarial review of the fix's diff on the same five lenses, the tests of
+what it touched, a fast `make spine-e2e` (FULL if W0-8 allows it beside the stack), a scratch release, an rc on
+live and `make soak-diff` showing only the fix's files. Non-DP work keeps deploying as SAME. A DP finding of
+medium or low that produces no wrong data is logged for after the tag, never shipped into the soak. Plan 004's
+escape rule (a chain p90 over 200 s takes the escapes in order: one Spark session for the venue connectors,
+Spark Connect, derived products every 15 minutes, `docs/plans/2026-11-26-unified-product-platform/004-kraken-trades-instruments-security-master.md:95-97`)
+is a DP change too: predicted by W0-7, it goes into B1; found at the soak's end, it is B1.1 and the soak runs
+again.
 
 ## Interfaces first
 
-| Id | Freezes | Files | Profile | Proof | Depends on |
-|---|---|---|---|---|---|
-| I-1 | The data path as code: the list above as a table of globs, compose services and compiled prefixes; the writing principals of the rules; the pin rule (data-path images from the soaked release); what `make soak-diff` prints | `docs/development/phase-001-interfaces.md` (a dated section) | unit | `$DOCGATES` pass | none |
-| I-2 | The usage record (D5): the topic; the listener's events (completed only) and the fields kept and dropped; bronze (`payload` and lineage columns) and silver columns; what counts as a query of a product (any of its reader relations or bases among the inputs); the platform's own principals excluded from the retirement count; retention; readers | interfaces doc; `contracts/schema/k2-v2.schema.json` (descriptions only) | unit | `make test-k2gen` exits 0 | D5 |
-| I-3 | The Kafka JSON payload: `envelope.format` `json`, no framing and no registry; bronze's columns; the audit (each payload a JSON object); the landing and staging by offset unchanged | `contracts/schema/pipeline.schema.json`, `k2-v2.schema.json` (the enum and descriptions), interfaces doc | unit | `make test-k2gen` exits 0 | none |
-| I-4 | Lineage: the route (path, `direction`, the answer: release, nodes with contract id, product, domain, relation, layer and build; edges with `kind` `declared` or `read`), the catalog document's `lineage` additions (`up` and `down` closures, edge kinds, node domain and layer), additive; under D4, the OpenLineage event (job namespace `k2`, job name `<dag_id>.<task>`, run id rule, the snapshot facet, event types from run-record events) | `contracts/schema/catalog-product.schema.json`, `services/k2-api/openapi.yaml` (the route), interfaces doc | unit | `make test-k2gen && $PYTEST tests/test_frozen_interfaces.py -q` exit 0 | D4 |
-| I-5 | REST completion: the cursor token and `next`; 422 `snapshot_moved` added to the error enum; the three headers' formats and source; 410 `retired`; `as_of` per D1; `make api-key-revoke` | `services/k2-api/openapi.yaml`, interfaces doc | unit | `$PYTEST tests/test_frozen_interfaces.py -q && make test-api` exit 0 | D1 |
-| I-6 | The catalog site's additions: the search page and index (D6), the lineage section, quality per test, usage aggregates (D5), the snapshots the newest build read; the CSP for `/catalog/` | `platform/catalog-site/k2site.py` (its docstring only), interfaces doc | unit | `make test-platform` exits 0 | D5, D6 |
-| I-7 | The retirement rule's input: `k2gen check --usage <file>`, `{"windowDays": 30, "products": {"<id>": "<newest query, UTC>" \| null}}`; codes `versions.retired-with-readers` and `versions.retired-while-queried`; who writes the file (deploy's preflight as `svc.platform`); CI's line | `platform/k2gen/INTERFACES.md`, interfaces doc | unit | `make test-k2gen` exits 0 | I-2 |
-| I-8 | The demo (D3, D7, D8): `make demo`'s line per moment and its exit; `make demo-reset`'s scope and checks; `make demo-baseline` and its record | interfaces doc | unit | `$DOCGATES` pass | D3, D7, D8 |
+All `unit`; each appends a dated section to `docs/development/phase-001-interfaces.md` on its own branch,
+merged in id order (the sections do not overlap).
+
+| Id | Freezes | Files beyond the interface notes | Proof | Depends on |
+|---|---|---|---|---|
+| I-1 | The data path as code: (a)'s table as globs, services, release prefixes and one-shot keys; SAME and serving; soak-diff's lines and exits; what restarts the 12 hours | none | `$DOCGATES` pass | none |
+| I-2 | Usage (D5): the topic; completed events; the fields kept (`metadata.queryId`, `metadata.queryState`, `context.user`, `context.principal`, `context.source`, `failureInfo.errorCode`, `createTime`, `executionStartTime`, `endTime`, `ioMetadata.inputs[]` catalog, schema, table, columns) and every field dropped, nested ones named; bronze and silver columns; what counts as a query of a product (any of its reader relations, slot views or bases among the inputs); the excluded principals; the 90 days; readers | none | `$DOCGATES` pass | none |
+| I-3 | The Kafka JSON payload: `envelope.format: json`, no framing, no registry; bronze `payload` (UTF-8 text) with the landing's lineage columns; the audit (each payload a JSON object); landing and staging by offset unchanged | none | `$DOCGATES` pass | none |
+| I-4 | Lineage: the catalog document's `lineage` additions (`up`, `down` closures; nodes with contract id, product, domain, relation, layer, build; edges with kind `declared`, `read` or `model`); the route; the OpenLineage path of the defaults (spool, transport, the wrapper's `--openlineage-parent` and result key, `record`'s post and failure, identity, datasets, `openlineage_run_id` filled with the run id the task's events carry) | `contracts/schema/catalog-product.schema.json`, `services/k2-api/openapi.yaml` (the route) | `make test-k2gen && $PYTEST tests/test_frozen_interfaces.py -q` exit 0 | none |
+| I-5 | REST completion: the cursor and `next`; 422 `snapshot_moved` (a walk across a publish meets it); the three headers; 410 `retired`; `as_of` read through I-9's slots, `asOf` added to the page; `make api-key-revoke` | `services/k2-api/openapi.yaml` | `$PYTEST tests/test_frozen_interfaces.py -q && make test-api` exit 0 | I-4 (same file), I-9 |
+| I-6 | The site's additions: search page and script (D6), lineage section, quality per test, usage counts (D5), the snapshots the newest build read, the run-facts file the route reads; the CSP for `/catalog/` | `platform/catalog-site/k2site.py` (docstring only) | `make test-platform` exits 0 | I-2, I-4 |
+| I-7 | The retirement input: `{"windowDays": 30, "historyStart": "<UTC>", "products": {"<id>": {"newestQuery": "<UTC>" \| null}}}`; codes `versions.retired-with-readers`, `versions.retired-while-queried`, `versions.usage-history-short` (fail closed); who writes it; CI's line | `platform/k2gen/INTERFACES.md` | `make test-k2gen` exits 0 | I-2 |
+| I-8 | The demo (D3, D7, D8, D9): `make demo`'s line per moment on any release; `make demo-reset`'s scope (the baseline, the DAG, every namespace in every warehouse, the landing prefix, the spool, the passwords) and checks; `make demo-baseline` and where it writes | none | `$DOCGATES` pass | none |
+| I-9 | The day slots, data side: the defaults' names and rule; the tag commit; slot views' SQL and owner; deploy's views step; the drift rules for slot views, tags and markers; the coverage rule; maintain unchanged | none | `$DOCGATES` pass | none |
+| I-10 | The paged public API: `pagination: page` is `page=<n>` from 1, stopping at the first page whose records are empty or absent; `records` a field name or a JSON pointer; `next-link` still refused | none | `$DOCGATES` pass | none |
 
 ## Wave 0: the unknowns
 
-| Id | Unknown | Why risky | Throwaway proof | Command, expected line | Profile | Fallback | DP |
-|---|---|---|---|---|---|---|---|
-| W0-1 | Trino 484's Kafka event listener: the plugin is in the image; Trino starts and serves with no broker (the throwaway lakes of every stage but `run` have none); a query never waits on a down broker; events carry only I-2's fields; a k2-api read records the caller as session user and `svc.api` as the authenticated identity | the listener is new to Trino's start path, which every dbt build depends on; a listener that fails Trino's start on a missing broker would make Redpanda a hard dependency of every query | `scripts/verify/usage-listener.sh` (new), on a scratch release of W1-2's etc, with and without a throwaway Redpanda | `bash scripts/verify/usage-listener.sh <release>` prints `usage-listener: 6 PASS, 0 FAIL` | slot | the listener's own failure settings; else every throwaway lake gets a Redpanda and the live Trino a start dependency on it, recorded in the usage ADR | no (throwaway) |
-| W0-2 | A JSON Kafka product lands, stages by offset, audits and publishes exactly once (killed before and after the landing commit, retried), and the Avro path is unchanged | `kafka.py` runs Kraken's trades every five minutes; a regression there is the soak's worst case | `scripts/verify/kafka-path.sh` group `j` (new) over a JSON fixture product, then groups a to c over Kraken's fixture | `bash scripts/verify/kafka-path.sh <release> j` prints `0 FAIL`; the same for `a`, `b`, `c` | slot | none: the batch waits until it holds | no (throwaway); proves W1-3, W1-4 |
-| W0-3 | Under D4 (b): events built from run records and a release validate against OpenLineage 2-0-2's schema, one per run-record step, run ids stable over a rerun. Under (a): the provider and `dbt-ol` emit into a throwaway Redpanda from one DAG run and one wrapper build, validated by the same check | the emitter's output is a standard others read; an invalid event is silent | (b) `platform/catalog-site/k2lineage.py` (new) and `test_k2lineage.py` (new), `contracts/schema/openlineage-2-0-2.json` (vendored); (a) `scripts/verify/openlineage-path.sh` (new) | (b) `make test-platform` exits 0, the schema test among its passes; (a) `bash scripts/verify/openlineage-path.sh <release>` prints `0 FAIL` | (b) unit; (a) slot | (b) none needed; (a) D4 (b) | (b) no; (a) yes |
-| W0-4 | The reset's path: a release adding a product of a new domain deployed (lake-init makes the warehouse, Trino restarts with two new catalogs), the baseline release redeployed (both catalogs gone, verify names the baseline), the product's namespaces dropped, then the product deployed again | never run: section 7b of the rehearsal adds a product of an existing domain only | `scripts/verify/deploy_rehearsal.py` section 7c (new, FAST too) | `make deploy-rehearsal FAST=1` exits 0, its `7c` lines PASS | slot | the reset redeploys the baseline and leaves the namespaces, dropped by hand | no (rehearsal project) |
-| W0-5 | The live pull request's cost: CI wall time for a contracts-only change; one real fetch of D2's series (owner-approved outbound call) in a throwaway fetch container, its format, size and pagination; its terms page quoted once | a walkthrough moment that waits on a slow CI fails in front of the audience; a guessed response shape makes a wrong parser | `gh run list --workflow ci.yml --json databaseId,createdAt,updatedAt,conclusion -L 20` (durations); a `fetch` one-shot on a scratch release; nothing it fetches is committed | the durations' median printed; the fetch's `fetch.json` and exit 0 | unit (CI), slot (fetch) | the pull request opened before the session; D3 (c) | no |
-| W0-6 | Only under D1 (b): an audited snapshot older than the tag read under the caller's own policies through a rolling-tag view, with the h1.09 rows rewritten | it is the one new read path through the enforcement point | `scripts/verify/as-of-tags.sh` (new) | `bash scripts/verify/as-of-tags.sh <release>` prints `0 FAIL` | slot | D1 (a) | no (throwaway) |
-| W0-7 | Moment (d) beside the live stack: `fx-bad-file.sh` and `dbt-failing-test.sh` against the live release's directory, while the soak runs; their memory in Docker Desktop's VM and their time | a throwaway lake beside the live stack is the one-slot rule's failure case | the existing scripts, a log of the VM's memory | `bash scripts/chaos/fx-bad-file.sh <live release dir>` prints `fx-bad-file: 3 PASS, 0 FAIL`; `dbt-failing-test.sh` `6 PASS, 0 FAIL` | slot | D8 asked again | no |
+Each proof's script is written by the B1 step named, as a `unit` step; the run is a `slot`. Nothing fetched or
+measured here is committed but the scripts and their PASS lines.
 
-**Assessed and dropped as unknowns:**
+| Id | Unknown | Why risky | Proof, written by | Command, expected line | Fallback |
+|---|---|---|---|---|---|
+| W0-1 | Trino 484's Kafka event listener: in the image; Trino starts and serves with no broker (every throwaway lake but `run` has none); a query never waits on a down broker (`max.block.ms`); only I-2's fields leave Trino, nested ones dropped (M14); k2-api's impersonated read records the caller as session user and `svc.api` as the identity; the broker killed mid-run; bytes per event | the listener joins Trino's start path, which every dbt build needs | `scripts/verify/usage-listener.sh` (B1-U3a, U3b), on a scratch release of B1-U2's etc, with and without a throwaway Redpanda | `bash scripts/verify/usage-listener.sh <release>` prints `usage-listener: 6 PASS, 0 FAIL` and the bytes per event | the listener's failure settings; nested fields: C1 |
+| W0-2 | A JSON Kafka product lands, stages by offset, audits and publishes exactly once (killed before and after the landing commit); the Avro path unchanged; Spark seconds per task of an hourly JSON product | `kafka.py` runs Kraken's trades every five minutes | `scripts/verify/kafka-path.sh` group `j` (B1-J3) on `platform/k2gen/tests/fixtures/kafka-json-fixture/`, then groups a to c | `bash scripts/verify/kafka-path.sh <release> j` prints `0 FAIL`; the same for `a`, `b`, `c` | none: B1 waits |
+| W0-3a | The provider under the constraints file, the file transport, the factory's facets, `record`'s post: events per task and DAG run valid against the vendored schema; a raising facet leaves its task green; a dead proxy fails `record` with the run's state unchanged; a repost gives one silver row; cost per task, provider on and off | the emitter runs inside every soaked task | `scripts/verify/openlineage-path.sh` (B1-O1a, O1b): a throwaway `airflow standalone` from the built image (the pattern of `scripts/verify/oneshot-slots.sh`, its file untouched) and a throwaway Redpanda, test DAGs over the factory's helpers | `bash scripts/verify/openlineage-path.sh` prints `openlineage-path: 6 PASS, 0 FAIL` and the cost per task | the provider off by default is no fallback (the soak would not run it); a design change before B1 |
+| W0-3b | `dbt-ol` in the dbt-runner beside dbt-core 1.12.7 and k2gen's pins: a wrapper build's events valid; a failing build exits as before with its events; an unwritable transport path changes no exit; bytes per build | the wrapper is every build and the publish guard | `scripts/verify/dbt-ol-path.sh` (B1-O2) on a throwaway lake with the tree's dbt-runner image | `bash scripts/verify/dbt-ol-path.sh <release>` prints `dbt-ol-path: 3 PASS, 0 FAIL` | C2 |
+| W0-4 | The reset's path: a product of a new domain deployed (lake-init's warehouse, two catalogs, Trino restarts), the baseline release redeployed (catalogs gone, verify names it), the namespaces dropped, the product deployed again | never run: rehearsal section 7b adds a product of an existing domain only | `scripts/verify/deploy_rehearsal.py` section 7c (B1-T5a, T5b), in FAST too | `make deploy-rehearsal FAST=1` exits 0, its `7c` lines PASS | the reset redeploys and leaves the namespaces, dropped by hand |
+| W0-5 | (a) the World Bank's terms quoted once with the link; (b) one real paged fetch: the page shape, the stop page, sizes; (c) CI's wall time | a guessed shape makes a wrong parser and a fetch fix after B1 is a DP change | (a) the terms page, read once (owner-approved), quoted into W4-1; (b) a `fetch` one-shot on a scratch release of B1-P1, P2 with a draft product, on `k2-egress`; (c) measured: median 606 s (above) | (b) `fetch.json` lists every page and exit 0 | (b) B1-P2 fixed before B1's merge |
+| W0-6 | The day slots end to end: one commit moves `audited`, the slot and its marker; a reader reads the slot view under its own policy and `FOR VERSION AS OF` on it errors; drift clean; `maintain` at a 1-day retention keeps every slot ref; deploy's views step across a column change; a slot moved by an unrecorded commit is drift | the one new read path through the enforcement point | `scripts/verify/as-of-slots.sh` (B1-S7a, S7b) on a throwaway lake | `bash scripts/verify/as-of-slots.sh <release>` prints `as-of-slots: 6 PASS, 0 FAIL` | none: B1 waits |
+| W0-7 | The chain's run time with the two hourly DAGs and the provider (H4, M3): the five-minute chain shares the `lake_spark` pool of one (`factory.py:98-99`, `platform/k2gen/k2gen/emit/pipeline.py:17`) | plan 004's 200 s rule | `scripts/verify/chain_times.py` (B1-T3) over the live run records of 48 hours as `svc.platform` (read-only), plus W0-2's Spark seconds and W0-3a's cost per task (B1-T6) | p50 and p90 with n per step today, and the predicted p90 per chain DAG against 200 s | the escapes, in B1 |
+| W0-8 | Memory beside the live stack (M2): the engine has 49.5 GiB (`docs/operations/docker-resources.md:9`), the stack declares 28.000 GiB at steady state (`:18`), a throwaway lake refuses under 6 GiB available and the run stage and rehearsal under 10 (`docs/development/spine-e2e.md:77-79`); the host killed the VM on 2026-11-25 (`docs/operations/README.md:93-95`) | a throwaway beside the soak is the one-slot rule's failure case | `MemAvailable` (`/proc/meminfo`, what `scripts/lib/throwaway-lake.sh:248-250` reads) and `docker stats --no-stream` every 10 s during B1-M1's FULL run, beside the live stack before the soak | the minimum `MemAvailable` and the peak sum | the rule below |
 
-- **The lineage diagram without script:** inline SVG is markup, which `default-src 'none'` does not block; a
-  rendering test holds it (W2-3).
-- **A keyset cursor's walk:** pure code over a fake Trino; `make test-api` holds every case (W3-2).
-- **Retention as code:** built; `retention.sh` (W2-11) proves it the way `runrecord-expiry.sh` proved the run
-  records' expiry (`scripts/verify/runrecord-expiry.sh:1-16`).
-- **Trino query events as a usage source:** the listener is that source; W0-1 holds its fields.
+**The memory rule for the soak (from W0-8):** if, during B1-M1's FULL run beside the live stack, the containers'
+summed memory peaked at or under 44 GiB (the engine's 49.5 less the 1.5 its own system keeps,
+`docs/operations/docker-resources.md:9-11`, less 4 of margin) and the host's `MemAvailable` stayed at or above 6
+GiB, any one slot job may run beside the soak, logged; otherwise only single throwaway lakes may, and every
+`make spine-e2e` waits for the soak's end (adding about 2.5 hours to the tail for M3's and M4's runs).
 
-## Wave 1: the data-path batch (B1)
+**Assessed and dropped as unknowns:** the lineage diagram without script (inline SVG is markup, unblocked by
+`default-src 'none'`; W2-2's tests hold it); the keyset cursor (pure code over a fake Trino, `make test-api`);
+retention as code (built; `retention.sh`, W2-8, proves it as `scripts/verify/runrecord-expiry.sh` proved the run
+records'); moment (d) beside the live stack (its two chaos scripts, `scripts/chaos/README.md:140-142`, are
+throwaway lakes of 126 s and 160 s under W0-8's rule).
 
-Every DP step of both phases, then its review, one merge point and one release candidate. Steps W1-7a to W1-7c run
-only under D5 (b); W1-9 to W1-11b only under D4 (a); W1-12 only under D4 (b).
+## B1: the data-path batch
 
-| Id | Builds | Files owned | Profile | Proof, expected line | Depends on | DP |
+Every step below merges into the phase branch before B1-M1. `unit` steps run in parallel on disjoint files
+(the shared-file table orders the rest). "DP" marks a step whose files are data path.
+
+**Usage (D5)**
+
+| Id | Builds | Files owned | Kind | Proof, expected line | Depends on | DP |
 |---|---|---|---|---|---|---|
-| W1-1 | The governance topics: `init.sh` creates both (one partition, seven days); the governance domain lists them; a test holds every listed topic to one `init.sh` creates | `docker/redpanda/init.sh`, `contracts/domains.yaml`, `tests/test_topics.py` (new) | unit | `$PYTEST tests/test_topics.py -q` passes | I-2 | yes |
-| W1-2 | Trino's `event-listener.properties` (the Kafka listener, completed events, the usage topic, I-2's exclusions, its failure settings from W0-1) | `platform/k2gen/k2gen/emit/trino_etc.py`, `platform/k2gen/tests/golden/trino_etc/`, `platform/k2gen/tests/test_emit_trino_etc.py` | unit | `make test-k2gen` exits 0 | I-2 | yes |
-| W1-3 | k2gen compiles a JSON Kafka product (I-3): the pipeline's bronze with `payload`; no registry for `json`; a JSON fixture product | `platform/k2gen/k2gen/emit/pipeline.py`, `platform/k2gen/k2gen/checks/connectors.py`, `platform/k2gen/tests/fixtures/v2/` (the fixture), `platform/k2gen/tests/golden/pipeline/`, tests | unit | `make test-k2gen` exits 0, the Kafka goldens unchanged | I-3 | yes |
-| W1-4 | `kafka.py` stages a JSON payload (UTF-8 text, the JSON-object audit); the Avro branch unchanged | `docker/lake/kafka.py`, `tests/test_lake_kafka.py` | unit | `$PYTEST tests/test_lake_kafka.py -q` passes | I-3 | yes |
-| W1-5 | `governance.query-usage` documents: the Kafka connector on the usage topic (JSON, hourly at minute 25), bronze and silver contracts (I-2), retention (D5), no grant, terms not needed (platform-written) | `contracts/governance/query-usage/` (new) | unit | `bash scripts/verify/ci-validate.sh <out dir>` exits 0 | W1-1, W1-3 | yes |
-| W1-6 | Its silver model and unit tests on synthetic events in Trino's JSON shape (a REST read, a failed query, a query of two products); under D5 (c) the 90-day bound | `contracts/governance/query-usage/models/`, `unit_tests.yml` | slot | `make test-dbt SELECTOR=query_usage` exits 0 | W1-5 | yes |
-| W1-7a | D5 (b) only: the row-expiry pass in `maintain.py --compact` for a product declaring `rowRetentionDays` (landing and bronze, the Spark key) | `docker/lake/maintain.py`, `tests/test_lake_maintain.py`, `contracts/schema/k2-v2.schema.json` (the property) | unit | `$PYTEST tests/test_lake_maintain.py -q` passes | W1-3 | yes |
-| W1-7b | D5 (b) only: offset continuity and `product-verify` read an expired prefix as accounted (the expiry commit's summary) | `docker/lake/maintain.py`, `scripts/product_verify.py`, `tests/test_product_verify.py` | unit | `$PYTEST tests/test_product_verify.py tests/test_lake_maintain.py -q` passes | W1-7a | yes |
-| W1-7c | D5 (b) only: the expiry on a throwaway, resume after it unchanged | `scripts/verify/kafka-path.sh` (group `e`) | slot | `bash scripts/verify/kafka-path.sh <release> e` prints `0 FAIL` | W1-7b, W0-2 | no |
-| W1-8a | `governance.lineage-events` documents (D4 (a) or (b)): Kafka connector on the OpenLineage topic, JSON, hourly at minute 35 | `contracts/governance/lineage-events/` (new) | unit | `bash scripts/verify/ci-validate.sh <out dir>` exits 0 | W1-1, W1-3, I-4 | yes |
-| W1-8b | Its silver `run_event` model, deduplicated by run id and event type, with unit tests on events W0-3 validated | `contracts/governance/lineage-events/models/`, `unit_tests.yml` | slot | `make test-dbt SELECTOR=lineage_events` exits 0 | W1-8a, W0-3 | yes |
-| W1-9 | D4 (a) only: the Airflow image with the OpenLineage provider and its Kafka transport, under the constraints file | `docker/airflow/Dockerfile` | slot | `make test-airflow` exits 0 | W0-3 | yes |
-| W1-10 | D4 (a) only: lineage facets on the factory's operators from each task's result | `docker/airflow/dags/factory.py`, `docker/airflow/tests/test_factory.py` | slot | `make test-airflow` exits 0 | W1-9 | yes |
-| W1-11a | D4 (a) only: `openlineage-dbt` in dbt's lock; dbt-runner on `k2-net` for Redpanda, the fence tests moved with it | `dbt/pyproject.toml`, `dbt/uv.lock`, `docker-compose.yml` (service `dbt-runner`), `tests/test_catalog_fence_compose.py` | unit | `$PYTEST tests/test_catalog_fence_compose.py -q` passes | W0-3 | yes |
-| W1-11b | D4 (a) only: the wrapper runs `dbt-ol build` with the transport's configuration, its exits unchanged | `docker/dbt-runner/k2_dbt.py`, `docker/dbt-runner/test_k2_dbt.py` | unit | `make test-platform` exits 0 | W1-11a | yes |
-| W1-12 | D4 (b) only: the emitter W0-3 proved, run by deploy's site step after the catalog site and by `make site`, producing through Redpanda's HTTP proxy | `platform/catalog-site/k2lineage.py`, `scripts/deploy.py` (`sites`), `tests/test_deploy.py` | unit | `$PYTEST tests/test_deploy.py -q` passes | W0-3, W1-8a | no |
-| W1-13 | `make soak-diff RELEASE=<id> [FROM=<id>]`: I-1's table as code over two releases' manifests, compose services, images and rules; prints `soak-diff: SAME` or each change | `scripts/verify/soak_diff.py` (new), `tests/test_soak_diff.py` (new), `mk/soak.mk` (new) | unit | `$PYTEST tests/test_soak_diff.py -q` passes, a changed file of each class reported | I-1 | no |
-| W1-14 | `make release-pinned TAG=<tag> FROM=<release id>`: the data-path services' images taken from that release, the rest built from the tag | `scripts/deploy.py` (`compile_release`, `build_images`), `tests/test_deploy.py`, `mk/soak.mk` | unit | `$PYTEST tests/test_deploy.py -q` passes | W1-13, W1-12 (same file) | no |
-| W1-15 | Access rows for the two governance products: every reader view denied to the consumers who probe it, `svc.catalog` and `svc.platform` read; the owner reviews each row | `tests/access/expectations.yaml` | slot | `make access-verify RELEASE=<scratch release>` exits 0 | W1-6, W1-8b | no |
-| W1-16 | The run stage's claims 23 and 24: a query by a test principal reaches `query-usage`'s silver after one usage run (Trino's listener to the throwaway Redpanda, then load, audit, publish, build); lineage events built from the lake's own run records land in `lineage-events`' silver and validate; and `scripts/verify/usage-tick.sh` (plan 006's line) on the same machinery, `--live` for the stack | `scripts/verify/run-path.sh`, `scripts/lib/run-path-lib.sh`, `scripts/verify/usage-tick.sh` (new) | slot | `ONLY="run" make spine-e2e` prints `PASS run` with `run-path: 24 PASS, 0 FAIL` | W1-2 to W1-6, W1-8b, W1-12, W0-1, W0-2 | no |
-| W1-17 | The batch's independent adversarial review: the DP diff (`kafka.py`, Trino's etc, `init.sh`, the two products; `maintain.py` and the OpenLineage path when chosen); critical and high fixed, each on its own profile, before the release candidate | `docs/audits/` (findings carried into W2-14's audit) | unit | its table holds; `$DOCGATES` pass | W1-16 | per fix |
-| W1-18 | Merge point M1 and the release candidate: B1 merged, `make spine-e2e` (fast); a scratch `make release` against real images; live: `make backup`, the four new builder and publisher password files (`make password PRINCIPAL=dbt_query_usage TO_FILE=1` and the other three), `git checkout v3.0.0-alpha.8-rc.1`, `make release`, `make deploy` (drains, restarts Trino), `docker compose up -d --force-recreate --no-deps redpanda-init` (its script is a checkout mount whose compose definition does not change, so deploy never reruns it; `docker-compose.yml:1249-1250` says so), `make release-verify`, both DAGs unpaused and triggered; **the soak's clock restarts** at the verify | none (the rc tag) | slot, rc | `spine-e2e: PASS`; `make release-verify` exits 0; both first runs audited | W1-17, W1-13 to W1-15 | yes |
+| B1-U1 | The two governance topics (one partition, 48 h, 1 GiB); the governance domain lists them; every listed topic is one `init.sh` creates | `docker/redpanda/init.sh`, `contracts/domains.yaml`, `tests/test_topics.py` (new) | unit | `$PYTEST tests/test_topics.py -q` passes | I-2 | yes |
+| B1-U2 | Trino's `event-listener.properties`: the Kafka listener, completed events, the usage topic, I-2's exclusions, its failure settings | `platform/k2gen/k2gen/emit/trino_etc.py`, `platform/k2gen/tests/golden/trino_etc/`, `platform/k2gen/tests/test_emit_trino_etc.py` | unit | `make test-k2gen` exits 0 | I-2 | yes |
+| B1-U3a | `usage-listener.sh` claims 1 to 3 (start with no broker; a query under 2 s with the broker down; only I-2's fields) | `scripts/verify/usage-listener.sh` (new) | unit | `bash -n scripts/verify/usage-listener.sh` exits 0 | B1-U2 | no |
+| B1-U3b | Claims 4 to 6 (the impersonated read's two identities; the broker killed mid-run; bytes per event) | same | unit | same | B1-U3a | no |
+| B1-U4 | `governance.query-usage`'s documents: the Kafka connector, JSON, hourly at minute 13; bronze and silver contracts; no grant | `contracts/governance/query-usage/` (new) | unit | `bash scripts/verify/ci-validate.sh <out dir>` exits 0 | B1-U1, B1-J1 | yes |
+| B1-U5 | Its silver model, 90 days, one row per query and input table; unit tests on synthetic events in Trino's shape (a REST read, a failed query, two products in one query) | `contracts/governance/query-usage/models/`, `unit_tests.yml` | unit, then slot | `make test-dbt SELECTOR=query_usage` exits 0 | B1-U4 | yes |
+| B1-U6 | Rules: `svc.catalog` and `svc.platform` read `query-usage`'s reader view, `svc.catalog` `lineage-events`'; goldens | `platform/k2gen/k2gen/emit/trino_rules.py`, `platform/k2gen/tests/golden/trino_rules/`, `platform/k2gen/tests/test_emit_trino_rules.py` | unit | `make test-k2gen` exits 0 | B1-U4, B1-L8 | yes |
 
-## Wave 2: phase 006, in the soak
+**The JSON payload kind (I-3)**
 
-No step here is DP: each deploys as a pinned release `make soak-diff` calls SAME.
-
-| Id | Builds | Files owned | Profile | Proof, expected line | Depends on | DP |
+| Id | Builds | Files owned | Kind | Proof, expected line | Depends on | DP |
 |---|---|---|---|---|---|---|
-| W2-1 | The catalog emitter: read edges from `model_reads` beside the declared ones, edge kinds, node domain and layer, the `up` and `down` closures over every product (I-4); goldens | `platform/k2gen/k2gen/emit/catalog.py`, `platform/k2gen/tests/golden/catalog/`, `platform/k2gen/tests/test_emit_catalog.py` | unit | `make test-k2gen` exits 0; `candles-eur`'s `up` names three domains | I-4 | no (pinned) |
-| W2-2 | `GET /v1/lineage/{domain}/{product}?direction=up\|down` from the document's closure; 400 on a bad direction, 404 unknown | `services/k2-api/k2api/app.py`, `services/k2-api/tests/test_lineage.py` (new) | unit | `make test-api` exits 0 | W2-1 | no |
-| W2-3 | The lineage diagram: a layered inline SVG (columns by distance, a box per table grouped by product, arrows), every text escaped, no script | `platform/catalog-site/lineage_svg.py` (new), `platform/catalog-site/test_lineage_svg.py` (new) | unit | `make test-platform` exits 0 | I-6 | no |
-| W2-4 | The search page and its index (D6): every product, table, column and join key; under (b) the filter script, same-origin, no inline code | `platform/catalog-site/search.py` (new), `platform/catalog-site/test_search.py` (new) | unit | `make test-platform` exits 0 | I-6 | no |
-| W2-5 | Rules for the page and the retirement rule: `svc.catalog` and `svc.platform` read `query-usage`'s silver view; goldens | `platform/k2gen/k2gen/emit/trino_rules.py`, `platform/k2gen/tests/golden/trino_rules/` | unit | `make test-k2gen` exits 0 | W1-6 | no (reader rules) |
-| W2-6 | The page's new facts, read as `svc.catalog`: each test's newest status by name and the last builds' outcomes (quality results), the snapshots the newest build read (run records' `inputs`), usage counts per product over 30 days (D5) | `platform/catalog-site/k2site.py` (`read_facts`), `platform/catalog-site/test_k2site.py` | unit | `make test-platform` exits 0 | W2-5, I-6 | no |
-| W2-7 | The sections wired into each page and the index (lineage, quality, usage, search link); the catalog's CSP per D6 | `platform/catalog-site/k2site.py` (sections, `page`), `platform/catalog-site/test_k2site.py`, `services/k2-api/k2api/app.py` (CSP), `services/k2-api/tests/test_site.py` | unit | `make test-platform && make test-api` exit 0 | W2-2 to W2-4, W2-6 | no |
-| W2-8 | `catalog-site.sh` checks every product and column in the search index and each page's lineage, quality and readers; the one allowed script | `scripts/verify/catalog-site.sh` | unit | `bash scripts/verify/catalog-site.sh` prints `catalog-site: <n> products, <m> pages, 0 failures` and its planted-secret line | W2-7 | no |
-| W2-9 | The retirement rule (I-7): `versions.retired-with-readers`, `versions.retired-while-queried` from `--usage`; a failing fixture each | `platform/k2gen/k2gen/checks/versions.py`, `platform/k2gen/k2gen/cli.py`, `platform/k2gen/tests/fixtures/v2/bad/versions/`, `platform/k2gen/tests/test_checks_versions.py` | unit | `make test-k2gen` exits 0, each fixture failing its code | I-7 | no (pinned) |
-| W2-10 | Deploy's preflight writes the usage file as `svc.platform` and runs the rule for each product the target release retires; `make usage-summary` | `scripts/deploy.py` (preflight), `tests/test_deploy.py`, `mk/usage.mk` (new) | unit, rc | `$PYTEST tests/test_deploy.py -q` passes; W2-13's rc | W2-9, W2-5, W1-14 | no |
-| W2-11 | Retention as code proven: `retention.sh`, a fixture table at one day's retention, maintain two days on, its old snapshots expired and the newest kept, the maintain record's detail naming them; under D1 (b) only, the floor for a table a reader role reads | `scripts/verify/retention.sh` (new), `scripts/lib/retention_probe.py` (new); D1 (b): `platform/k2gen/k2gen/checks/docs.py` | slot | `bash scripts/verify/retention.sh <release>` prints `retention: 4 PASS, 0 FAIL` | W1-18 | no |
-| W2-12 | Every product's grants and rows (D11): the coverage listed per product, rows added where missing; the canary's read rows `via: [sql, rest]` for `make demo` and `api-verify LIVE=1` (`make api-key PRINCIPAL=p.canary-full TO_FILE=1` on live); `fx-crosses`' grant per D11; the owner reviews each row | `tests/access/expectations.yaml`, `contracts/fx-reference/fx-crosses/grants.yaml` | slot | `make access-verify RELEASE=<scratch release>` exits 0 | W1-15, D11 | no (reader rules) |
-| W2-13 | Merge point M2 and 006's release candidate: `make spine-e2e` (fast); live: `make release-pinned TAG=v3.0.0-alpha.8-rc.2 FROM=<rc.1 id>`, `make soak-diff` SAME, `make deploy`, `make release-verify`; then the plan's `curl` of the lineage route, `bash scripts/verify/usage-tick.sh --live`, `bash scripts/verify/catalog-site.sh <release dir> <site dir>` | none (the rc tag) | slot, rc | `soak-diff: SAME`; the route names `fx-reference`, `market-analytics` and `reference-data`; `usage-tick: 0 FAIL`; `catalog-site: ... 0 failures` | W2-1 to W2-12 | no |
-| W2-14 | The independent adversarial review and the phase audit with `/audit` at PR open; critical and high fixed, medium and low logged | `docs/audits/2026-11-<dd>-phase-006-catalog-metadata-lineage-usage.md` (new) | unit (fixes take their own profiles) | the audit's table holds; `$DOCGATES` pass | W2-13 | per fix |
-| W2-15 | Documents once: ADRs for usage capture, lineage events and retention as code (next free numbers, from ADR-064), ADR-028's Outcome for its section 12, chapter 26 (metadata and standards) with the privacy note (D5), the runbook widened to verify access end to end, the interface notes' dated amendments, `CLAUDE.md`, `README.md`, `docs/development/spine-e2e.md`, `CHANGELOG.md` | `docs/adr/`, `docs/architecture/26-*.md` (new), `docs/runbooks/verify-access-after-a-release.md`, those files | unit | `$DOCGATES` pass | W2-14 | no |
-| W2-16 | The tag: a scratch release against real images, `FULL=1 make spine-e2e`, the 006 pull request merged on green CI, tag `v3.0.0-alpha.8`, `make release-pinned`, `make soak-diff` SAME, `make deploy`, `make release-verify` | none | slot | `spine-e2e: PASS in <s> s (full rehearsal)`; `soak-diff: SAME`; `make release-verify` exits 0 | W2-15 | no |
+| B1-J1 | k2gen compiles a JSON Kafka product: bronze `payload`, no registry for `json`; a fixture product in a new set (M13) | `platform/k2gen/k2gen/emit/pipeline.py`, `platform/k2gen/k2gen/checks/connectors.py`, `contracts/schema/pipeline.schema.json`, `contracts/schema/k2-v2.schema.json`, `platform/k2gen/tests/fixtures/kafka-json-fixture/` (new), `platform/k2gen/tests/golden/pipeline/`, `test_emit_pipeline.py` | unit | `make test-k2gen` exits 0, the Avro goldens unchanged | I-3 | yes |
+| B1-J2 | `kafka.py` stages a JSON payload (UTF-8 text, the JSON-object audit); the Avro branch unchanged | `docker/lake/kafka.py`, `tests/test_lake_kafka.py` | unit | `$PYTEST tests/test_lake_kafka.py -q` passes | I-3 | yes |
+| B1-J3 | `kafka-path.sh` group `j` and JSON values in the seed | `scripts/verify/kafka-path.sh`, `scripts/lib/kafka_seed.py` | unit | `bash -n scripts/verify/kafka-path.sh` exits 0 | B1-J1 | no |
 
-## Wave 3: phase 007, REST complete
+**OpenLineage from the run path (D4)**
 
-| Id | Builds | Files owned | Profile | Proof, expected line | Depends on | DP |
+| Id | Builds | Files owned | Kind | Proof, expected line | Depends on | DP |
 |---|---|---|---|---|---|---|
-| W3-1 | State headers and 410 (I-5) on the product, contract, data and lineage routes | `services/k2-api/k2api/app.py`, `services/k2-api/tests/test_metadata.py`, `test_data.py` | unit | `make test-api` exits 0 | I-5, W2-2 | no |
-| W3-2 | The keyset cursor (I-5): `next` on a truncated page, the expanded key predicate with bound values, `snapshot_moved` when the tag moved, `result_too_large` for a table with no key | `services/k2-api/k2api/app.py`, `services/k2-api/tests/test_data.py` | unit | `make test-api` exits 0, a walk over a fake table repeating and skipping nothing | W3-1 | no |
-| W3-3 | `as_of` per D1: under (a) the refusal and the documents' wording ("not offered at 3.0.0-beta.1"); under (b) the rolling-tag read | `services/k2-api/k2api/app.py`, `services/k2-api/openapi.yaml`, tests | unit | `make test-api && $PYTEST tests/test_frozen_interfaces.py -q` exit 0 | W3-2, D1 | no; (b) after B1's tags |
-| W3-4 | A key's revocation alone: `principal-secret.py api-key --revoke`, `make api-key-revoke PRINCIPAL=` | `scripts/principal-secret.py`, `tests/test_principal_secret.py`, `mk/api.mk` (new) | unit | `$PYTEST tests/test_principal_secret.py -q` passes | I-5 | no |
-| W3-5 | `key-rotation.sh`: a throwaway k2-api over a throwaway lake, key 1 answered, rotated (key 1 401, key 2 200, no restart), revoked (key 2 401) | `scripts/verify/key-rotation.sh` (new) | slot | `bash scripts/verify/key-rotation.sh <release>` prints `key-rotation: 4 PASS, 0 FAIL` | W3-4 | no |
-| W3-6a | `make api-verify`: every route of `openapi.yaml` answers; REST equal to SQL for every `via: rest` row (the access suite's REST leg as a library); a retired fixture 410 (planted in a scratch copy, never a real product); a cursor walk against SQL's ordered rows; `as_of` per D1; `RELEASE=` and `LIVE=1` | `scripts/api_verify.py` (new), `tests/test_api_verify.py` (new), `mk/api.mk` | unit | `$PYTEST tests/test_api_verify.py -q` passes | W3-3, W3-4 (same mk file) | no |
-| W3-6b | Its first run on a throwaway lake | none | slot | `make api-verify RELEASE=<scratch release>` prints `api-verify: <n> PASS, 0 FAIL` | W3-6a | no |
-| W3-7 | spine-e2e gains a stage `api-verify` after `access-verify` | `scripts/verify/spine-e2e.sh` | slot | `ONLY="api-verify" make spine-e2e` prints `PASS api-verify` | W3-6b | no |
-| W3-8 | Merge point M3 and the REST release candidate: `make spine-e2e` (fast); live: `make release-pinned TAG=v3.0.0-beta.1-rc.1 FROM=<B1 id>`, `make soak-diff` SAME, `make deploy`, `make release-verify`, `make api-verify LIVE=1`, `bash scripts/verify/key-rotation.sh --live` on the canary's key | none | slot, rc | `soak-diff: SAME`; `api-verify: ... 0 FAIL`; `key-rotation: 4 PASS, 0 FAIL` | W3-1 to W3-7 | no |
+| B1-L1 | The Airflow image with `apache-airflow-providers-openlineage` under the constraints file; the base image and uv pinned by digest | `docker/airflow/Dockerfile` | unit, then slot | `make test-airflow` exits 0 | I-4 | yes |
+| B1-L2 | Compose: the transport and namespace for the four Airflow services; volume `k2-openlineage` in `airflow-scheduler`; no resource change | `docker-compose.yml`, `tests/test_compose_openlineage.py` (new) | unit | `$PYTEST tests/test_compose_openlineage.py -q` passes | I-4 | yes |
+| B1-L3 | The factory's data tasks give lineage facets from their results; the method never raises | `docker/airflow/dags/factory.py`, `docker/airflow/tests/test_factory.py` | unit | `make test-airflow` exits 0 (one slot run for L3 to L7) | B1-L1 | yes |
+| B1-L4a | `record`: reads the spool; each task's run id into `openlineage_run_id`; the build's events from its XCom into the spool; `detail` without them | same | unit | same | B1-L3 | yes |
+| B1-L4b | `record`: posts the spool through the HTTP proxy, claims by rename, deletes on 2xx; fails as a task after the rows when a post fails or a task has no event | same | unit | same | B1-L4a | yes |
+| B1-L5 | `openlineage-dbt` in dbt's lock, the newest release that installs beside dbt-core 1.12.7 (checked on PyPI by the step); the dbt-runner image's k2gen pin assertion still holds | `dbt/pyproject.toml`, `dbt/uv.lock` | unit | `make test-dbt-tree` exits 0; the image's assertion at W0-3b's build | I-4 | yes |
+| B1-L6a | The wrapper: `--openlineage-parent`; `dbt-ol build` (or the in-process processor, C2); an `openlineage.yml` in its work directory with the file transport | `docker/dbt-runner/k2_dbt.py`, `docker/dbt-runner/test_k2_dbt.py` | unit | `make test-platform` exits 0 | B1-L5 | yes |
+| B1-L6b | The wrapper: events into its result line as `openlineage` (512 KiB, over it a count); build rows' `openlineage_run_id`; exit codes unchanged | same | unit | same | B1-L6a | yes |
+| B1-L7 | The build task passes `--openlineage-parent` from the provider's `lineage_run_id` (an import failure passes none) | `docker/airflow/dags/factory.py`, `test_factory.py` | unit | `make test-airflow` exits 0 | B1-L4b, B1-L6a | yes |
+| B1-L8 | `governance.lineage-events`' documents: the Kafka connector on the OpenLineage topic, JSON, hourly at minute 43 | `contracts/governance/lineage-events/` (new) | unit | `bash scripts/verify/ci-validate.sh <out dir>` exits 0 | B1-U1, B1-J1 | yes |
+| B1-L9 | Its silver `run_event`, one row per event identity; unit tests on events B1-L10 validates | `contracts/governance/lineage-events/models/`, `unit_tests.yml` | unit, then slot | `make test-dbt SELECTOR=lineage_events` exits 0 | B1-L8, B1-L10 | yes |
+| B1-L10 | OpenLineage's 2-0-2 JSON schema vendored (named without `.schema.json`, so k2gen's registry, `model.py:684`, does not load it) and a test over hand-written events | `contracts/schema/openlineage-2-0-2.json` (new), `tests/test_openlineage_schema.py` (new) | unit | `$PYTEST tests/test_openlineage_schema.py -q` passes | I-4 | yes |
+| B1-O1a | `openlineage-path.sh`: the throwaway Airflow and Redpanda, the test DAGs | `scripts/verify/openlineage-path.sh` (new) | unit | `bash -n` exits 0 | B1-L1, B1-L4b | no |
+| B1-O1b | Its six claims and the cost per task | same | unit | same | B1-O1a | no |
+| B1-O2 | `dbt-ol-path.sh` and its three claims | `scripts/verify/dbt-ol-path.sh` (new) | unit | `bash -n` exits 0 | B1-L6b | no |
 
-## Wave 4: phase 007, the demo and the tag
+**`as_of` day slots (D1, I-9)**
 
-The onboarding product (W4-1 to W4-5) lives on branch `demo/<product>`, never merged before the walkthrough.
-
-| Id | Builds | Files owned | Profile | Proof, expected line | Depends on | DP |
+| Id | Builds | Files owned | Kind | Proof, expected line | Depends on | DP |
 |---|---|---|---|---|---|---|
-| W4-1 | The onboarding product's documents (D2): the new domain in `contracts/domains.yaml` and `.github/CODEOWNERS`; the product file (public-API connector, allowed host, pagination, schedule, terms as quoted, licence link), bronze and silver contracts, grants | on the branch: `contracts/domains.yaml`, `.github/CODEOWNERS`, `contracts/<domain>/<product>/` (new) | unit | `bash scripts/verify/ci-validate.sh <out dir>` exits 0 on the branch | D2, W0-5 | no (branch) |
-| W4-2 | Its parser and audits, a hand-written synthetic response in the publisher's format (in `tests/fixtures/SHA256SUMS` through `scripts/make-synthetic-fixtures.py`) | on the branch: `domains/<domain>/parsers/<name>.py`, `domains/<domain>/tests/` (new) | unit | `make test-platform` exits 0 | W4-1 | no (branch) |
-| W4-3 | Its dbt model and unit tests | on the branch: `contracts/<domain>/<product>/models/`, `unit_tests.yml` | slot | `make test-dbt SELECTOR=<fence>` exits 0 | W4-1 | no (branch) |
-| W4-4 | Its access rows (`p.analyst-a`'s read `via: [sql, rest]` if granted, denials otherwise); the owner reviews them | on the branch: `tests/access/expectations.yaml` | slot | `make access-verify RELEASE=<branch scratch release>` exits 0 | W4-3, W2-12 | no (branch) |
-| W4-5 | The branch through the spine's first stages (claim 9 builds every dbt product of the release, this one with no rows) | none | slot | `ONLY="release access-verify run" make spine-e2e` on the branch prints three PASS lines | W4-2 to W4-4 | no (branch) |
-| W4-6 | `make demo` (I-8): the live release is the recorded baseline, or it plus the onboarded product, and verified; (a) when onboarded, its newest `audited` run record and its page's 200; (b) the canary's page and SQL equal to REST as `p.canary-full`; (c) the live suite's delayed and full canary rows; (d) per D8 the two chaos scripts on throwaway lakes from the live release, and the lineage route's three domains for `candles-eur`; one line per moment, exit 0 when all hold | `scripts/demo.py` (new), `tests/test_demo.py` (new), `mk/demo.mk` (new) | unit | `$PYTEST tests/test_demo.py -q` passes | W3-6a, W2-2, D7, D8 | no |
-| W4-7 | `make demo-baseline RELEASE=` and `make demo-reset` per D3: the baseline redeployed when the live release differs, the onboarded DAG paused and deleted (it would come back unpaused at the next onboarding), its namespaces dropped through `make drop`, the domain's catalogs checked absent as `svc.platform` over TLS, `make release-verify` | `scripts/demo.py` (reset), `tests/test_demo.py`, `mk/demo.mk` | unit | `$PYTEST tests/test_demo.py -q` passes | W4-6, W0-4 | no (its live use is a DP event, W4-13) |
-| W4-8 | A dry run of `make demo` on the live baseline, read-only plus throwaways (an overlap logged) | none | slot | `make demo` exits 0, the (a) line saying "not onboarded" | W4-7, W0-7 | no |
-| W4-9 | `make screenshots` gains the catalog index, a product page, `candles-eur`'s lineage, a REST answer; per D9 a Kraken-derived page goes to an ignored directory | `scripts/screenshots/shots.py`, `scripts/screenshots/capture.py` (the output path), `.gitignore` | unit | `python3 scripts/screenshots/check.py --since <date>` after W4-13's capture exits 0 | D9 | no |
-| W4-10 | The independent adversarial review and the phase audit at PR open; critical and high fixed, medium and low logged | `docs/audits/2026-11-<dd>-phase-007-rest-complete-and-demo-tag.md` (new) | unit (fixes take their own profiles) | the audit's table holds; `$DOCGATES` pass | W4-8 | per fix |
-| W4-11 | Documents once: the walkthrough `docs/operations/demo.md` (what to say and run at each moment, what it shows, results read live, never copied); runbooks: a key's issue, rotation and revocation in `create-or-rotate-a-principal.md`, and `docs/runbooks/run-and-reset-the-demo.md` (new); `README.md` pointing at the walkthrough; `CLAUDE.md`, `CHANGELOG.md`, `spine-e2e.md`, the interface notes' amendments | those files | unit | `$DOCGATES` pass | W4-10 | no |
-| W4-12 | Merge point M4 and the final beta build: `make spine-e2e` (fast), a scratch release against real images, `FULL=1 make spine-e2e`, the 007 pull request merged on green CI; live: `make release-pinned TAG=v3.0.0-beta.1-rc.2 FROM=<B1 id>`, `make soak-diff` SAME, `make deploy`, `make release-verify`, `make demo-baseline RELEASE=<id>`; **the 12 hours on the final build start** (by the soak's hour 36 they end with it) | none | slot, rc | `spine-e2e: PASS ... (full rehearsal)`; `soak-diff: SAME`; `make release-verify` exits 0 | W4-11, W3-8 | no |
-| W4-13 | After the soak and the 12 hours (D10): the rehearsal on the live stack: `make backup`; the onboarding pull request opened, `gh pr checks <n>` green and the `k2gen diff` in its run's summary, merged, tag `v3.0.0-beta.1-rc.3`, `make release` (not pinned: a new domain changes lake-init and Trino's etc), `make deploy`, `make release-verify`, the DAG unpaused and triggered, its first run audited, `curl -s -o /dev/null -w '%{http_code}\n' 127.0.0.1:8095/catalog/<domain>/<product>/` 200; `make demo`; `make demo-reset && make release-verify`, the revert merged on `main`; `make demo && make demo` | none | slot, rc | each command exits 0; the page 200; `make demo` twice in a row from the reset | W4-12, the soak | yes (by design, after the soak) |
-| W4-14 | The four moments live with the audience, recorded (`script --log-timing`), `make screenshots` of the new shots; the reset; tag `v3.0.0-beta.1` on `main`'s head (the baseline's content), `make release-pinned`, `make soak-diff` SAME, `make deploy RELEASE=<beta.1 id> && make release-verify`; the walkthrough names the recording and screenshots of that run | `docs/operations/demo.md` (the run's names) | slot | `make release-verify` exits 0; the audit has no open critical or high finding | W4-13 | no |
+| B1-S1 | Slot names; slot views in `views.json` (`slotOf`, `slot`); `view_sql` takes the tag. Merges together with B1-S6a: a third parameter on `view_sql` reaches the drift check's signature branch (`catalog_drift.py:248-252`), which would pass a snapshot id as the tag | `platform/k2gen/k2gen/model.py`, `platform/k2gen/k2gen/emit/lake.py`, `platform/k2gen/tests/golden/lake/`, `test_emit_lake.py` | unit | `make test-k2gen` exits 0 | I-9 | yes |
+| B1-S2 | Each slot view gets its main view's rules, adjacent and in order; a test per policy kind (mask, row scope, delay) | `emit/trino_rules.py`, its golden and test | unit | `make test-k2gen` exits 0 | B1-S1, B1-U6 | yes |
+| B1-S3 | Coverage: a slot view is covered by its main view's rows | `platform/k2gen/k2gen/checks/access.py`, `test_checks_access.py` | unit | `make test-k2gen` exits 0 | B1-S1 | yes |
+| B1-S4a | The wrapper's tag commit sets the day's slot and marker beside `audited`, removes the slot's old marker, asserts each ref | `docker/dbt-runner/k2_dbt.py`, `test_k2_dbt.py` | unit | `make test-platform` exits 0 | B1-S1, B1-L6b | yes |
+| B1-S4b | The day's slot view narrowed and widened with the main view (ADR-061 part 5) | same | unit | same | B1-S4a | yes |
+| B1-S5 | Deploy's views step: each slot view whose tag exists, over the contract's columns its snapshot holds | `scripts/deploy.py`, `tests/test_deploy.py` | unit | `$PYTEST tests/test_deploy.py -q` passes | B1-S1 | yes |
+| B1-S6a | Drift: each slot view's SQL equal to the generated over its slot's columns; the signature line | `scripts/verify/catalog_drift.py`, `tests/test_catalog_drift.py` (new) | unit | `$PYTEST tests/test_catalog_drift.py -q` passes | B1-S1 | yes |
+| B1-S6b | Drift: each slot tag on an audited run record's snapshot, each marker on its slot's snapshot and in its slot, no other `asof_` ref; `k2runs.audited_snapshots` | `catalog_drift.py`, `platform/runs/k2runs.py`, `platform/runs/test_k2runs.py`, `tests/test_catalog_drift.py` | unit | `make test-platform && $PYTEST tests/test_catalog_drift.py -q` exit 0 | B1-S6a | yes |
+| B1-S7a | `as-of-slots.sh` claims 1 to 3 | `scripts/verify/as-of-slots.sh` (new) | unit | `bash -n` exits 0 | B1-S4b, B1-S6b | no |
+| B1-S7b | Claims 4 to 6 | same | unit | same | B1-S7a | no |
+| B1-S8 | The canary's slot rows (the sitting reviews them) | `tests/access/expectations.yaml` | unit | B1-A6 | B1-S3, B1-A3 | yes |
 
-**Counts.** On the recommended options (D1 (a), D4 (b), D5 (c)): interfaces 8 (unit); wave 0 six (W0-6 dropped), of
-which five take the slot (W0-5 for its fetch only); wave 1 twenty-two rows less the seven conditional (W1-7a to W1-7c,
-W1-9 to W1-11b) is fifteen, of which five slot (W1-6, W1-8b, W1-15, W1-16, W1-18) and nine DP; wave 2 sixteen, of
-which four slot (W2-11, W2-12, W2-13, W2-16); wave 3 nine, of which four slot; wave 4 fourteen, of which seven slot.
-In all **68 steps, 25 of them slot rows**, which hold **about 49 container jobs** in the queue below (a merge point
-row is a spine-e2e run, a scratch release and a deploy; W0-2 is four `kafka-path.sh` runs). Every row, the
-conditional ones included, is 76. D4 (a) adds five DP steps and three slot jobs; D5 (b) three DP steps
-and one slot job; D1 (b) about four steps and two slot jobs.
+**The paged connector (D2, I-10)**
 
-## Order, parallel work and the slot queue
+| Id | Builds | Files owned | Kind | Proof, expected line | Depends on | DP |
+|---|---|---|---|---|---|---|
+| B1-P1 | `page` compiles; `records` a field name or a JSON pointer; `next-link` still refused; a kinds-overlay case each | `contracts/schema/k2-v2.schema.json`, `platform/k2gen/k2gen/checks/connectors.py`, `platform/k2gen/tests/fixtures/v2/kinds/`, `test_checks_connectors.py` | unit | `make test-k2gen` exits 0 | I-10, B1-J1 | yes |
+| B1-P2 | `fetch.py` reads records through a pointer and an array page; ECB's path unchanged | `docker/fetch/fetch.py`, `tests/test_fetch.py` | unit | `make test-connectors` exits 0 | I-10 | yes |
 
-**Parallel, no container** (any number of workers at once, on disjoint files): I-1 to I-8 (each a dated section of
-the interface notes, merged in id order); W1-1 to W1-4, then W1-5 and W1-8a; W1-12, then W1-14 (the same file); W1-13;
-W0-3 under (b); W2-1, W2-3, W2-4, W2-5, W2-9; then W2-2, W2-6, W2-10; then W2-7, W2-8; W3-4 beside W3-1 to W3-3 (one
-file, in order); W3-6a; W4-1, W4-2 on the branch; W4-6, then W4-7; W4-9; the documents W2-15 and W4-11 drafted from
-what has run.
+**The catalog document and the manifest (H6, M5)**
 
-**The slot queue**, in order:
+| Id | Builds | Files owned | Kind | Proof, expected line | Depends on | DP |
+|---|---|---|---|---|---|---|
+| B1-C1 | `k2gen dbt-tree` and `k2gen release --dbt-manifest`; model edges from the manifest's parent map, sorted, into each product's document; without the flag (CI, the spine's `release` stage) the document marks model edges not compiled | `platform/k2gen/k2gen/cli.py`, `platform/k2gen/k2gen/emit/catalog.py`, `platform/k2gen/tests/golden/catalog/`, `test_emit_catalog.py`, `test_release.py` | unit | `make test-k2gen` exits 0 | I-4 | yes |
+| B1-C2 | The closures up and down over every product; edge kinds; node domain, layer and build | `emit/catalog.py`, its golden and test | unit | `make test-k2gen` exits 0; `candles-eur`'s `up` names three domains | B1-C1 | yes |
+| B1-C3 | `make release`: tools (docset, dbt tree), the tag's dbt-runner image (`dbt parse`, `--network none`), tools (`k2gen release --dbt-manifest`); the same with `IMAGES=` | `scripts/deploy.py` (`compile_release`), `tests/test_deploy.py` | unit; the scratch release proves it | `$PYTEST tests/test_deploy.py -q` passes | B1-C1, B1-S5 | yes |
 
-1. W0-1 (the listener), after W1-2 (its etc)
-2. W0-2 (JSON and Avro through `kafka-path.sh`), after W1-3 and W1-4
-3. W1-6 (`test-dbt` usage)
-4. W1-8b (`test-dbt` lineage events)
-5. W1-15 (access rows)
-6. W1-16 (the run stage)
-7. W1-18 (M1 fast spine-e2e, scratch release, the rc deploy): **the soak's clock restarts**
-8. W0-4 (rehearsal 7c), W0-5's fetch, W0-7 (beside the live stack, logged)
-9. W2-11 (`retention.sh`), W2-12 (access rows)
-10. W2-13 (M2, the 006 rc, live checks)
-11. W2-16 (scratch release, `FULL=1`, tag `v3.0.0-alpha.8`, deploy)
-12. W3-5, W3-6b, W3-7, W3-8 (REST, M3, the rc)
-13. W4-3, W4-4, W4-5 (the branch), W4-8 (`make demo` dry run)
-14. W4-12 (M4, `FULL=1`, the final beta build): the 12 hours start
-15. after the soak: W4-13, W4-14
+**Retirement (I-7)**
+
+| Id | Builds | Files owned | Kind | Proof, expected line | Depends on | DP |
+|---|---|---|---|---|---|---|
+| B1-R1 | The three codes from `--usage`; a failing fixture each | `platform/k2gen/k2gen/checks/versions.py`, `cli.py`, `platform/k2gen/tests/fixtures/v2/bad/versions/`, `test_checks_versions.py` | unit | `make test-k2gen` exits 0, each fixture failing its code | I-7, B1-C1 | yes |
+| B1-R2 | Deploy's preflight writes the usage file as `svc.platform` and runs the rule for each product the target retires | `scripts/deploy.py` (preflight), `tests/test_deploy.py` | unit | `$PYTEST tests/test_deploy.py -q` passes | B1-R1, B1-C3 | yes |
+
+**Access (the sitting)**
+
+| Id | Builds | Files owned | Kind | Proof, expected line | Depends on | DP |
+|---|---|---|---|---|---|---|
+| B1-A1 | The governance products' rows | `tests/access/expectations.yaml` | unit | B1-A6 | B1-U4, B1-L8 | yes |
+| B1-A2 | `fx-crosses`: the ECB's terms with the modification stated, the grant, its rows | `contracts/fx-reference/fx-crosses/product.odps.yaml`, `grants.yaml`, `expectations.yaml` | unit | `make test-k2gen` exits 0; B1-A6 | B1-A1 | yes |
+| B1-A3 | The canary's read rows `via: [sql, rest]` | `expectations.yaml` | unit | B1-A6 | B1-A2 | yes |
+| B1-A4 | Every product's coverage listed in the pull request (D11's reading), rows added where missing | `expectations.yaml` | unit | `make test-k2gen` exits 0 over `contracts/` | B1-S8 | yes |
+| B1-A5 | `make access-verify` with no argument: the live release, every row, on a throwaway | `mk/access.mk` | unit | `make -n access-verify` shows a throwaway run of `pointers/trino` | none | no |
+| B1-A6 | The rows run | none | slot | `make access-verify RELEASE=<scratch release>` exits 0; `make test-access RELEASE=<scratch release>` exits 0 | B1-A4, the sitting | no |
+
+**Tooling the soak needs before its clock**
+
+| Id | Builds | Files owned | Kind | Proof, expected line | Depends on | DP |
+|---|---|---|---|---|---|---|
+| B1-T1a | `soak_diff.py`: every path classified by I-1, unclassified fails | `scripts/verify/soak_diff.py` (new), `tests/test_soak_diff.py` (new) | unit | `$PYTEST tests/test_soak_diff.py -q` passes | I-1 | no |
+| B1-T1b | Images, one-shots by key, rules but the canary, compose per service; the two lines; `make soak-diff` | same, `mk/soak.mk` (new) | unit | same; one change of each class and an unclassified path reported | B1-T1a | no |
+| B1-T2 | `soak-measure.sh`, daily: snapshots per table, Lakekeeper's memory, the run record's data files, each landing's size, each against a threshold | `scripts/verify/soak-measure.sh` (new) | unit | `bash -n` exits 0 | none | no |
+| B1-T3 | `chain_times.py`: p50 and p90 with n per step from run records as `svc.platform`, clean and overlapped by `soak-overlaps.log` | `scripts/verify/chain_times.py` (new), `tests/test_chain_times.py` (new) | unit | `$PYTEST tests/test_chain_times.py -q` passes | none | no |
+| B1-T4a | The run stage's claim 23 (a test principal's query in `query_usage` after one run) and `usage-tick.sh`, with `--live` | `scripts/verify/run-path.sh`, `scripts/lib/run-path-lib.sh`, `scripts/verify/usage-tick.sh` (new) | unit | `bash -n` exits 0 | B1-U2, B1-U5, B1-J2 | no |
+| B1-T4b | Claim 24: a build's events in its result, posted by the factory's helper, landed and built into `run_event`, a repost deduplicated | same two files | unit | same | B1-T4a, B1-L4b, B1-L9 | no |
+| B1-T5a | Rehearsal section 7c, part 1: the new domain's product added, the baseline back | `scripts/verify/deploy_rehearsal.py` | unit | `python3 -m py_compile scripts/verify/deploy_rehearsal.py` exits 0 | none | no |
+| B1-T5b | Part 2: the namespaces dropped, the product again; in FAST | same | unit | same | B1-T5a | no |
+| B1-T6 | W0-7's prediction | none (the pull request) | unit | `chain_times.py` prints p50 and p90 per step; the prediction under 200 s, or the escape moved into B1 | B1-T3, W0-2, W0-3a | no |
+
+**B1's gate and deploy**
+
+| Id | What | Kind | Proof, expected line | Depends on |
+|---|---|---|---|---|
+| B1-V1 | B1's own adversarial review, of B1 alone: access (the slot rules, the governance readers, `fx-crosses`' grant), identity (the listener's two identities, the new principals), secrets (none in events, the spool, the result line), deploy (the views step, `compile_release`, the preflight), data correctness (the tag commit, the JSON audit, the paged stop, the pointer); findings carried into the phase 006 audit | review | its table holds; `$DOCGATES` pass | every B1 step |
+| B1-V2 | Fixes: critical, high, and any medium that silently produces wrong data, each on its own profile | per fix | per fix | B1-V1 |
+| B1-M1 | Merge point: `make test`; `FULL=1 make spine-e2e` with W0-8's log; a scratch `make release` against real images | slot | `make test` exits 0; `spine-e2e: PASS in <s> s (full rehearsal)`; the scratch release prints its id | B1-V2, B1-A6 |
+| B1-D1 | Live, the clock: `make restore-prune` already run and the next `maintain` clean; `make backup`; `make password PRINCIPAL=dbt_query_usage TO_FILE=1`, the same for `pub_query_usage`, `dbt_lineage_events`, `pub_lineage_events`; `make api-key PRINCIPAL=p.canary-full TO_FILE=1` and the other two canary readers; the live checkout at tag `v3.0.0-alpha.8-rc.1`; `docker compose up -d --force-recreate --no-deps redpanda-init` before the deploy, so the topics exist when Trino's listener starts (deploy never reruns it, its script a checkout mount, `docker-compose.yml:1249-1250`); `make release`; `make deploy` (drains, restarts Trino, recreates the Airflow services); `make release-verify`; both governance DAGs unpaused and triggered at once (A-L4's alert output recorded); **the clock starts** at the verify | live | `make release-verify` exits 0; both first runs audited | B1-M1 |
+| B1-D2 | Live checks: `bash scripts/verify/usage-tick.sh --live` (one manual `query_usage` run, counted); `make access-verify LIVE=1`; `make access-verify` (no argument: a throwaway, logged); `bash scripts/verify/delete-files.sh` (the soak's baseline); `bash scripts/verify/soak-measure.sh` (day 0); the next day-slot publish seen by the drift check | live | `usage-tick: 0 FAIL`; both access runs exit 0; `delete-files` exit 0 | B1-D1 |
+
+**B1 counts:** 10 interfaces and 57 build steps, every one written with no container, 39 of them DP; 12 slot
+rows before B1-M1 (about 19 container jobs, the queue below); then the review, its fixes, B1-M1 and the two
+live steps.
+
+## The soak window: the rest of 006, REST, the demo
+
+Nothing here is DP. Each deploy is `make release`, `make soak-diff` (its `data path SAME` line in the deploy's
+notes), `make deploy`, `make release-verify`.
+
+**Wave 2: the rest of 006** (built beside B1 from the moment I-4 and I-6 freeze; rides B1's rc if merged by
+B1-M1, otherwise deployed at W2-9)
+
+| Id | Builds | Files owned | Kind | Proof, expected line | Depends on |
+|---|---|---|---|---|---|
+| W2-1 | `GET /v1/lineage/{product}?direction=up\|down`: the document's closure with the site's run facts and their time; 400 on a bad direction, 404 unknown | `services/k2-api/k2api/app.py`, `services/k2-api/tests/test_lineage.py` (new) | unit | `make test-api` exits 0 | I-4 |
+| W2-2 | The lineage diagram: layered inline SVG, every text escaped, no script | `platform/catalog-site/lineage_svg.py` (new), `platform/catalog-site/test_lineage_svg.py` (new) | unit | `make test-platform` exits 0 | I-6 |
+| W2-3 | The search page: every product, table, column and join key, linked, usable with script off | `platform/catalog-site/search.py` (new), `platform/catalog-site/test_search.py` (new) | unit | `make test-platform` exits 0 | I-6 |
+| W2-4 | The filter script, written from a string in `search.py`: same-origin, no inline code, no network call | same files | unit | same | W2-3 |
+| W2-5a | Page facts: each test's newest status by name, the last builds' outcomes | `platform/catalog-site/k2site.py` (`read_facts`), `test_k2site.py` | unit | `make test-platform` exits 0 | I-6 |
+| W2-5b | Page facts: the snapshots the newest build read, usage counts over 30 days (counts only), the run-facts file for the route | same | unit | same | W2-5a |
+| W2-6a | The sections on each page and the index (lineage, quality, usage, search link) | `k2site.py` (sections, `page`), `test_k2site.py` | unit | `make test-platform` exits 0 | W2-2, W2-4, W2-5b |
+| W2-6b | The catalog's CSP: `script-src 'self'` added | `services/k2-api/k2api/app.py`, `services/k2-api/tests/test_site.py` | unit | `make test-api` exits 0 | W2-1 |
+| W2-7 | `catalog-site.sh`: every product and column in the search index; each page's lineage, quality and readers; exactly one script, the generated file | `scripts/verify/catalog-site.sh` | unit | `bash scripts/verify/catalog-site.sh` prints `catalog-site: <n> products, <m> pages, 0 failures` and its planted-secret line | W2-6a, W2-6b |
+| W2-8 | `retention.sh`: a fixture table at one day's retention, `maintain` two days on, its old snapshots expired and the newest kept, the record naming them (no dependency on the live deploy) | `scripts/verify/retention.sh` (new), `scripts/lib/retention_probe.py` (new) | unit, then slot | `bash scripts/verify/retention.sh <release>` prints `retention: 4 PASS, 0 FAIL` | none |
+| W2-9 | If W2 missed B1's rc: merge point M2 (fast `make spine-e2e` under the memory rule, a scratch release), a SAME deploy; then the lineage `curl`, `catalog-site.sh <release dir> <site dir>` | slot, live | `soak-diff: data path SAME`; the route names `fx-reference`, `market-analytics` and `reference-data`; `catalog-site: ... 0 failures` | W2-1 to W2-8 |
+| W2-10 | The phase 006 audit (`/audit`) at pull request open, B1-V1's findings carried in, and the review round of what B1-V1 did not cover | review | the audit's table holds; `$DOCGATES` pass | W2-7, B1-D2 |
+| W2-11a | Documents: ADRs (usage capture from Trino's listener; lineage events from the run path; retention as code; readers' `as_of` through day-slot views, extending ADR-061, whose status line names it), next free numbers from ADR-064; ADR-028's Outcome for section 12 | `docs/adr/` | unit | `$DOCGATES` pass | W2-10 |
+| W2-11b | Chapter 26 (metadata and standards) with the privacy note (D5, M11); the access chapter's line on the CSP (`docs/architecture/22-access-and-identity.md`); the runbook widened to verify access end to end | `docs/architecture/26-*.md` (new), `22-access-and-identity.md`, `docs/runbooks/verify-access-after-a-release.md` | unit | `$DOCGATES` pass | W2-10 |
+| W2-11c | The interface notes' amendments, `CLAUDE.md`, `README.md`, `docs/development/spine-e2e.md`, `CHANGELOG.md` | those files | unit | `$DOCGATES` pass | W2-10 |
+| W2-12 | The tag: the 006 pull request merged on green CI; `v3.0.0-alpha.8`; release, SAME, deploy, verify. B1-M1's FULL run stands for the tag when the commits differ in `docs/**` and top-level Markdown only, which no stage reads; otherwise a FULL run under the memory rule, or, if the rule forbids it, the tag waits for the soak's end | slot, live | `soak-diff: data path SAME`; `make release-verify` exits 0 | W2-11c |
+
+**Wave 3: REST complete (007)**
+
+| Id | Builds | Files owned | Kind | Proof, expected line | Depends on |
+|---|---|---|---|---|---|
+| W3-1 | State headers and 410 on the product, contract, data and lineage routes | `app.py`, `services/k2-api/tests/test_metadata.py`, `test_data.py` | unit | `make test-api` exits 0 | I-5, W2-6b |
+| W3-2a | The cursor: token, `next`, the expanded key predicate with bound values | `app.py`, `test_data.py` | unit | `make test-api` exits 0 | W3-1 |
+| W3-2b | `snapshot_moved` on a moved tag, `result_too_large` with no key; a walk over a fake table repeating and skipping nothing | same | unit | same | W3-2a |
+| W3-3a | `as_of`: the base's `$refs` as `svc.api`, the newest marker at or before the date in the window, 422 otherwise and for a `main`-ref output | `app.py`, `test_data.py` | unit | same | W3-2b, I-9 |
+| W3-3b | `as_of`: the slot view read as the caller, refs read again for a move, the cursor pinned to the slot, `asOf` in the page | `app.py`, `services/k2-api/openapi.yaml` (wording), `test_data.py` | unit | `make test-api && $PYTEST tests/test_frozen_interfaces.py -q` exit 0 | W3-3a |
+| W3-4 | A key's revocation: `principal-secret.py api-key --revoke`, `make api-key-revoke PRINCIPAL=` | `scripts/principal-secret.py`, `tests/test_principal_secret.py`, `mk/api.mk` (new) | unit | `$PYTEST tests/test_principal_secret.py -q` passes | I-5 |
+| W3-5a | `key-rotation.sh`: a throwaway k2-api over a throwaway lake: key 1 answered, rotated (key 1 401, key 2 200, no restart), revoked (key 2 401); `--live` on the canary's key | `scripts/verify/key-rotation.sh` (new) | unit | `bash -n` exits 0 | W3-4 |
+| W3-5b | Its run | slot | `bash scripts/verify/key-rotation.sh <release>` prints `key-rotation: 4 PASS, 0 FAIL` | W3-5a |
+| W3-6a | `api_verify.py`: every route answers; REST equal to SQL for every `via: rest` row, importing the access suite's REST leg and never editing `scripts/access_verify.py` (M12) | `scripts/api_verify.py` (new), `tests/test_api_verify.py` (new) | unit | `$PYTEST tests/test_api_verify.py -q` passes | W3-3b |
+| W3-6b | A retired fixture 410 (planted in a scratch copy, never a real product); a cursor walk against SQL's ordered rows | same | unit | same | W3-6a |
+| W3-6c | `as_of`: a slot date's rows equal SQL's on its slot view; an `as_of` before a rollback returns no failed row (a planted failing build moved no slot); `RELEASE=`, `LIVE=1`; `make api-verify` | same, `mk/api.mk` | unit | same | W3-6b, W3-4 |
+| W3-7 | Its first run on a throwaway | slot | `make api-verify RELEASE=<scratch release>` prints `api-verify: <n> PASS, 0 FAIL` | W3-6c |
+| W3-8 | spine-e2e's stage `api-verify` after `access-verify` | `scripts/verify/spine-e2e.sh` | slot | `ONLY="api-verify" make spine-e2e` prints `PASS api-verify` | W3-7 |
+| W3-9 | Merge point M3: `make test`, fast `make spine-e2e` (memory rule), a scratch release; a SAME deploy; `make api-verify LIVE=1`; `bash scripts/verify/key-rotation.sh --live` | slot, live | `soak-diff: data path SAME`; `api-verify: ... 0 FAIL`; `key-rotation: 4 PASS, 0 FAIL` | W3-1 to W3-8 |
+
+**Wave 4: the demo and the final build (007)**
+
+| Id | Builds | Files owned | Kind | Proof, expected line | Depends on |
+|---|---|---|---|---|---|
+| W4-1 | On branch `demo/world-gdp`: the domain in `contracts/domains.yaml` and `.github/CODEOWNERS`; the product file (public-API, `page`, records `/1`, allowed host, schedule, the terms W0-5a quoted, the licence link), bronze and silver contracts, the grant to `p.analyst-a` | branch: `contracts/domains.yaml`, `.github/CODEOWNERS`, `contracts/macro-economy/world-gdp/` (new) | unit | `bash scripts/verify/ci-validate.sh <out dir>` exits 0 on the branch | W0-5, B1-P1 |
+| W4-2 | Its parser and audits; a hand-written synthetic page in the publisher's shape, in `tests/fixtures/SHA256SUMS` through `scripts/make-synthetic-fixtures.py` | branch: `domains/macro-economy/` (new), `tests/fixtures/` | unit | `make test-platform` exits 0 | W4-1 |
+| W4-3 | Its model and unit tests | branch: `contracts/macro-economy/world-gdp/models/`, `unit_tests.yml` | slot | `make test-dbt SELECTOR=world_gdp` exits 0 | W4-1 |
+| W4-4 | Its access rows (the sitting reviews them) | branch: `tests/access/expectations.yaml` | slot | `make access-verify RELEASE=<branch scratch release>` exits 0 | W4-3, B1-A4 |
+| W4-5a | `onboard-rehearsal.sh` (M6): on the run-path machinery, the branch's product with a real paged fetch (owner-approved), landed, audited, built, read as `p.analyst-a` through SQL and REST, its page rendered; the factory builds the branch's DAG | `scripts/verify/onboard-rehearsal.sh` (new) | unit | `bash -n` exits 0 | W4-2 |
+| W4-5b | Its run, and the branch through `ONLY="release access-verify run" make spine-e2e` | slot | `onboard-rehearsal: <n> PASS, 0 FAIL`; three PASS lines | W4-3, W4-4, W4-5a |
+| W4-6a | `make demo`, moments (a) and (b): products of the live release that the baseline lacks, each one's newest `audited` run record under the live release's id and its page's status, else "no onboarded product"; the canary's page and SQL equal to REST as `p.canary-full` | `scripts/demo.py` (new), `tests/test_demo.py` (new), `mk/demo.mk` (new) | unit | `$PYTEST tests/test_demo.py -q` passes | W3-6a, W2-1, I-8 |
+| W4-6b | Moments (c) and (d): the live suite's delayed and full canary rows; the two chaos scripts on throwaway lakes of the live release, and the lineage route's three domains for `candles-eur`; exit 0 when all four hold | same | unit | same | W4-6a |
+| W4-7a | `make demo-baseline RELEASE=`: the record written in a tools one-shot | `scripts/demo.py`, `mk/demo.mk`, `tests/test_demo.py` | unit | same | W4-6b |
+| W4-7b | `make demo-reset`, part 1: refused without a baseline; `make backup`; the baseline deployed when the live release differs; the onboarded DAG paused, then deleted through Airflow's API | same | unit | same | W4-7a |
+| W4-7c | Part 2: for each product the baseline lacks, `make drop` of its namespaces in its domain's warehouse and of `k2.<fence>` (landing and bronze), each with its backup (`scripts/drop.sh:17-18`); its landing prefix; its DAG's spool directory; `make principal-remove` of `dbt_<fence>` and `pub_<fence>` | same | unit | same | W4-7b, W4-7e |
+| W4-7d | Part 3: `SHOW CATALOGS` as `svc.platform` over TLS (R3), the namespaces gone from the catalog, `make release-verify` naming the baseline | same | unit | same | W4-7c |
+| W4-7e | `make drop TARGET=landing:<domain>/<product>`: a prefix of `k2-landing`, with the same copy, compare and backup | `scripts/drop.sh`, `docs/runbooks/drop-and-rebuild.md` (its target line), `tests/test_drop.py` (new) | unit | `$PYTEST tests/test_drop.py -q` passes | none |
+| W4-8 | A dry run of `make demo` on the live release, read-only plus two throwaways, logged | slot | `make demo` exits 0, (a) saying no onboarded product | W4-7d |
+| W4-9 | `make screenshots` gains the catalog index, a product page, `candles-eur`'s lineage (metadata only), the search page, a REST answer of the canary | `scripts/screenshots/shots.py`, `scripts/screenshots/capture.py` | unit | `python3 scripts/screenshots/check.py --since <date>` after W5-3's capture exits 0 | D9 |
+| W4-10 | The recording: Playwright video of the browser moments, `script --log-timing` of the terminal | `scripts/screenshots/capture.py` (`--record`) | unit | `python3 scripts/screenshots/capture.py --help` lists it | W4-9 |
+| W4-11 | The phase 007 review round and audit at pull request open | review | the audit's table holds; `$DOCGATES` pass | W4-8 |
+| W4-12a | The walkthrough `docs/operations/demo.md`: what to say and run at each moment, results read live | that file | unit | `$DOCGATES` pass | W4-11 |
+| W4-12b | Runbooks: a key's issue, rotation and revocation in `create-or-rotate-a-principal.md`; `run-and-reset-the-demo.md` (new) | those files | unit | `$DOCGATES` pass | W4-11 |
+| W4-12c | `README.md` pointing at the walkthrough; `CLAUDE.md`, `CHANGELOG.md`, `spine-e2e.md`, the interface notes | those files | unit | `$DOCGATES` pass | W4-11 |
+| W4-13 | Merge point M4 and the final beta build: `make test`; one `make spine-e2e`, FULL under the memory rule, else fast; a scratch release; the 007 pull request merged on green CI; tag `v3.0.0-beta.1-rc.<n>` on `main`; a SAME deploy; `make demo-baseline RELEASE=<id>`; **the 12 hours start**, by the soak's hour 36 | slot, live | `soak-diff: data path SAME`; `make release-verify` exits 0 | W4-12c, W3-9 |
+
+**What restarts the 12 hours:** `soak-diff`'s `serving` line CHANGED against W4-13's release (k2-api, the site,
+`compiled/catalog/**`, `compiled/api/**`), or any DP change (which restarts the 48 too). `docs/**`, operator
+scripts and tests but `expectations.yaml` do not.
+
+## After the soak
+
+| Id | What | Kind | Proof, expected line | Depends on |
+|---|---|---|---|---|
+| W5-1a | Soak-end report (H4), part 1: `bash scripts/verify/delete-files.sh` against B1-D2's baseline; landing growth (Kraken, usage, lineage) from `soak-measure.sh`'s daily lines | live (read-only) | `delete-files` exit 0; growth per day printed | the 48 hours |
+| W5-1b | Part 2: `chain_times.py`, p50 and p90 with n per step, for clean runs and for overlapped ones; plan 004's rule read against them | unit (read-only) | p90 per chain DAG under 200 s, or (d) above | W5-1a |
+| W5-1c | Part 3: `/benchmark-report`, `docs/benchmarks/<date>.md`, the command per row | unit | `$DOCGATES` pass | W5-1b |
+| W5-2 | The 12 hours end with no serving change | unit | `make soak-diff RELEASE=<live> FROM=<W4-13 id>` prints both lines SAME | W4-13 + 12 h |
+| W5-3 | First showing, recorded: `make backup`; `make password PRINCIPAL=dbt_world_gdp TO_FILE=1` and `pub_world_gdp`; branch `demo/world-gdp-1` cut from `main`, the pull request opened, `gh pr checks <n>` green, the `k2gen diff` on its run's summary page, squash-merged; tag `v3.0.0-beta.1-rc.<n+1>`, `make release`, `make deploy` (a new domain: lake-init, Trino restarts), `make release-verify`, the DAG unpaused and triggered, its first run audited, `curl -s -o /dev/null -w '%{http_code}\n' 127.0.0.1:8095/catalog/macro-economy/world-gdp/` (R4); `make demo` | live | each command exits 0; the page `200`; (a) names the run record | W5-1c, W5-2 |
+| W5-4 | The reset: `make demo-reset` (each drop's backup timed, M9: the daily backup took 6 s on 2026-11-29, `journalctl --user -u k2-backup.service`); `make release-verify` names the baseline; the revert merged on `main`; `make demo && make demo` | live | each exits 0; `make demo` twice in a row | W5-3 |
+| W5-5 | Second showing (H5): branch `demo/world-gdp-2` cut from `main` again, the same pull request, merge, deploy, first run, page, `make demo`; then the reset and the revert again; `make demo && make demo` | live | as W5-3 and W5-4 | W5-4 |
+| W5-6 | The recording and screenshots of that run named in the walkthrough | `docs/operations/demo.md` | unit | `$DOCGATES` pass | W5-5 |
+| W5-7 | `FULL=1 make spine-e2e` on the exact commit to be tagged (M10) | slot | `spine-e2e: PASS in <s> s (full rehearsal)` | W5-6 |
+| W5-8 | Tag `v3.0.0-beta.1` on `main`; `make release`; `make soak-diff RELEASE=<beta.1> FROM=<B1 id>` and `FROM=<W4-13 id>`; `make deploy RELEASE=v3.0.0-beta.1 && make release-verify`; no open critical or high finding in either audit | live | both `soak-diff` runs print both lines SAME; `make release-verify` exits 0 | W5-7 |
+
+The audience session is a named dependency: W5-3 and W5-5 are the four moments shown live on this host and
+recorded; if the owner wants people present, one of them is that session and the tag waits for it.
+
+## Access rows and grants for one sitting
+
+All in B1 (rules and documents are DP) but the last group, which waits on its branch for the showing.
+
+1. **`fx-crosses` (D11):** its product file gains the ECB's terms: redistribution allowed, attribution "Source:
+   European Central Bank", the modification stated (cross rates computed from the ECB's reference rates), as
+   the ECB's terms ask (`contracts/fx-reference/ecb-fx-rates/product.odps.yaml:98-103`); `grants.yaml` grants
+   `p.analyst-a` `full_reader` on `fx_rates_daily`. Rows: `p.analyst-a` reads
+   `fx_reference.fx_crosses.fx_rates_daily` `via: [sql, rest]` with every column; `p.canary-full` denied it;
+   `p.analyst-a` denied its base and the base's `$files`.
+2. **`governance.query-usage`:** no grant. Rules: `svc.catalog` and `svc.platform` SELECT on its reader view.
+   Rows: both read it (platform-held, so they run live); `p.analyst-a` and `p.canary-full` denied the view;
+   the base, the bronze and the landing denied.
+3. **`governance.lineage-events`:** no grant. Rule: `svc.catalog` reads its reader view. Rows as for usage, with
+   `svc.platform` denied.
+4. **Day slots (D1):** each role's read on one slot view of the canary's `events`, under the same policy as the
+   main view (`p.canary-full` every column; `p.canary-delayed` the 20-minute delay and `note` null;
+   `p.canary-scoped` its region); the slot's base denied; `FOR VERSION AS OF` on a slot view an error; the
+   comment at `tests/access/expectations.yaml:80` reworded ("no time travel on any view; a past day is its
+   slot view, under the same policy"), its two rows (`:81-82`) unchanged. The coverage rule: a slot view is covered by its main
+   view's rows, the rules emitter's test proving the slot's rules equal the main view's.
+5. **The canary over REST:** its read rows `via: [sql, rest]`, and `make api-key PRINCIPAL=<canary reader>
+   TO_FILE=1` for its three readers on live, for `make demo` and `make api-verify LIVE=1`.
+6. **The writers B1 adds:** `dbt_query_usage`, `pub_query_usage`, `dbt_lineage_events`, `pub_lineage_events`,
+   compiled from the products as every builder and publisher is.
+7. **The catalog's CSP:** `script-src 'self'` on `/catalog/` only (D6); `/dbt-docs/` unchanged.
+8. **Restated, unchanged:** the five Kraken-derived products and `candles-eur` keep no grant, their denial rows
+   standing; governance products platform-team only.
+9. **For the record (M11):** Redpanda has no ACLs, so any container on `k2-net` can read and write the two
+   governance topics for their 48 hours; a forged usage event can only delay a retirement, which fails closed.
+10. **On the branch, for the showing:** `macro-economy.world-gdp` grants `p.analyst-a` `full_reader` once W0-5a's
+    terms are recorded; its read row `via: [sql, rest]`; its base, bronze and landing denied.
+
+## The slot queue
+
+One container job at a time; the daily backup timer runs at 04:30 UTC (`systemctl --user list-timers`; the
+site timer, 05:15 UTC once installed), so no slot job is started between 04:15 and 05:00 UTC.
+
+| # | Job | Minutes | When |
+|---|---|---|---|
+| 1 | W0-1 `usage-listener.sh` | 15 | after B1-U3b |
+| 2 | W0-2 `kafka-path.sh` j, a, b, c | 30 | after B1-J3 |
+| 3 | `make test-airflow` | 10 | after B1-L7 |
+| 4 | W0-3a `openlineage-path.sh` | 20 | after B1-O1b |
+| 5 | W0-3b `dbt-ol-path.sh` | 20 | after B1-O2 |
+| 6 | W0-5b the World Bank fetch | 10 | after B1-P2 |
+| 7 | `make test-dbt SELECTOR=query_usage`, `=lineage_events` | 15 | after B1-U5, L9 |
+| 8 | W0-6 `as-of-slots.sh` | 20 | after B1-S7b |
+| 9 | B1-A6 `access-verify`, `test-access` | 20 | after the sitting |
+| 10 | `ONLY="run" make spine-e2e` (claims 23, 24) | 35 | after B1-T4b |
+| 11 | `make deploy-rehearsal FAST=1` (7c) | 15 | after B1-T5b |
+| 12 | reruns after B1-V2 | 45 | after the fixes |
+| 13 | B1-M1: `make test`, FULL `make spine-e2e` with W0-8's log, a scratch release | 155 | the merge |
+| 14 | B1-D1, B1-D2 live: **the clock starts** | 70 | |
+| 15 | W2-8 `retention.sh`; W2-9 if needed (fast spine-e2e, scratch, deploy) | 15 (+100) | soak |
+| 16 | W2-12 alpha.8: release, deploy | 15 | soak |
+| 17 | W3-5b, W3-7, W3-8 | 50 | soak |
+| 18 | W3-9 M3 | 120 | soak |
+| 19 | W4-3, W4-4, W4-5b | 80 | soak |
+| 20 | W4-8 `make demo` dry run | 15 | soak |
+| 21 | W4-13 M4: the 12 hours start | 145 | by soak hour 36 |
+| 22 | W5-1a, W5-3, W5-4, W5-5 live | 240 | after both clocks |
+| 23 | W5-7 FULL, W5-8 | 140 | the tag |
+
+About 85 container jobs in all, counting each throwaway, build, deploy and backup: about 30 before the clock,
+27 in the soak, 28 after it. During the soak, each row is logged in `soak-overlaps.log`.
+
+**Parallel, no container:** I-1 to I-10 at once; then the B1 streams side by side (usage, JSON, lineage, slots,
+paged, catalog, retirement, access, tooling), each stream's steps in the order its shared files give; W2-1 to
+W2-7 from I-4 and I-6 on, beside B1; W3-4 beside W3-1 to W3-3; W3-6a after W3-3b; W4-1, W4-2 on the branch;
+W4-6a to W4-7d in order, W4-7e beside them; W4-9, W4-10; every document step from what has run.
 
 ```mermaid
 flowchart LR
-  D["Owner decisions D1 to D11"] --> IF["Interfaces I-1 to I-8"]
-  IF --> W0["Wave 0: listener, JSON Kafka,<br/>lineage events, reset path"]
-  W0 --> B1["Wave 1: the data-path batch<br/>review, M1, rc.1"]
-  B1 --> SK["Soak: 48 h of the data path"]
-  B1 -.->|"pinned releases, soak-diff SAME"| W2["Wave 2: catalog, lineage,<br/>retirement, alpha.8"]
-  W2 -.-> W3["Wave 3: REST complete"]
-  W3 -.-> W4["Wave 4: demo prep,<br/>final build"]
-  W4 --> TW["12 h on the final build"]
-  SK --> LV["Live rehearsal, four moments"]
-  TW --> LV
-  LV --> TAG["v3.0.0-beta.1"]
+  D["Decisions and interfaces"] --> W0["Wave 0 proofs"]
+  W0 --> B1["B1: every data-path change<br/>review, FULL, rc.1"]
+  B1 --> SK["48 h soak from B1's deploy"]
+  B1 -.->|"SAME deploys"| A8["Rest of 006, alpha.8"]
+  A8 -.-> R["REST complete"]
+  R -.-> FB["Demo prep, final build"]
+  FB --> TW["12 h on the final build"]
+  SK --> RP["Soak report, two live showings"]
+  TW --> RP
+  RP --> TAG["FULL on the commit, v3.0.0-beta.1"]
 ```
 
-*Reading guide.* A solid arrow means the later box cannot start before the earlier one ends; a dashed arrow is work
-built and deployed while the soak runs, each deploy a pinned release that changes no data-path file. The live
-rehearsal waits for both the soak and the 12 hours on the final build.
+*Reading guide.* A solid arrow: the later box cannot start before the earlier one ends. A dashed arrow: work
+built and deployed while the soak runs, each deploy one `make soak-diff` calls SAME. The showings wait for the
+48 hours, the 12 hours and the soak's report, since a new domain's deploy is a data-path event by design.
 
 ## Shared files: who edits, in what order
 
 | File | Steps, in order | Rule |
 |---|---|---|
-| `docs/development/phase-001-interfaces.md` | I-1 to I-8, then W2-15, W4-11 | dated sections appended; the frozen text above them unchanged |
-| `services/k2-api/openapi.yaml` | I-4, I-5, W3-3 | additive; `tests/test_frozen_interfaces.py` validates it |
-| `services/k2-api/k2api/app.py` | W2-2, W2-7, W3-1, W3-2, W3-3 | in order |
-| `scripts/deploy.py` | W1-12, W1-14, W2-10 | in order; each proven by an rc deploy |
-| `contracts/schema/k2-v2.schema.json` | I-2, I-3, W1-7a | descriptions, then the enum, then the property |
-| `platform/k2gen/k2gen/emit/pipeline.py` | W1-3, W1-7a | in order, both in B1 |
-| `docker/lake/maintain.py` | W1-7a, W1-7b | D5 (b) only |
-| `platform/catalog-site/k2site.py` | I-6, W2-6, W2-7 | the docstring, then the facts, then the sections |
-| `tests/access/expectations.yaml` | W1-15, W2-12, W4-4 (branch) | rows appended; the owner reviews every row |
-| `scripts/verify/run-path.sh`, `scripts/lib/run-path-lib.sh` | W1-16 | claims 23 and 24 appended |
-| `mk/api.mk`; `mk/demo.mk`, `scripts/demo.py`; `mk/soak.mk` | W3-4, W3-6a; W4-6, W4-7; W1-13, W1-14 | one target block each, new files only |
-| `contracts/domains.yaml` | W1-1; W4-1 (branch) | the branch's domain stays off `main` until the walkthrough |
-| `CLAUDE.md`, `README.md`, `CHANGELOG.md` | W2-15, W4-11 | the documents steps only |
+| `docs/development/phase-001-interfaces.md` | I-1 to I-10, then W2-11c, W4-12c | dated sections appended |
+| `services/k2-api/openapi.yaml` | I-4, I-5, W3-3b | additive; `tests/test_frozen_interfaces.py` validates it |
+| `services/k2-api/k2api/app.py` | W2-1, W2-6b, W3-1, W3-2a, W3-2b, W3-3a, W3-3b | in order |
+| `scripts/deploy.py` | B1-S5, B1-C3, B1-R2 | in order, all in B1 |
+| `docker/dbt-runner/k2_dbt.py` | B1-L6a, B1-L6b, B1-S4a, B1-S4b | in order |
+| `docker/airflow/dags/factory.py` | B1-L3, B1-L4a, B1-L4b, B1-L7 | in order |
+| `contracts/schema/k2-v2.schema.json`; `checks/connectors.py` | B1-J1, B1-P1 | in order |
+| `platform/k2gen/k2gen/emit/trino_rules.py` | B1-U6, B1-S2 | in order |
+| `platform/k2gen/k2gen/emit/catalog.py`; `cli.py` | B1-C1, B1-C2; B1-C1, B1-R1 | in order |
+| `emit/lake.py` with `catalog_drift.py` | B1-S1 and B1-S6a merge together; then B1-S6b | one merge |
+| `tests/access/expectations.yaml` | B1-A1, B1-A2, B1-A3, B1-S8, B1-A4; W4-4 on the branch | rows appended; the sitting reviews every row |
+| `scripts/verify/run-path.sh`, `scripts/lib/run-path-lib.sh` | B1-T4a, B1-T4b | claims 23 and 24 appended |
+| `platform/catalog-site/k2site.py` | I-6, W2-5a, W2-5b, W2-6a | docstring, facts, sections |
+| `scripts/demo.py`, `mk/demo.mk`, `tests/test_demo.py` | W4-6a, W4-6b, W4-7a, W4-7b, W4-7c, W4-7d | in order |
+| `mk/api.mk` | W3-4, W3-6c | one target block each |
+| `contracts/domains.yaml` | B1-U1; W4-1 on the branch | the branch's domain off `main` but at each showing |
+| `CLAUDE.md`, `README.md`, `CHANGELOG.md` | W2-11c, W4-12c | the document steps only |
 
 ## spine-e2e at each merge point
 
 | Stage | Gains | When |
 |---|---|---|
-| `release` | the two governance products; the onboarding product on its branch only | M1; W4-5 |
-| `access-verify`, `test-access` | the governance products' rows, the canary's REST rows, `fx-crosses`' grant | M1, M2 |
-| `api-verify` (new) | every route, REST equal to SQL per `via: rest` row, the retired fixture's 410, a cursor walk, `as_of` per D1 | M3 (W3-7) |
-| `rules` | no change; its throwaway Trino now starts with the listener and no broker, which W0-1 proves | from M1 |
-| `run` | claim 23 (a query reaches usage within one run), claim 24 (lineage events landed and valid) | M1 (W1-16) |
-| `rehearsal` | section 7c: a product of a new domain added, the baseline back, the namespaces dropped, the product again | M2 (W0-4) |
+| `release` | the two governance products; the manifest's edges (`make release`'s `dbt parse` runs in the scratch release, not this stage, which runs `k2gen` in `uv`); the onboarding product on its branch only | B1-M1; W4-5b |
+| `access-verify`, `test-access` | the governance rows, the slots', the canary's REST rows, `fx-crosses`' grant | B1-M1 |
+| `api-verify` (new) | every route, REST equal to SQL, the retired fixture's 410, a cursor walk, `as_of` | W3-9 on |
+| `rules` | its throwaway Trino starts with the listener and no broker (W0-1) | B1-M1 on |
+| `run` | claim 23 (usage within one run), claim 24 (lineage events landed, valid, deduplicated); every build through `dbt-ol` and the slots | B1-M1 on |
+| `rehearsal` | section 7c | B1-M1 on |
 
-Each merge point runs `make spine-e2e` (fast); W2-16 and W4-12 run `FULL=1` before their tags. Retention is proven by
-`retention.sh` and usage on the live stack by `usage-tick.sh --live`, neither a stage.
+FULL runs: B1-M1 (beside the live stack before the soak, with W0-8's log), W4-13 if the memory rule allows,
+W5-7 on the exact commit of the tag.
 
 ## The soak
 
-**Before it starts:** `v3.0.0-alpha.7` live with maintain and the hourly run-record expiry clean (alpha.7's own
-exit), then B1 deployed and verified (W1-18), both governance DAGs' first runs audited, Redpanda holding both
-topics. The daily measurement the owner named (snapshot counts per table, Lakekeeper's memory, the run record's data
-files, each with an action threshold) runs from the clock's start; if alpha.7 does not ship it, it is the first unit
-step of wave 2 (`scripts/verify/soak-measure.sh`, read-only, as `svc.catalog` and from Prometheus).
+**Before the clock:** `v3.0.0-alpha.7` live with its exit held: `maintain` and the hourly run-record expiry
+clean, and `make restore-prune` run on live, since until then each daily `maintain` of a product with a restore
+table fails (`CHANGELOG.md:165-167`); then B1-D1 verified, both governance DAGs' first runs audited, Redpanda
+holding both topics, B1-D2's baselines taken.
 
-**What restarts the clock:** a deploy whose release `make soak-diff` does not call SAME; any live operation in the
-data path list; a soaked product's bronze stuck for 30 minutes, as in phase 004.
+**What restarts it:** a deploy whose release `make soak-diff` does not call `data path SAME`; any live operation of
+the data-path list; a soaked product's bronze stuck for 30 minutes, as in phase 004; a pruned build cache.
 
-**What does not:** every wave 2, 3 and 4 deploy (pinned, SAME); throwaway jobs beside the stack (each logged, so
-the soak's report gives the chain's times over every run and over the runs no throwaway overlapped); a manual run of
-a soaked DAG (`usage-tick.sh --live` triggers `query_usage` once), counted and named in the report.
+**What does not:** every SAME deploy; throwaway jobs beside the stack (each logged); a manual run of a soaked DAG
+(`usage-tick.sh --live` triggers `query_usage` once), counted and named in the report.
 
-**After it:** the 12 hours on the final build end (W4-12 deployed by the soak's hour 36 makes them end together);
-then W4-13 and W4-14.
+**Measured daily** from the clock's start: `soak-measure.sh` (snapshot counts per table, Lakekeeper's memory,
+the run record's data files, each landing's size, each with its threshold); the chain's run times by
+`chain_times.py`.
+
+**At its end:** W5-1, then the 12 hours' end (W5-2), then the showings.
 
 ## The four demo moments, mapped
 
-| Moment | What is shown | Steps that make it work | What `make demo` prints |
+| Moment | What is shown | Steps | What `make demo` prints |
 |---|---|---|---|
-| (a) Onboard a product live | the pull request, its checks with the `k2gen diff` in the run's summary, the merge, the tag, `make deploy`, the first audited run, the catalog page | W0-4, W0-5, W4-1 to W4-5, W4-7, W4-13; the public-API connector and its runbook (phase 004) | the onboarded product's newest `audited` run record and its page's status, when it is in the live release; otherwise that it is not onboarded |
-| (b) Find, trust, query | the catalog page (owner, state, quality, lineage, terms, readers), search, then the same rows through SQL and REST | W2-1 to W2-8, W2-12, W3-2, W3-6a | the canary's page 200 and an empty difference between SQL's and REST's rows as `p.canary-full`; the presenter repeats it on ECB gold as `p.analyst-a` |
-| (c) Permissions in action | two roles on one table (D7): `delayed_reader` sees only rows older than 20 minutes with `note` null, `full_reader` sees both | the canary (phase 001), W2-12 | the live suite's canary rows, each PASS |
-| (d) Bad data stopped, and the enriched product | a corrupt ECB file lands and never reaches bronze `main`; a failing test rolls back; `candles-eur` with its lineage across three domains | W0-7, W2-1, W2-2, W2-7; the chaos scripts (phase 002), `candles-eur` (phase 005) | the two chaos scripts' PASS lines from throwaway lakes of the live release (D8 (a)), and the lineage route's three domains |
+| (a) Onboard a product live | the pull request, its checks with the `k2gen diff` on the run's summary page, the merge, the tag, `make deploy`, the first audited run, the catalog page | W0-4, W0-5, B1-P1, P2, W4-1 to W4-5, W4-7, W5-3, W5-5 | on a release holding a product the baseline lacks, its newest `audited` run record under that release and its page's status; otherwise that no product is onboarded |
+| (b) Find, trust, query | the page (owner, state, quality, lineage, terms, readers), search, the same rows through SQL and REST | B1-C1, C2, W2-1 to W2-7, W3-2, W3-6 | the canary's page `200` and an empty difference of SQL's and REST's rows as `p.canary-full`; the presenter repeats it on ECB gold and `fx-crosses` as `p.analyst-a` |
+| (c) Permissions in action | `delayed_reader` sees rows older than 20 minutes with `note` null; `full_reader` sees both (D7) | the canary (phase 001), B1-A3 | the live suite's canary rows, each PASS |
+| (d) Bad data stopped, and the enriched product | a corrupt ECB file never reaches bronze `main`; a failing test rolls back; `candles-eur`'s lineage across three domains, metadata only (D9) | the chaos scripts (phase 002), `candles-eur` (phase 005), B1-C2, W2-1 | the two chaos scripts' PASS lines from throwaway lakes of the live release (D8), and the route's three domains |
 
-**What `make demo` must do:** check the live release is the recorded baseline, or it plus the onboarded product,
-and `make release-verify` it; print one line per moment from real commands only (the routes, the access suite's
-rows, the chaos scripts, the run records); exit 0 when every moment holds; run in about ten minutes; change nothing
-live. `make demo-reset` returns the stack to the baseline release and nothing else (D3 (b)).
+`make demo` runs in about ten minutes, changes nothing live and exits 0 when all four hold. `make demo-reset`
+returns the stack to the recorded baseline and removes what the onboarding added, nothing else.
 
 ## Exit criteria and verification lines, each mapped
 
-**Plan 006 exit:** `make access-verify` over every expectation of every product: W1-15, W2-12 (release scope), with
-`LIVE=1` for the held rows. The upstream lineage of `candles-eur` crosses three domains: W2-1, W2-2, W2-13. A test
-principal's query in usage within one tick: W0-1, W1-16, W2-13. A retirement of a product queried in 30 days refused:
-W2-9 (fixture), W2-10 (deploy). The site lists and finds every product and column, each page with its lineage
-diagram, quality and readers: W2-3 to W2-8. The tag: W2-16.
+**Plan 006 exit:** `make access-verify` over every expectation of every product: B1-A6, B1-D2 (no argument), with
+`LIVE=1` for the held rows. `candles-eur`'s upstream lineage crosses three domains: B1-C2, W2-1, W2-9 or W2-12. A
+test principal's query in usage within one tick: W0-1, B1-T4a, B1-D2. A retirement of a product queried in 30
+days refused: B1-R1 (fixture), B1-R2 (deploy). The site lists and finds every product and column, each page with
+its lineage diagram, quality and readers: W2-2 to W2-7. The tag: W2-12.
 
-**Plan 006 verification block:** `make access-verify` W1-15, W2-12; the lineage `curl` W2-13; `usage-tick.sh` W1-16,
-W2-13; `make test-k2gen` (retirement fixture) W2-9; `retention.sh` W2-11; `catalog-site.sh` W2-8, W2-13;
-`make check-docs` at W2-16; `make test` at every merge point.
+**Plan 006 verification block:** `make access-verify` B1-D2; the lineage `curl`
+(`curl -s '127.0.0.1:8095/v1/lineage/candles-eur?direction=up'`, as written) W2-9 or W2-12; `usage-tick.sh` B1-T4a,
+B1-D2; `make test-k2gen` (the retirement fixture) B1-R1; `retention.sh` W2-8; `catalog-site.sh` W2-7, W2-9;
+`make check-docs` at W2-12; `make test` at B1-M1.
 
-**Plan 007 exit:** `make api-verify` W3-6b, W3-8; a rotated key refused and its successor accepted W3-5, W3-8; the
-onboarding pull request's checks and `k2gen diff`, merge, tag, deploy, first audited run and page W4-13; `make demo`
-twice in a row from its reset W4-13; the reset returns the baseline release W4-7, W4-13; the four moments live
-W4-14; no open critical or high finding W4-10, W4-14; the tag W4-14.
+**Plan 007 exit:** `make api-verify` W3-7, W3-9; a rotated key refused and its successor accepted W3-5b, W3-9 (R2);
+the onboarding pull request's checks and `k2gen diff`, merge, tag, deploy, first audited run and page W5-3,
+W5-5; `make demo` twice in a row from its reset W5-4, W5-5; the reset returns the baseline W4-7d, W5-4; the four
+moments live W5-3, W5-5; no open critical or high finding W4-11, W5-8; the tag W5-8.
 
-**Plan 007 verification block:** `make api-verify` W3-8; `key-rotation.sh` W3-5, W3-8; `gh pr checks` W4-13;
-`make deploy RELEASE=v3.0.0-beta.1 && make release-verify` W4-14; the page's `curl` W4-13; `make demo && make demo`
-W4-13; `make demo-reset && make release-verify` W4-13; the catalogs absent W4-7; `make test`, `make check-docs` at
-W4-12.
-
-**Lines that cannot run as written, and their stated replacements:**
-
-- Plan 006's `make access-verify`: `make access-verify RELEASE=<scratch release>` (every row) and `LIVE=1` (the rows
-  whose secrets the platform holds).
-- Plan 006's `curl -s '127.0.0.1:8095/v1/lineage/candles-eur?direction=up'`:
-  `curl -s '127.0.0.1:8095/v1/lineage/market-analytics/candles-eur?direction=up'`.
-- Plan 007's `bash scripts/verify/key-rotation.sh  # old key 401 after the deploy`: no deploy is involved; the old
-  key is refused at k2-api's next read of `keys.json`.
-- Plan 007's `gh pr checks <onboarding pull request>  # ... k2gen diff in the summary`: `gh pr checks <n>` for the
-  checks, the run's summary page for the diff.
-- Plan 007's `make demo && make demo  # passes twice in a row from its reset`: `make demo-reset && make demo && make demo`.
-- Plan 007's `docker exec k2-trino trino --execute "SHOW CATALOGS"`: names no login; `make demo-reset` checks the
-  catalogs as `svc.platform` over TLS, or the Trino CLI on the host with a password and the CA
-  (`docs/runbooks/tls-and-passwords.md`).
-- Under D1 (a), plan 007's `as_of` line and `api-verify`'s "an `as_of` before a rollback returns no failed row":
-  `as_of` refused with 422 `as_of_unavailable`, asserted by `api-verify`.
+**Plan 007 verification block:** `make api-verify` W3-9; `key-rotation.sh` W3-5b, W3-9; `gh pr checks` W5-3, W5-5;
+`make deploy RELEASE=v3.0.0-beta.1 && make release-verify` W5-8; the page's `curl` W5-3, W5-5 (R4); `make demo &&
+make demo` W5-4, W5-5; `make demo-reset && make release-verify` W5-4; the catalogs absent W4-7d (R3); `make test`
+at W4-13; `make check-docs` at W4-13.
 
 ## Estimate
 
-Measured rates of this build: the `run` stage alone about 29 minutes (`PASS run 1765s`), a fast `make spine-e2e`
-about 65 minutes (`spine-e2e: PASS in 3926 s`), a full one about 97 minutes (`5799 s`), all from
-[`spine-e2e.md`](../development/spine-e2e.md); a deploy about 5 minutes (the orchestrator's measure). Not measured
-here, so estimates: a `make test-dbt SELECTOR=` run 10 minutes, `make access-verify RELEASE=` 6 minutes (the two
-access stages took 329 s together), a `kafka-path.sh` group 5 to 10 minutes (the Kafka chaos scripts of the same
-machinery took 160 to 418 s, `scripts/chaos/README.md:169-173`), a scratch release against real images 15 minutes, a
-review 60 to 90 minutes beside the slot. Each merge point's fast run is taken at 75 minutes and the full at 110, since
-claims 23 and 24, the `api-verify` stage and section 7c add to them.
+**Measured rates:** a fast `make spine-e2e` 3926 s and a full one 5799 s, the `run` stage 1765 s
+(`docs/development/spine-e2e.md:73-77`); a first live deploy 144 s from the command to verified (`:154`); CI's
+median 606 s (above); the daily backup 6 s (above); the chain's first medians `kraken_trades` 71 s,
+`canonical_trades` 21 s, `candles` 30 s, n of 10 or 11 (`docs/audits/2026-11-29-phase-004-kraken-chain.md:115-118`).
+**Estimated, not measured:** a step 25 minutes; `make test-dbt SELECTOR=` 5 to 10 minutes; `make access-verify
+RELEASE=` 10; a `kafka-path.sh` group 5 to 10; a scratch release 15; `make test` 30; a review 60 to 90 beside the
+slot; a fast run at a merge point 75 minutes and a full one 110, since claims 23 and 24, the `api-verify` stage
+and section 7c add to them; a deploy that restarts Trino 10.
 
-| Wave | Slot time | Elapsed, unit work beside it | Notes |
+| Part | Work | Slot time | Elapsed |
 |---|---|---|---|
-| Interfaces, wave 0 and B1, to the soak's restart | about 3.8 h | **about 6 h** after the owner's answers | +2 h under D4 (a), +1.5 h under D5 (b), +2 h under D1 (b) |
-| Wave 2, phase 006 to `v3.0.0-alpha.8` | about 5 h | about 7 h | in the soak |
-| Wave 3, REST | about 2.5 h | about 4 h | in the soak |
-| Wave 4 to the final build | about 5 h | about 6 h | in the soak; the 12 hours start at its end |
-| After the soak: rehearsal, the moments, the tag | about 3 h | **about 4 h** | CI's wall time (W0-5) sets much of it |
+| To B1's deploy, from now | 10 interfaces and 57 build steps (about 28 worker-hours, five workers, the longest file chains about 2.5 hours), 12 slot rows, the review, about four fixes and their reruns, B1-M1, B1-D1 | about 8 h | **about 18 h** (16 to 24): interfaces 1.5, building 5, the queue's tail 1.2, review 1.5, fixes and reruns 2.2, B1-M1 2.6, the deploy 1.2, hand-offs and the sitting 2.8 |
+| The soak | 48 h from B1-D1 | | **48 h** |
+| Inside it: alpha.8, REST, the demo, the final build | about 50 rows (35 if wave 2 rode B1's release), 36 of them steps with no container (about 15 worker-hours), two review rounds, about 11 h of slot | about 11 h | 24 to 30 h, so W4-13 lands by soak hour 30 and the 12 hours end by hour 42 |
+| After it | the soak report (1.5 h), two showings with their resets (4 h), the walkthrough's names (0.5 h), FULL on the commit (2 h), the tag and its deploy (0.5 h) | about 6 h | **about 8.5 h** |
 
-**Critical path to `v3.0.0-beta.1`:** the owner's answers, then interfaces, wave 0 and B1 (about 6 hours), then the
-48-hour soak, then the rehearsal and the live moments (about 4 hours): **about 58 hours of wall clock**, the soak
-most of it. Waves 2 to 4 (about 17 hours elapsed) fit inside the soak with about 30 hours to spare, so the final build
-can start its 12 hours by the soak's hour 20 and end long before it. These are estimates from the rates above, not
-measurements. Each restart of the clock adds 48 hours; the likeliest cause is a data-path finding after B1's deploy,
-which W1-17 runs before it to prevent.
+**Earliest `v3.0.0-beta.1`:** from 2026-11-29 22:36 UTC, B1 live about 2026-11-30 16:30 UTC, the soak ends about
+2026-12-02 16:30 UTC, the tag **about 2026-12-03 01:00 UTC**, if the build runs around the clock, `v3.0.0-alpha.7`
+is live before B1-D1 (it is off the critical path while it lands within 18 hours), and the recorded showings
+serve as the four moments shown live. These are estimates from the rates above.
 
-## Cut or deferred
+**The three biggest risks to that date:**
 
-Nothing of plans 006 and 007 is cut or deferred. The hardening the owner agreed to leave until after the beta tag,
-listed so the reader sees it, each kept in `CHANGELOG.md`'s "Known and open":
+1. **A data-path defect after B1's deploy.** B1 touches the wrapper, the factory, `kafka.py`, `fetch.py`, k2gen,
+   Trino's etc and deploy at once. Cost: the clock restarts, 48 hours plus 2 to 4 hours for the fix's batch
+   (tag about 2026-12-05). B1-V1, wave 0, the FULL run and the live rc's first runs exist to prevent it.
+2. **A wave 0 proof failing on a new emitter** (the listener's nested fields, `dbt-ol` against dbt-core 1.12.7 or
+   the image's pins, the provider's cost per task). Cost: 4 to 12 hours of redesign before B1, and C1 or C2 to
+   the owner; no clock restarts, since nothing has deployed.
+3. **The chain over plan 004's 200 s p90, or a landing over its line,** with the two hourly DAGs and the
+   provider in every task. Predicted by W0-7, the escape goes into B1 (2 to 4 hours); found in the soak report,
+   it is B1.1 and the soak runs again (48 hours plus 4 to 8 for the escape). A Docker VM that dies under a job
+   beside the soak (2026-11-25's precedent) is the same cost, which W0-8's rule bounds.
 
-- the results tables' snapshots, `<domain>_build.<fence>__base.dq_test_results`, never expired (`CHANGELOG.md:150-153`);
-- the run record's data files never compacted (`CHANGELOG.md:154-156`);
-- deploy's verify after a restore failing until each recreated table is rebuilt (`CHANGELOG.md:382-383`);
-- an alert for a container near its memory limit (only `ContainerRestarted` fires today);
-- the low findings of the phase reviews: phase 005's A-L1, A-L2, A-L3, B-L1 and E3
-  (`docs/audits/2026-11-29-phase-005-enriched-product.md:81-89`), and 006's and 007's own as they are logged.
+## After the beta tag
+
+Plans 006 and 007 are built whole; R1 to R4 change four lines' form, not what they deliver. The hardening the
+owner placed after the beta tag, each kept in `CHANGELOG.md`'s "Known and open":
+
+- each product's results table, `<domain>_build.<fence>__base.dq_test_results`, never expired
+  (`CHANGELOG.md:168-171`);
+- the run record's data files never compacted (`CHANGELOG.md:172-174`);
+- deploy's verify after a restore failing until each recreated table is rebuilt (phase 004's E5,
+  `docs/audits/2026-11-29-phase-004-kraken-chain.md`; `CHANGELOG.md:400`);
+- an alert for a container near its memory limit (only `ContainerRestarted` fires today,
+  `docker/prometheus/rules/platform-alerts.yml:68`);
+- the low findings of the phase reviews, and phase 005's A-L4
+  (`docs/audits/2026-11-29-phase-005-enriched-product.md:84`), whose live alert output B1-D1 records.
 
 ## Risks
 
 | Risk | Sign | Response |
 |---|---|---|
-| Trino will not start, or a query waits, without a broker | W0-1 fails | the listener's failure settings; else a broker in every throwaway and a start dependency, recorded in the usage ADR |
-| The JSON branch changes the Avro path | W0-2's groups a to c fail | the batch waits; nothing deploys |
-| A data-path finding after B1's deploy | W2-14's audit or the soak | the clock restarts once more; the fix is not deferred past the tag |
-| A k2gen change reaches dbt builds through the image | `make soak-diff` reports the dbt-runner image | deploy only pinned releases after B1 |
-| `redpanda-init` not rerun by deploy | the topics missing after W1-18 | the force-recreate line in W1-18; the bind-mount note in `CLAUDE.md` |
-| The usage landing grows without bound | the soak's disk line | D5; the release gate's review |
-| Usage records read as people's activity | the privacy note | D5 (ii): counts only on pages, rows to platform-team |
-| A throwaway job beside the live stack during the soak | the VM's memory | one slot, floors read in the VM, every overlap logged |
-| CI too slow for a live moment | W0-5's median | the pull request opened at the walkthrough's start; else D3 (c) |
-| The onboarded DAG returns unpaused at the next rehearsal and publishes mid-verify | W4-13 | `make demo-reset` deletes it (W4-7) |
-| Kraken-derived rows before the audience or in a committed image | review of the walkthrough and the shots | D9 |
-| A retired fixture built from a real product | W3-6a's plant | planted in a scratch copy only, as `run-path.sh` plants its failing releases |
+| Trino will not start, or a query waits, without a broker | W0-1 | the listener's failure settings; else a broker in every throwaway and a start dependency, in the usage ADR |
+| A nested field cannot be dropped at the listener | W0-1 | C1 |
+| The JSON branch changes the Avro path | W0-2's groups a to c | B1 waits |
+| `dbt-ol` cannot sit beside dbt-core 1.12.7 or k2gen's pins | W0-3b, the dbt-runner image's assertion | C2 |
+| The provider's cost per task pushes the chain over 200 s | W0-3a, W0-7 | the escapes, in B1 |
+| A failed emission goes unseen | W0-3a's dead-proxy claim | `record` fails as a task; `AirflowTaskFailed` fires |
+| Duplicate lineage events | W0-3a's repost claim | silver keeps one row per identity |
+| A slot serves the wrong day | W0-6; the drift check | a marker per slot; REST picks the newest marker at or before the date; no marker, 422 |
+| The paged World Bank fetch differs from the fixture | W0-5b | B1-P2 fixed before B1's merge |
+| A data-path finding after B1's deploy | W2-10, W4-11, the soak | B1.1, the clock restarts once more; never deferred past the tag |
+| The build cache is pruned during the soak | soak-diff reports DP image ids changed | not SAME: the clock restarts; no prune from B1's build to the tag |
+| The usage or lineage landing grows without bound | `soak-measure.sh`'s landing lines | C3 |
+| Usage records read as people's activity | the privacy note | counts only on pages, rows to the platform team (D5) |
+| A throwaway beside the soaking stack | W0-8's log | its rule; every overlap logged |
+| CI too slow for a live moment | median 606 s | the pull request opened at the walkthrough's start, its checks running through (b) to (d) |
+| A second showing lands nothing | W5-5 | the reset clears the spool and the landing prefix (W4-7c) |
+| The onboarded DAG returns unpaused at the next showing | W5-5 | the reset deletes it (W4-7b) |
+| Kraken-derived rows before the audience or in an image | the walkthrough's and the shots' review | D9 |
+| A retired fixture built from a real product | W3-6b | planted in a scratch copy only |
