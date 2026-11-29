@@ -418,19 +418,30 @@ releases root <home>/s19-rehearsal-3452690/releases; good release v0.0.1-rehears
 
 `release-status` also prints `DAGs a deploy paused and has not yet unpaused: <dags or none>`.
 
-**From the release that carries phase 004** (`v3.0.0-alpha.6`, not yet deployed; built and unit-tested
-in `tests/test_deploy.py` and `docker/airflow/tests/test_factory.py`): every DAG a release adds is
-created paused, whatever its product's status, and deploy never pauses or unpauses it; its drain line
-names them, `new in this release, with no run to drain, never paused or unpaused by deploy: <dags>`.
-Deploy also keeps paused any DAG it drained whose product is held, printing `kept paused, held: <dag>
-(<kind> hold by <who> at <time>: <reason>); each stays paused until its hold is released`
-([hold-a-product.md](./hold-a-product.md)). After `make release-verify` exits 0, unpause each new DAG,
-inputs first; not yet run:
+**From the release that carries phase 004** (`v3.0.0-alpha.6`; unit-tested in `tests/test_deploy.py`
+and `docker/airflow/tests/test_factory.py`): every DAG a release adds is created paused, whatever its
+product's status, and deploy never pauses or unpauses it; its drain line names them. The deploy of
+`v3.0.0-alpha.7-rc.1-5b38f8758230` on the live stack, 2026-11-29, printed `drain: no Trino restart and
+no DAG's task list changes; new in this release, with no run to drain, never paused or unpaused by
+deploy: candles_eur, fx_crosses`. Deploy also keeps paused any DAG it drained whose product is held,
+printing `kept paused, held: <dag> (<kind> hold by <who> at <time>: <reason>); each stays paused until
+its hold is released` ([hold-a-product.md](./hold-a-product.md)).
+
+Until each new DAG's first success its `ProductStale_<dag>` alert fires, `critical` for a product with
+a gold or mart table ([airflow-scheduling.md](./airflow-scheduling.md) section 3): after that deploy,
+`ProductStale_fx_crosses` from 03:25:26 UTC and `ProductStale_candles_eur` from 03:25:44, both DAGs
+`is_paused True`. After `make release-verify` exits 0, unpause each new DAG and trigger it, the
+products it reads first. As run that day (triggered at 03:31:46 and 03:31:49 UTC, both runs `success`
+by 03:34:16, neither alert listed at 03:34:42):
 
 ```bash
-docker exec k2-airflow-scheduler airflow dags unpause <dag> -y
-docker exec k2-airflow-scheduler airflow dags list            # is_paused False
+docker exec k2-airflow-scheduler airflow dags unpause fx_crosses -y
+docker exec k2-airflow-scheduler airflow dags trigger fx_crosses
+docker exec k2-airflow-scheduler airflow dags unpause candles_eur -y
+docker exec k2-airflow-scheduler airflow dags trigger candles_eur
 ```
+
+`docker exec k2-airflow-scheduler airflow dags list` shows each DAG's `is_paused`.
 
 The order for phase 004's products is in [onboard-a-kafka-product.md](./onboard-a-kafka-product.md)
 section 4.
@@ -634,4 +645,4 @@ timed; a failed site not yet seen.
 
 ---
 
-**Last verified:** 2026-11-27. On the live stack: section 3 (rc.2 with `ALLOW_STATEFUL=minio`, rc.3 with a real drain), section 4's `make release-verify`, section 5's missing-secret refusal, section 8's `make site` and the `site` step. On the rehearsal only, branch `step/s19-deploy`: sections 1, 2, 6 and 7, and `make release-status`. Not yet run anywhere live: `remove-<service>`, `ALLOW_RUNNING=1`, the refusals for the env file's mode, `password.db`, the storage-key names and a drain still running, a deploy that rolls itself back with exit 1, an interrupted deploy, `make site-install`.
+**Last verified:** 2026-11-29 on the live stack: section 5's missing-secret refusal for a release that adds products, then section 3's deploy after `make password PRINCIPAL=<id> TO_FILE=1` for each (`v3.0.0-alpha.7-rc.1-5b38f8758230`); section 4's new-DAG drain line, the `ProductStale_<dag>` alerts, and the unpause and trigger of each new DAG; `ALLOW_STATEFUL=lakekeeper` (`v3.0.0-alpha.7-rc.2-20fedb508bc5`, `lakekeeper recreated, healthy in 7.3 s`). 2026-11-27, on the live stack: section 3 (rc.2 with `ALLOW_STATEFUL=minio`, rc.3 with a real drain), section 4's `make release-verify`, section 5's missing-secret refusal, section 8's `make site` and the `site` step. On the rehearsal only, branch `step/s19-deploy`: sections 1, 2, 6 and 7, and `make release-status`. Not yet run anywhere live: `remove-<service>`, `ALLOW_RUNNING=1`, the refusals for the env file's mode, `password.db`, the storage-key names and a drain still running, a deploy that rolls itself back with exit 1, an interrupted deploy, `make site-install`.

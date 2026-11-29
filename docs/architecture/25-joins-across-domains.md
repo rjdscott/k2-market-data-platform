@@ -1,10 +1,5 @@
 # 25. Joins across domains
 
-> **Target text: describes phase 005 as built on branch `phase/005-enriched-product`, for the
-> release that will carry it (`v3.0.0-alpha.7`, not yet tagged).** No release carrying it has been
-> deployed, so none of it runs on the live stack yet. When one is, this banner goes and the chapter
-> describes the running system.
-
 > **You will learn** how a product joins tables other domains own and stays correct: the contract
 > declares each key, k2gen checks the key resolves to an input the build reads, every join to a
 > history states the time it is as of, and the enriched product is never less restricted than its
@@ -240,14 +235,23 @@ Table asset of reference-data.security-master, read as reference_data.security_m
 (Tags stripped.) The ECB rates are not listed: no column declares a key into them, whose key is a day
 and a currency; the product's `usage` says how to join them.
 
+On the live stack, after release candidate `v3.0.0-alpha.7-rc.1` was deployed on 2026-11-29, the same
+one-liner over k2-api's answer, `curl -s 127.0.0.1:8095/v1/products/market-analytics/candles-eur`
+(HTTP 200), printed the same list, and the served page `/catalog/market-analytics/candles-eur/index.html`
+has the "Joinable to" section.
+
 Nobody reads either product's rows yet. `candles-eur` is derived from Kraken's trades, whose terms of
 reuse are not recorded, and k2gen refuses a grant outside the owning team until they are, on the
 product and every product upstream of it (`docs.terms-missing`), and the owner has ruled that no
 Kraken-derived product, this one included, takes a grant for now. `fx-crosses` offers `full_reader` and holds no grant until the
 owner records its terms, the ECB's, which apply to what is derived from its rates. The access suite
 says so: `p.canary-full` is denied on both reader views and both base tables
-(`tests/access/expectations.yaml`). What a grant on `candles-eur` would give is compiled already:
-`full_reader` every row and column, `delayed_reader` only rows whose `window_end` is at least 20
+(`tests/access/expectations.yaml`), denials its catalog rules decide, since it holds a role on the
+access canary alone; so rows by principals those rules let in hold the tables' own rules too:
+`p.analyst-a`, a reader of the ECB input, is denied `fx-crosses`' view and base, `dbt_candles`
+`candles-eur`'s, and `dbt_candles_eur` reads its input port `candles__base.ohlcv_1d` and is denied
+`canonical_trades__base.trades` and `currency_master__base.currency`, its inputs' inputs. What a
+grant on `candles-eur` would give is compiled already: `full_reader` every row and column, `delayed_reader` only rows whose `window_end` is at least 20
 minutes old.
 
 ## An absent input
@@ -274,12 +278,18 @@ case and the healing on invented rows.
 
 ## Known limits
 
-- Neither product has run on the live stack. On throwaway lakes, `scripts/verify/run-path.sh` claims
-  19 to 22 build both from the synthetic fixtures, claim 21 with the ECB product paused and claim 22
-  with it back ([spine-e2e.md](../development/spine-e2e.md)); plan 005's chaos line
+- Both products are on the live stack from release candidate `v3.0.0-alpha.7-rc.1`, deployed
+  2026-11-29 at 03:27 UTC. A DAG a release adds is created paused, so each was unpaused and triggered
+  by hand: both first runs succeeded, the build task 03:32:57 to 03:33:30 UTC for `fx_crosses` and
+  03:33:27 to 03:33:57 UTC for `candles_eur`. Until then `ProductStale_fx_crosses` and
+  `ProductStale_candles_eur` fired, critical
+  ([airflow-scheduling.md](../runbooks/airflow-scheduling.md) section 3). On throwaway lakes,
+  `scripts/verify/run-path.sh` claims 19 to 22 build both from the synthetic fixtures, claim 21 with
+  the ECB product paused and claim 22 with it back ([spine-e2e.md](../development/spine-e2e.md));
+  plan 005's chaos line
   `bash scripts/chaos/pause-input.sh ecb-fx-rates <release dir>` runs the same pause and resume on a
-  lake of its own; a run of 2026-11-29 printed `pause-input: 8 PASS, 0 FAIL in 676 s`. The
-  products' run times are unmeasured, and neither has a timeout until they are.
+  lake of its own; a run of 2026-11-29 printed `pause-input: 8 PASS, 0 FAIL in 676 s`. One live run
+  of each is the only measure of their run times, and neither has a timeout yet.
 - A valued candle before a build's seven days keeps the instrument and rate it was built with: one
   valued on an older fixing while newer ones were late keeps it (`rate_date` names it) until
   `make rebuild` runs. A `rate_missing` row of a currency is valued by the first build with a rate

@@ -17,7 +17,7 @@ archived in [`legacy/prefect/`](../../legacy/prefect/README.md), with no rollbac
 |---|---------|-------------|----------|
 | 1 | Scheduler heartbeat lost | < 10 min | alert 301 s after the stop; cleared 59 s after `up` (2026-11-25) |
 | 2 | A task failed | depends on the task | alert 27 s after the failure (2026-11-25, on a v3 lake DAG); not yet measured on a product DAG: the first induced failure after the deploy of this release measures it |
-| 3 | A DAG missing, paused or stale | < 10 min | not yet measured on a product DAG (no product DAG has gone missing); the old checkout-mount case observed 2026-11-25: 35 min with no run, healthy within a minute of the recreate |
+| 3 | A DAG missing, paused or stale | < 10 min | two DAGs a release added, created paused (2026-11-29): triggered 03:31:46 and 03:31:49 UTC, both runs a success by 03:34:16, their stale alerts gone at 03:34:42; a missing product DAG not yet measured (none has gone missing); the old checkout-mount case observed 2026-11-25: 35 min with no run, healthy within a minute of the recreate |
 | 4 | Trigger and read a product's run | < 5 min | first runs on the live stack, 2026-11-27: `ecb_fx_rates` 121.7 s, `currency_master` 48 s, `quality_results` 21 s, each a success |
 
 ---
@@ -156,7 +156,9 @@ recreate (the [`CLAUDE.md`](../../CLAUDE.md) bind-mount gotcha).
 
 **Detection**, `AirflowTaskFailed`, over `airflow_ti_finish{state="failed"}`, labels `dag_id` and
 `task_id`. With no retries, the first failure is the final one and fires. It fires for 15 minutes
-and clears by itself; the task log is the record. No product-level alert exists yet: per-product
+and clears by itself; the task log is the record. Per product, the release's
+`compiled/prometheus/product-alerts.yml` also has `ProductRunFailed_<dag>`, for 15 minutes after a run
+of the DAG ends failed ([`emit/alerts.py`](../../platform/k2gen/k2gen/emit/alerts.py)); per-product
 objective alerts are phase 002 of the
 [to-release plan](../plans/2026-11-26-unified-product-platform-to-release/002-controls-alerts-release-engineering.md).
 
@@ -205,8 +207,19 @@ failed on purpose. Not yet measured on a product DAG.
 **Symptom**, a product's DAG is not in `airflow dags list`, or is listed and creates no run, while
 every container is healthy.
 
-**Detection**, manual. No alert covers a DAG that never runs (the duration and freshness alerts
-are the to-release plan's phase 002).
+**Detection**, `ProductStale_<dag>`, one rule per scheduled product in the release's
+`compiled/prometheus/product-alerts.yml`
+([`emit/alerts.py`](../../platform/k2gen/k2gen/emit/alerts.py)). It fires, for 2 minutes and while no
+`maintain` or `compact` task runs, when no run has succeeded in the product's stale window (three
+schedule intervals, and never less than one interval plus its timeout), and also when the DAG has no
+success series at all over that window: a DAG that has never succeeded. Its severity is `critical` for
+a product with a gold or mart table, else `warning`. So a DAG a release adds, which is created paused
+(below), fires from the deploy until its first success. On the live stack, after the deploy of
+`v3.0.0-alpha.7-rc.1-5b38f8758230` (2026-11-29, exit 0 at 03:27 UTC), Prometheus's `/api/v1/alerts` at
+03:27:54 listed `ProductStale_fx_crosses` firing, `critical`, active since 03:25:26, and
+`ProductStale_candles_eur` firing, `critical`, active since 03:25:44, both DAGs `is_paused True`. Neither
+was listed at 03:34:42, after each DAG's first success. For a new DAG the alert is the reminder, not a
+fault: unpause and trigger it (recovery step 2), the products it reads first.
 
 **Cause**, one of:
 
@@ -215,8 +228,10 @@ are the to-release plan's phase 002).
   Airflow, or the factory builds nothing.
 - **An import error**: the pinned release's `dags.json` is missing or malformed, or an entry fails
   the factory's check (`dags.json entry <i> (<dag>): bad <field>`).
-- **Paused**: a product whose status is not `active` starts paused; a deploy paused it while
-  draining a DAG whose shape changed and exited 3, which leaves it paused (`scripts/deploy.py`, the
+- **Paused**: a DAG a release adds is created paused, whatever its product's status, and deploy
+  never unpauses it (its drain line names it, `new in this release, with no run to drain, never paused
+  or unpaused by deploy: <dags>`); a product whose status is not `active` starts paused; a deploy
+  paused it while draining a DAG whose shape changed and exited 3, which leaves it paused (`scripts/deploy.py`, the
   `drain` step; the names are in `${K2_RELEASES}/deploy-paused.json`); or a person paused it. A
   deploy that reaches done unpauses only the DAGs it paused. The deploy of
   `v3.0.0-alpha.4-rc.3-48ad71fba732` on the live stack, 2026-11-27, met all five DAGs, two of them
@@ -249,9 +264,11 @@ docker exec k2-airflow-scheduler airflow dags list-import-errors
 make release-status                                  # the good release, and an unfinished deploy
 
 # 2. Paused: by whom? A deploy's drain names its DAGs here; a rerun of that deploy, or
-#    `make rollback`, unpauses them when it reaches done. Otherwise unpause it by hand.
+#    `make rollback`, unpauses them when it reaches done. Otherwise unpause it by hand, and
+#    trigger a DAG a release added rather than wait for its slot (the products it reads first).
 cat "${K2_RELEASES:-$HOME/k2-releases}/deploy-paused.json"
-docker exec k2-airflow-scheduler airflow dags unpause <dag>
+docker exec k2-airflow-scheduler airflow dags unpause <dag> -y
+docker exec k2-airflow-scheduler airflow dags trigger <dag>
 
 # 3. A stale mount (the pointer reads on the host and not in the container): recreate both
 #    holders of the root.
@@ -265,7 +282,14 @@ Step 1 on the live stack, 2026-11-27, release `v3.0.0-alpha.4-rc.3-48ad71fba732`
 listed five DAGs, `access_canary`, `calendars`, `currency_master`, `ecb_fx_rates` and
 `quality_results`, and `airflow dags list-import-errors` printed `No data found`.
 
-**Measured**, not yet measured on a product DAG: none has gone missing.
+Step 2 on the live stack, 2026-11-29, for the two DAGs release `v3.0.0-alpha.7-rc.1-5b38f8758230`
+added: `docker exec k2-airflow-scheduler airflow dags unpause fx_crosses -y`, then `... airflow dags
+trigger fx_crosses`, and the same for `candles_eur`, triggered at 03:31:46 and 03:31:49 UTC. Both runs
+were `success` by 03:34:16, and their `ProductStale_<dag>` alerts were gone at 03:34:42.
+
+**Measured**, 2026-11-29, two DAGs a release added: alerts active from 03:25:26 and 03:25:44 UTC,
+triggered at 03:31:46 and 03:31:49, both runs a success by 03:34:16, both alerts gone at 03:34:42. A
+DAG gone missing: not yet measured, none has.
 
 ---
 
@@ -326,13 +350,16 @@ on 2026-11-26. They are in git history; the DAGs are in
 
 ---
 
-**Last verified:** 2026-11-27 on the live stack, for the product DAGs: §3 step 1 (`dags list`,
+**Last verified:** 2026-11-29 on the live stack, release `v3.0.0-alpha.7-rc.1-5b38f8758230`: §3's
+detection, `ProductStale_<dag>` firing for the two DAGs the release added and gone after their first
+successes, and §3 step 2's `dags unpause <dag> -y` and `dags trigger <dag>` for `fx_crosses` and
+`candles_eur`. 2026-11-27 on the live stack, for the product DAGs: §3 step 1 (`dags list`,
 `dags list-import-errors`), the pools, the deploy's drain and unpause (§3, release
 `v3.0.0-alpha.4-rc.3-48ad71fba732`), the one-shot names, and §4's first runs of all five products.
 §1 on 2026-11-26 on the live stack, read-only, before the old DAGs were removed: steps 1, 2 and 4
 (the exporter `1`, both services up, the heartbeat rate `0.2`, `Found one alive job.`). Not yet: an
-induced task failure on a product DAG (§2), §1 step 5, §3 steps 2 and 3 against a paused or stale
-DAG, and §4 step 3's run record query in this form; those are written from `factory.py`,
+induced task failure on a product DAG (§2), §1 step 5, §3 step 2's `deploy-paused.json` read,
+§3 step 3 against a stale mount, and §4 step 3's run record query in this form; those are written from `factory.py`,
 `oneshot.py`, `docker-compose.yml` and the Airflow 3.3.2 CLI's own argument table
 (`airflow/cli/cli_config.py`: `dags list-runs <dag_id> --state`, `dags trigger <dag_id>`,
 `tasks states-for-dag-run <dag_id> <run_id>`).

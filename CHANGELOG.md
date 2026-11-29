@@ -14,8 +14,9 @@ layouts and commands, without notice. `3.0.0` is reserved for the release gate t
 ## [Unreleased]
 
 Phase 005 of the unified product platform plan, "The enriched product", for `3.0.0-alpha.7`: branch
-`phase/005-enriched-product`, pull request #260. No release carrying it has been deployed, so nothing
-below has run on the live stack. Each entry says what proves it: a unit suite or a throwaway lake. Three
+`phase/005-enriched-product`, pull request #260, live as release candidates from 2026-11-29: rc.1 on
+`ede21f2` and rc.2 on `560a71a`. Each entry says what proves it: a unit suite, a throwaway lake, or the
+live stack. Three
 of the phase's steps merged with phase 004 and are already in `3.0.0-alpha.6`, though its entry does not
 name them: `k2_as_of` and `k2_known_to` (`dbt/macros/`), the relationship checks with their `asOf` and
 `asOfColumn` properties, and the enriched exit fixture. The phase audit is
@@ -60,7 +61,10 @@ name them: `k2_as_of` and `k2_known_to` (`dbt/macros/`), the relationship checks
 - Both products built with their tests by `make test-dbt SELECTOR=candles_eur` and on the run path,
   `scripts/verify/run-path.sh` claims 19 to 22 (`run-path: 22 PASS, 0 FAIL in 1594 s`), and the ECB
   case of `scripts/chaos/pause-input.sh` (`pause-input: 8 PASS, 0 FAIL in 676 s`), throwaway lakes,
-  2026-11-29.
+  2026-11-29; after the review fixes, `run-path: 22 PASS, 0 FAIL in 1741 s` in `FULL=1 make
+  spine-e2e` at `ba876fb`. On the live stack from rc.1, each DAG's first run, triggered by hand, a
+  success, and the plan's `curl` of `candles-eur`'s catalog document listing inputs from
+  `fx-reference`, `market-analytics` and `reference-data`.
 - The column property `neverEarlierThan: {input, latest}` (`k2-v2.schema.json`), compiled into a dbt
   test of the column at or after `latest` on every row; candles' four tables declare it on `window_end`
   through `last_trade_at`.
@@ -73,7 +77,11 @@ name them: `k2_as_of` and `k2_known_to` (`dbt/macros/`), the relationship checks
   job runs `catalog-site.sh` and `api-schema.sh --release`, which need no Docker.
 - `make test-dbt` runs `k2_as_of`'s boundary unit tests on the throwaway lake's Trino after the
   products it builds; a fact exactly on `valid_from` takes the new version.
-- dbt lab 6 (point-in-time joins) and architecture chapter 25 (joins across domains), as target text.
+- dbt lab 6 (point-in-time joins) and architecture chapter 25 (joins across domains).
+- Access rows for the two products by principals the catalog rules let in, so the tables' own rules
+  decide: `p.analyst-a` on `fx-crosses`, `dbt_candles` on `candles-eur`, `dbt_candles_eur` on its input
+  port and two of its inputs' inputs; `dbt_candles_eur` declared (A-M1, the owner's approval of
+  2026-11-29). `ONLY="access-verify test-access" make spine-e2e` at `560a71a`: `spine-e2e: PASS in 329 s`.
 
 ### Changed
 
@@ -106,6 +114,12 @@ Found while building:
   test-dbt-tree` had missed it, since its proof tree overrides `is_incremental`. The test now gives
   `this`.
 
+Found by the phase audit:
+
+- The Airflow factory test listed ten compiled DAGs where the release has twelve, so the required CI job
+  `Docker build (airflow)` failed at the pull request's head; it lists `candles_eur` and `fx_crosses`
+  (E1, `3a532ae`).
+
 Found on the live stack (2026-11-29):
 
 - Nothing expired the run records' snapshots: `run_record` held 5,812 (every run appends its rows, one <!-- counts-ok: catalog snapshots, a platform figure -->
@@ -116,10 +130,23 @@ Found on the live stack (2026-11-29):
   expired), and `lakekeeper` has 512M of headroom (the ADR-010 Outcome of 2026-11-29; its deploy needs
   `ALLOW_STATEFUL=lakekeeper`). `ContainerRestarted` now fires on any restart in place of a `k2-*`
   container, where nothing fired before. Proven by `tests/test_lake_maintain.py`, the k2gen emitter tests,
-  the rule's promtool test and, on a throwaway lake, `scripts/verify/runrecord-expiry.sh` (4 PASS).
+  the rule's promtool test and, on a throwaway lake, `scripts/verify/runrecord-expiry.sh` (4 PASS). On the
+  live stack the limit was raised by hand at 03:30 UTC, with no restart after it, and rc.2 carries it
+  from compose (`ALLOW_STATEFUL=lakekeeper`, `lakekeeper recreated, healthy in 7.3 s`). The audit's E4.
+- The Airflow runbook said no alert covers a DAG that never runs: `ProductStale_<dag>` fired, critical,
+  for both new DAGs from the rc.1 deploy until their first successes. The runbook now names it and says
+  to unpause and trigger each new DAG, inputs first, as `deploy-a-release.md` does (A-L4).
 
 ### Known and open
 
+- Run on the live stack (2026-11-29 UTC): rc.1 refused at its first deploy, exit 2 before any change,
+  until the four new builder and publisher password files were made, then deployed and verified, `make
+  health` and `make release-verify` PASS, both new DAGs unpaused and triggered by hand, each first run a
+  success, and the plan's `curl`; rc.2 deployed with `ALLOW_STATEFUL=lakekeeper` and verified. On
+  throwaway lakes after the review fixes: `make test-dbt SELECTOR=candles` PASS at `35ded27`, `make
+  spine-e2e` at `35ded27` (`spine-e2e: PASS in 3926 s`, fast) and `FULL=1` at `ba876fb` (`spine-e2e: PASS
+  in 5799 s`), and at `ba876fb` W3-16's scratch release against real images, exit 0.
+- The first hourly expiry pass of the run records on the live stack is not yet measured.
 - Each dbt product's own test results, `<domain>_build.<fence>__base.dq_test_results`, are never
   expired either (967 snapshots on 2026-11-29): no `retention.json` entry and not a table of its
   `maintain`. A five-minute product adds 288 a day. Fixing it needs the entry and the catalog drift check
@@ -127,26 +154,17 @@ Found on the live stack (2026-11-29):
 - The run record's data files are never compacted, one small file per row written, about 7,000 a day; <!-- counts-ok: platform files, from the DAG schedules -->
   every read plans over all of them. The existing compaction is a Kafka product's, with a key that writes
   warehouse `k2` only.
-
-- CI is red at the pull request's head: `docker/airflow/tests/test_factory.py` lists ten compiled DAGs
-  and the release has twelve, so the required job `Docker build (airflow)` fails (the audit's E1).
-- `make spine-e2e` and `make test-dbt SELECTOR=candles` (candles 1.0.2's compiled test on Trino) have
-  no recorded run after the two review fixes merged; the run-path and `pause-input.sh` results above
-  predate the access fix's merge.
-- Not yet run on the live stack: a release candidate deployed, the first runs of `candles_eur` and
-  `fx_crosses`, the plan's `curl` of the catalog document.
-- The access rows for the two products are denials to `p.canary-full`, decided by the catalog rule, not
-  by the tables' own rules; replacement rows wait for the owner (A-M1). The `delayed_reader` filter on
-  `window_end` has no holder to test it; the canary's rows of the same compiled shape stand in (A-L3).
-- `ProductStale_<dag>` fires for a DAG a release adds until its first success, while the Airflow
-  runbook says no alert covers a DAG that never runs (A-L4).
+- The `pause-input.sh ecb-fx-rates` result above predates the access fix's merge.
+- The `delayed_reader` filter on `window_end` has no holder to test it; the canary's rows of the same
+  compiled shape stand in (A-L3).
 - Hardening, open: `transformSourceObjects: []` passes the mask rule whatever the model computes
   (A-L1); nothing enforces the owner's "no grants on Kraken-derived products" for an in-team grantee
   (A-L2); nothing compares the model's `k2_as_of` mode with the relationship's `asOf`, the rate join's
   time is declared nowhere a check reads, and the instrument key is declared as `instrument_id` alone
   (B-L1).
 - A valued candle before a build's seven days keeps the instrument and rate it was built with until
-  `make rebuild`; the products' run times are unmeasured, so neither has a timeout.
+  `make rebuild`; the products' run times are measured by one live run each, so neither has a timeout
+  yet.
 
 ## [3.0.0-alpha.6] - 2026-11-29
 
