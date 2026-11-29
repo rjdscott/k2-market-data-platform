@@ -38,14 +38,14 @@
 #  13 kraken-trades' bronze and the canary's output recreated empty with their columns; the whole rebuild tables
 #     kept, refs and all, currency-master's bronze (a file product's, which the drill spares) among them
 #  14 (R3) every product held (restore) before any k2 table came back; released after but the canary, kraken-trades
-#     and everything downstream of it, held with make rebuild's mark, the rebuild order printed
+#     and everything downstream of it (to candles-eur), held with make rebuild's mark, the rebuild order printed
 #  15 catalog_drift.py --runs: each audited tag equal to its newest audited run record; its only differences the
 #     canary output's two lines (no tag, its view's base untagged), awaiting its rebuild
 #  16 a second restore on the restored lake puts nothing back, moves nothing, ends no hold left for rebuild,
 #     and takes the canary output's drift lines as awaiting that rebuild
 #  17 (R3) make rebuild (scripts/rebuild.py's rebuild(), scripts/lib/restore_path_rebuild.py's stand-ins for
 #     Airflow and the scheduler's one-shot) refuses canonical-trades before kraken-trades, then rebuilds the
-#     four in the printed order (the canary after claim 21's failure), each ending its restore hold; ohlcv_1m
+#     five in the printed order (the canary after claim 21's failure), each ending its restore hold; ohlcv_1m
 #     holds every trade, as before the damage, and a scheduled cycle after takes one more trade, none skipped
 #  18 (R6) ECB's gold missing one data file is not whole: a restore recreates it and holds ECB for rebuild
 #  19 a restore table replaced by another table of its name: the restore is refused (exit 2), no hold written
@@ -240,7 +240,7 @@ rebuildx() {  # rebuildx <label> <product> [release id, default the live one]
 rebuildx rb-ct-first "$CT"
 rebuildx rb-ac-fail "$AC" "$IDF"; rpy state "$ID" acfail  # claim 21: its key test fails
 rebuildx rb-ac "$AC"; rpy state "$ID" acbuilt; drift drift-ac  # claims 22 and 23
-rebuildx rb-kt "$KT"; rebuildx rb-ct "$CT"; rebuildx rb-ca "$CA"
+rebuildx rb-kt "$KT"; rebuildx rb-ct "$CT"; rebuildx rb-ca "$CA"; rebuildx rb-ce "$CE"
 rpy state "$ID" rebuilt
 kseed "$RP/more.jsonl"; trades kt-2; build "$ID" "$CT" ct-2; build "$ID" "$CA" ca-2
 rpy state "$ID" cycle
@@ -262,8 +262,11 @@ BK=$B CONFIRM=$ID ran prune restore prune
 cat "$RP/prune.out"
 rpy history "$ID" repaired
 TP=$KT task "$ID" m-kt-3 maintain; TP=$QR task "$ID" m-qr-3 maintain; TP=$ECB task "$ID" m-ecb-3 maintain
-# claim 27's INFO line: the run records' history lost again, then the expiry two hours on, each table alone: its exit and
-# its snapshots before and after (the expiry commits before it reads; does a failing one still cut?)
+# claim 27's INFO line: the run records given history again (the repair left each its head alone), that history lost,
+# then the expiry two hours on, each table alone: its exit and its snapshots before and after (Iceberg's expiry commits
+# before it reads any manifest list: does one that fails on them still cut?)
+rpy touch-holds > /dev/null || die "the holds were not touched"
+rpy touch-runs 3 > /dev/null || die "the run record was not touched"
 rpy dangle "$ID" governance.run_records.holds governance.run_records.run_record > "$RP/dangle-runs.txt" || die "the dangle list failed"
 while read -r key; do docker exec "$P-minio" mc rm --force "local/$key" > /dev/null || die "could not delete $key"; done < "$RP/dangle-runs.txt"
 docker exec -i -w "/k2/releases/$ID/platform/docker/lake" "$SPARK" python3 - "$ID" > "$RP/expiry.out" 2> "$RP/expiry.err" <<'PY4'

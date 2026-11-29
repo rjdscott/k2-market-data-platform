@@ -6,6 +6,7 @@ container: /work is the lake's state, /work/rp the run's files, /work/backup the
     restore_path_probe.py where <table>                  the table's location as <bucket>/<prefix>/, for the script's wipe
     restore_path_probe.py data-file <table>              one data file of the table's main snapshot, as <bucket>/<key>
     restore_path_probe.py touch-holds                    an operator hold and its release: a commit since the run
+    restore_path_probe.py touch-runs <n>                 n run-record rows as svc.runs, one INSERT (one snapshot) each
     restore_path_probe.py history <release id> <label>   each restore table's snapshots, refs and objects to rp/history-<label>.json
     restore_path_probe.py dangle <release id> [<table>...]  the manifest list, as <bucket>/<key>, of each snapshot no ref names
     restore_path_probe.py claim <name> <release id> ...  one PASS or FAIL line; exit 1 on a FAIL
@@ -32,6 +33,9 @@ ROWS = {"k2.ecb_fx_rates.bronze_daily": ("dbt_ecb_fx_rates", "lake.ecb_fx_rates.
 # The access canary: a product whose own dbt output is a rebuild table (not in the backup), which the drill destroys
 AC, CANARY, CANARY_VIEW = "governance.access-canary", "governance.access_canary__base.events", "governance.access_canary.events"
 CANARY_BUILD = "governance_build.access_canary__base.events"  # as the wrapper names it, and its run records
+# What the drill leaves for rebuild, in the order the restore prints: the owners of the rebuild tables it destroys (the
+# canary's output, kraken-trades' bronze) and every product downstream of one (candles-eur, phase 005, reads candles)
+LEFT = [AC, "market-capture.kraken-trades", "market-analytics.canonical-trades", "market-analytics.candles", "market-analytics.candles-eur"]
 cmd, args = sys.argv[1], sys.argv[2:]
 
 
@@ -173,11 +177,11 @@ def claim(name, rid):
         what = "Postgres down: the catalog's answer is an error, not a loss: the restore fails (exit 1), nothing dropped or replayed, every table as it was"
     elif name == "rebuild-order":
         first = text("rb-ct-first.err")
-        left = [AC, "market-capture.kraken-trades", "market-analytics.canonical-trades", "market-analytics.candles"]
+        left = LEFT
         b, rb_, cy = s["built"]["chain"], s["rebuilt"]["chain"], s["cycle"]["chain"]
         checks = [(text("rb-ct-first.rc").strip() == "2" and "make rebuild PRODUCT=market-capture.kraken-trades" in first,
                    f"canonical-trades before kraken-trades: exit {text('rb-ct-first.rc').strip()}: {first.strip()[-200:]}"),
-                  (all(text(f"rb-{x}.rc").strip() == "0" for x in ("ac", "kt", "ct", "ca")), f"rebuilds: {[text(f'rb-{x}.rc').strip() for x in ('ac', 'kt', 'ct', 'ca')]}"),
+                  (all(text(f"rb-{x}.rc").strip() == "0" for x in ("ac", "kt", "ct", "ca", "ce")), f"rebuilds: {[text(f'rb-{x}.rc').strip() for x in ('ac', 'kt', 'ct', 'ca', 'ce')]}"),
                   (not open_restore(s["rebuilt"]["holds"] or []), f"holds still open: {sorted(open_restore(s['rebuilt']['holds'] or []))}"),
                   (rb_ == b, f"after the rebuilds {rb_}, before the damage {b}"),
                   (cy["canonical"] == cy["candles"] == b["canonical"] + 1, f"one more trade, a scheduled cycle: {cy}")]
@@ -266,7 +270,7 @@ def claim(name, rid):
         what = (f"rebuild tables whose files went recreated empty with their columns ({', '.join(gone)}); the whole ones kept with "
                 f"their refs ({len(kept)}, {spared} among them)")
     elif name == "holds":
-        left = [AC, "market-capture.kraken-trades", "market-analytics.canonical-trades", "market-analytics.candles"]
+        left = LEFT
         still = open_restore(s["after"]["holds"] or [])
         held = [x.split()[1] for x in out.splitlines() if x.startswith("  held ")]
         order = [x.split("PRODUCT=")[1].split()[0] for x in out.splitlines() if x.startswith("restore: rebuild ")]
@@ -436,6 +440,13 @@ if cmd == "touch-holds":  # a commit to a restore table since the run: an operat
         a = trino.run("svc.operator", sql)
         assert not a.error, a.says()
     print("touched the holds: a hold and its release")
+elif cmd == "touch-runs":  # history on the run record, one snapshot per row, as every run writes it (k2runs.record)
+    for i in range(int(args[0])):
+        a = trino.run("svc.runs", "INSERT INTO governance_build.run_records.run_record (run_id, product_id, release_id, task, event, "
+                      f"recorded_at) VALUES ('quality_results/rp-{i}', 'governance.quality-results', 'restore-path', 'record', 'passed', "
+                      "current_timestamp)")
+        assert not a.error, a.says()
+    print(f"touched the run record: {args[0]} row(s)")
 elif cmd == "state":
     (RP / f"restore-{args[1]}.json").write_text(json.dumps(state(args[0]), indent=1, default=str))
 elif cmd == "plant":
