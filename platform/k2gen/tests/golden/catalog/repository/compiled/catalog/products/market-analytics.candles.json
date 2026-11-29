@@ -2,7 +2,7 @@
   "id": "market-analytics.candles",
   "name": "candles",
   "domain": "market-analytics",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "status": "active",
   "type": "consumerAligned",
   "owner": "analytics-team",
@@ -29,7 +29,7 @@
       "testedRef": "audited",
       "contractFile": "documents/contracts/market-analytics/candles/ohlcv_1d.odcs.yaml",
       "layer": "gold",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "purpose": "One row per venue, instrument and one-day window holding at least one trade: its open, high, low, close, volume, quote volume and trade count over the window's trades, duplicates excluded, the window half-open [window_start, window_end) in UTC. The day is the UTC day, from 00:00:00 UTC to the next, whatever time zone a reader sets.",
       "columns": [
         {
@@ -140,6 +140,13 @@
         "year(window_start)"
       ],
       "retentionDays": null,
+      "quality": [
+        {
+          "name": "window_end_never_earlier_than_last_trade_at",
+          "type": "sql",
+          "description": "window_end is never earlier than last_trade_at, the latest market-analytics.canonical-trades.trades.trade_ts among the row's input rows: a delay on window_end is at least as strict as one on market-analytics.canonical-trades.trades.trade_ts (k2gen check, access.inherit-delay)."
+        }
+      ],
       "roles": [
         {
           "role": "full_reader",
@@ -169,7 +176,7 @@
       "testedRef": "audited",
       "contractFile": "documents/contracts/market-analytics/candles/ohlcv_1h.odcs.yaml",
       "layer": "gold",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "purpose": "One row per venue, instrument and one-hour window holding at least one trade: its open, high, low, close, volume, quote volume and trade count over the window's trades, duplicates excluded, the window half-open [window_start, window_end) in UTC.",
       "columns": [
         {
@@ -280,6 +287,13 @@
         "year(window_start)"
       ],
       "retentionDays": null,
+      "quality": [
+        {
+          "name": "window_end_never_earlier_than_last_trade_at",
+          "type": "sql",
+          "description": "window_end is never earlier than last_trade_at, the latest market-analytics.canonical-trades.trades.trade_ts among the row's input rows: a delay on window_end is at least as strict as one on market-analytics.canonical-trades.trades.trade_ts (k2gen check, access.inherit-delay)."
+        }
+      ],
       "roles": [
         {
           "role": "full_reader",
@@ -309,7 +323,7 @@
       "testedRef": "audited",
       "contractFile": "documents/contracts/market-analytics/candles/ohlcv_1m.odcs.yaml",
       "layer": "gold",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "purpose": "One row per venue, instrument and one-minute window holding at least one trade: its open, high, low, close, volume, quote volume and trade count over the window's trades, duplicates excluded, the window half-open [window_start, window_end) in UTC.",
       "columns": [
         {
@@ -420,6 +434,13 @@
         "month(window_start)"
       ],
       "retentionDays": null,
+      "quality": [
+        {
+          "name": "window_end_never_earlier_than_last_trade_at",
+          "type": "sql",
+          "description": "window_end is never earlier than last_trade_at, the latest market-analytics.canonical-trades.trades.trade_ts among the row's input rows: a delay on window_end is at least as strict as one on market-analytics.canonical-trades.trades.trade_ts (k2gen check, access.inherit-delay)."
+        }
+      ],
       "roles": [
         {
           "role": "full_reader",
@@ -449,7 +470,7 @@
       "testedRef": "audited",
       "contractFile": "documents/contracts/market-analytics/candles/ohlcv_5m.odcs.yaml",
       "layer": "gold",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "purpose": "One row per venue, instrument and five-minute window holding at least one trade: its open, high, low, close, volume, quote volume and trade count over the window's trades, duplicates excluded, the window half-open [window_start, window_end) in UTC.",
       "columns": [
         {
@@ -560,6 +581,13 @@
         "month(window_start)"
       ],
       "retentionDays": null,
+      "quality": [
+        {
+          "name": "window_end_never_earlier_than_last_trade_at",
+          "type": "sql",
+          "description": "window_end is never earlier than last_trade_at, the latest market-analytics.canonical-trades.trades.trade_ts among the row's input rows: a delay on window_end is at least as strict as one on market-analytics.canonical-trades.trades.trade_ts (k2gen check, access.inherit-delay)."
+        }
+      ],
       "roles": [
         {
           "role": "full_reader",

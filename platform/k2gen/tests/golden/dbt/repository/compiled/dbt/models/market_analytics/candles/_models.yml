@@ -127,6 +127,11 @@ models:
         - venue
         - instrument_id
         - window_start
+  - k2_quality:
+      name: window_end_never_earlier_than_last_trade_at
+      arguments:
+        query: select count(*) from ${table} where not coalesce("window_end" >= "last_trade_at", false)
+        holds: metric_value = 0
 - name: candles__ohlcv_1h
   description: 'One row per venue, instrument and one-hour window holding at least one trade: its open, high, low, close,
     volume, quote volume and trade count over the window''s trades, duplicates excluded, the window half-open [window_start,
@@ -253,6 +258,11 @@ models:
         - venue
         - instrument_id
         - window_start
+  - k2_quality:
+      name: window_end_never_earlier_than_last_trade_at
+      arguments:
+        query: select count(*) from ${table} where not coalesce("window_end" >= "last_trade_at", false)
+        holds: metric_value = 0
 - name: candles__ohlcv_1m
   description: 'One row per venue, instrument and one-minute window holding at least one trade: its open, high, low, close,
     volume, quote volume and trade count over the window''s trades, duplicates excluded, the window half-open [window_start,
@@ -379,6 +389,11 @@ models:
         - venue
         - instrument_id
         - window_start
+  - k2_quality:
+      name: window_end_never_earlier_than_last_trade_at
+      arguments:
+        query: select count(*) from ${table} where not coalesce("window_end" >= "last_trade_at", false)
+        holds: metric_value = 0
 - name: candles__ohlcv_5m
   description: 'One row per venue, instrument and five-minute window holding at least one trade: its open, high, low, close,
     volume, quote volume and trade count over the window''s trades, duplicates excluded, the window half-open [window_start,
@@ -505,3 +520,8 @@ models:
         - venue
         - instrument_id
         - window_start
+  - k2_quality:
+      name: window_end_never_earlier_than_last_trade_at
+      arguments:
+        query: select count(*) from ${table} where not coalesce("window_end" >= "last_trade_at", false)
+        holds: metric_value = 0

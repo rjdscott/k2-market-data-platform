@@ -16,7 +16,8 @@ schema-valid documents. Then, each rule a code in CODES:
   model for anything else; a serving table its port's `serves`, and a serving-only product is
   paused (ADR-057);
 - columns: every column described, physical types as model.physical_type_problem allows, every
-  column a partitioning, sort, policy or latency element names exists, every port resolves;
+  column a partitioning, sort, policy, latency element or neverEarlierThan's latest names exists,
+  every port resolves;
 - relationships (plan 005, the owner's decisions of 2026-11-28): a column's key into another
   product's table names a product of the set (docs.reference-unresolved) that is not retired, a
   table and column it has, of the column's physical type, through one of the referring product's
@@ -26,7 +27,8 @@ schema-valid documents. Then, each rule a code in CODES:
   timestamp(6) with time zone the join is as of; a target without history takes neither;
 - quality: every rule is one K2 runs (k2gen.emit.dbt.quality_test, the one mapping), so none is
   dropped: a custom dbt, sql or library rule on a dbt table, a k2-connector rule on a connector
-  table, or text;
+  table, or text; a column's neverEarlierThan is the sql rule model.never_earlier_proof makes, so
+  only on a dbt table;
 - unit tests: a unit test of an incremental model states which branch it tests,
   `overrides: {macros: {is_incremental: <bool>}}`, which dbt refuses to parse without;
 - layers: bronze is written only by connectors and a connector writes only bronze (ADR-056 part 2);
@@ -412,8 +414,17 @@ def _table(d: _Dir, table: str, c: Any, tables: dict[str, Any], read: set[str], 
             quality_test(model.quality_of(entry), build, names)
         except (ValueError, model.DocumentError) as e:
             yield _finding("docs.quality-unsupported", path, f"$.schema[0].quality[{i}]: quality rule {entry.get('name') or entry.get('description') or i}: {str(e).removeprefix('implementation: ')}; K2 would run nothing for it")
+    for i, proof in enumerate(map(model.never_earlier_proof, columns)):  # the rules model.load adds for neverEarlierThan
+        if proof is None:
+            continue
+        try:
+            quality_test(proof, build, names)
+        except ValueError as e:
+            yield _finding("docs.quality-unsupported", path, f"$.schema[0].properties[{i}].customProperties: neverEarlierThan, proven by quality rule {proof.name}: {e}; K2 would run nothing for it")
 
     named = [(_prop_at(c, "partitioning"), _source(f)) for f in props.get("partitioning", [])]
+    named += [(f"$.schema[0].properties[{i}].customProperties", p["value"]["latest"]) for i, col in enumerate(columns)
+              for p in col.get("customProperties", []) if p["property"] == model.NEVER_EARLIER]
     named += [(_prop_at(c, "sort"), s.split()[0]) for s in props.get("sort", [])]
     for role, policy in props.get("policies", {}).items():
         at = f"{_prop_at(c, 'policies')}.{role}"

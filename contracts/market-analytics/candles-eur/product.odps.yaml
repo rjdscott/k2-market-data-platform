@@ -45,7 +45,7 @@ inputPorts:
   # the ECB rates are read empty when absent; the candles and the security master are read at
   # their last audited snapshot, since zero rows of them would leave nothing to value.
   - name: ohlcv_1d
-    version: 1.0.0
+    version: 1.0.1
     contractId: market-analytics.candles.ohlcv_1d
     customProperties:
       - property: required
@@ -97,7 +97,7 @@ outputPorts:
     contractId: market-analytics.candles-eur.ohlcv_1d_eur
     inputContracts:
       - id: market-analytics.candles.ohlcv_1d
-        version: 1.0.0
+        version: 1.0.1
       - id: reference-data.security-master.instrument
         version: 1.0.0
       - id: reference-data.security-master.asset

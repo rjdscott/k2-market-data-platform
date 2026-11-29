@@ -115,31 +115,76 @@ def _derived(column: int, *sources: str) -> dict[str, Any]:
             "value": [f"sensor-net.station-readings.silver_readings.{s}" for s in sources]}
 
 
+def _column(name: str, physical: str, *sources: str) -> dict[str, Any]:
+    return {"file": GOLD, "append": "schema/0/properties", "value": {
+        "name": name, "physicalType": physical, "description": "x",
+        "transformSourceObjects": [f"sensor-net.station-readings.silver_readings.{s}" for s in sources]}}
+
+
+NEVER_EARLIER = {"file": GOLD, "append": "schema/0/properties/0/customProperties", "value": {
+    "property": "neverEarlierThan", "value": {"input": "sensor-net.station-readings.silver_readings.read_at", "latest": "last_read_at"}}}
+# gold delays delayed_reader 30 minutes on load_date, derived from silver's read_at (20 minutes) and
+# declared never earlier than it through last_read_at; scope [north] within [north, south] on
+# silver's region passed through; operator_note reaches no column of the output.
+STRICT = [
+    {"file": SILVER, "set": "customProperties/6/value/delayed_reader",
+     "value": {"delay": {"column": "read_at", "minutes": 20}, "mask": ["operator_note"],
+               "rowScope": {"column": "region", "values": ["north", "south"]}}},
+    {"file": GOLD, "append": "roles", "value": {"role": "delayed_reader", "access": "read"}},
+    {"file": GOLD, "append": "customProperties", "value": {"property": "policies", "value": {"delayed_reader": {
+        "delay": {"column": "load_date", "minutes": 30}, "rowScope": {"column": "region", "values": ["north"]}}}}},
+    {"file": GOLD, "set": "schema/0/properties/0/physicalType", "value": "timestamp(6) with time zone"},
+    {"file": GOLD, "append": "customProperties", "value": {"property": "partitioning", "value": ["region"]}},
+    _derived(0, "read_at"), _derived(1, "station_id"), _derived(2, "station_id"), _derived(3, "value"),
+    _column("region", "varchar", "region"), _column("last_read_at", "timestamp(6) with time zone", "read_at"), NEVER_EARLIER,
+]
+
+
 def test_an_output_at_least_as_strict_on_every_dimension_passes() -> None:
-    # delay 30 >= 20 on a column derived from read_at; scope [north] within [north, south] on a
-    # column derived from region; operator_note reaches no column of the output.
-    steps = [
-        {"file": SILVER, "set": "customProperties/6/value/delayed_reader",
-         "value": {"delay": {"column": "read_at", "minutes": 20}, "mask": ["operator_note"],
-                   "rowScope": {"column": "region", "values": ["north", "south"]}}},
-        {"file": GOLD, "append": "roles", "value": {"role": "delayed_reader", "access": "read"}},
-        {"file": GOLD, "append": "customProperties", "value": {"property": "policies", "value": {"delayed_reader": {
-            "delay": {"column": "load_date", "minutes": 30}, "rowScope": {"column": "station_id", "values": ["north"]}}}}},
-        {"file": GOLD, "set": "schema/0/properties/0/physicalType", "value": "timestamp(6) with time zone"},
-        {"file": GOLD, "append": "customProperties", "value": {"property": "partitioning", "value": ["station_id"]}},
-        _derived(0, "read_at"), _derived(1, "station_id", "region"), _derived(2, "station_id"), _derived(3, "value"),
-    ]
-    assert codes(changed(steps)) == set()
+    assert codes(changed(STRICT)) == set()
 
 
-# gold offers delayed_reader over silver's, which masks operator_note; readings derives from it, masked
+@pytest.mark.parametrize("step", [
+    {"file": GOLD, "set": "schema/0/properties/0/customProperties/1/value/input",
+     "value": "sensor-net.station-readings.silver_readings.region"},  # another input column
+    {"file": GOLD, "set": "schema/0/properties/0/customProperties/1/value/latest", "value": "load_date"},  # itself: proves nothing
+    {"file": GOLD, "set": "schema/0/properties/0/customProperties/1/value/latest", "value": "readings"},  # not derived from read_at
+    {"file": GOLD, "set": "schema/0/properties/0/customProperties/1/value/latest", "value": "last_seen"},  # no such column
+    {"file": GOLD, "set": "customProperties/1/value", "value": {"code": "daily_load@1"}},  # no dbt test runs on a transform
+    {"file": GOLD, "remove": "schema/0/properties/0/customProperties/1"},  # no declaration: derived is not equal
+], ids=["input", "itself", "underived", "unknown", "transform", "undeclared"])
+def test_a_delay_on_a_derived_column_holds_only_with_a_proof_that_runs(step: dict[str, Any]) -> None:
+    found = access.check(docset(changed([*STRICT, step])), None)
+    assert {f.code for f in found} == {"access.inherit-delay"}, [f.message for f in found]
+    assert "derives from sensor-net.station-readings.silver_readings.read_at" in found[0].message
+
+
+REGION = "schema/0/properties/4"  # appended by STRICT, after gold's four
+
+
+@pytest.mark.parametrize("steps", [
+    [{"file": GOLD, "set": f"{REGION}/name", "value": "region_code"},  # one entry, another name: upper(region), say
+     {"file": GOLD, "set": "customProperties/3/value/delayed_reader/rowScope/column", "value": "region_code"},
+     {"file": GOLD, "set": "customProperties/4/value", "value": ["region_code"]}],
+    [{"file": GOLD, "set": f"{REGION}/transformLogic", "value": "upper(region)"}],  # its own name, but said transformed
+    [{"file": GOLD, "set": f"{REGION}/transformDescription", "value": "The region, upper case."}],
+], ids=["renamed", "logic", "description"])
+def test_a_row_scope_holds_only_on_the_input_column_passed_through(steps: list[dict[str, Any]]) -> None:
+    found = access.check(docset(changed([*STRICT, *steps])), None)
+    assert {f.code for f in found} == {"access.inherit-row-scope"}, [f.message for f in found]
+    assert "does not pass it through" in found[0].message
+
+
+# gold offers delayed_reader over silver's, which masks operator_note; readings derives from it,
+# masked; the delay is on silver's read_at, passed through as gold's first column
 MASKED = [
     {"file": SILVER, "set": "customProperties/6/value/delayed_reader",
      "value": {"delay": {"column": "read_at", "minutes": 20}, "mask": ["operator_note"]}},
     {"file": GOLD, "append": "roles", "value": {"role": "delayed_reader", "access": "read"}},
     {"file": GOLD, "append": "customProperties", "value": {"property": "policies", "value": {"delayed_reader": {
-        "delay": {"column": "load_date", "minutes": 20}, "mask": ["readings"]}}}},
+        "delay": {"column": "read_at", "minutes": 20}, "mask": ["readings"]}}}},
     {"file": GOLD, "set": "schema/0/properties/0/physicalType", "value": "timestamp(6) with time zone"},
+    {"file": GOLD, "set": "schema/0/properties/0/name", "value": "read_at"},
     _derived(0, "read_at"), _derived(1, "station_id"), _derived(2, "operator_note"), _derived(3, "value"),
 ]
 
@@ -306,7 +351,7 @@ WEEKLY = "contracts/ops-insight/daily-load/gold_weekly.odcs.yaml"
 
 def _weekly(masked: bool) -> set[str]:
     """MASKED with a sibling of gold, gold_weekly, each column derived from gold's of its name,
-    delayed 20 minutes on load_date, readings masked or not: the inherit-* and lineage codes
+    delayed 20 minutes on read_at, readings masked or not: the inherit-* and lineage codes
     `access.check` reports."""
     documents = changed(MASKED)
     weekly = model.parse(GOLD, documents[GOLD])
@@ -326,10 +371,15 @@ def _weekly(masked: bool) -> set[str]:
 
 def test_a_column_derived_through_a_sibling_is_held_to_the_input_column_it_comes_from() -> None:
     """Lineage naming the product's own table is followed to the input's columns: weekly's readings
-    come from silver's operator_note through gold's, so shown it is refused; weekly's delay on a
-    column from gold's load_date is on silver's read_at, so it passes."""
+    come from silver's operator_note through gold's, so shown it is refused; weekly's delay on
+    gold's read_at is on silver's read_at passed through twice, so it passes. Renamed on the way,
+    it no longer passes silver's through."""
     assert _weekly(masked=False) == {"access.inherit-mask"}
     assert _weekly(masked=True) == set()
+    own = {"d.p.a": {"schema": [{"properties": [{"name": "ts", "transformSourceObjects": ["d.q.i.ts"]},
+                                                {"name": "at", "transformSourceObjects": ["d.q.i.ts"]}]}]}}
+    assert access._passes({"name": "ts", "transformSourceObjects": ["d.p.a.ts"]}, own) == "d.q.i.ts"
+    assert access._passes({"name": "at", "transformSourceObjects": ["d.p.a.at"]}, own) is None
 
 
 def test_lineage_through_own_tables_is_none_where_any_step_declares_none() -> None:
@@ -405,3 +455,27 @@ def test_the_enriched_fixture_joins_the_type_2_instrument_only_as_of_a_time() ->
     (unexpected,) = enriched({"file": EUR, "set": "schema/0/properties/4/relationships/0/customProperties",
                               "value": [{"property": "asOf", "value": "known"}, {"property": "asOfColumn", "value": "window_end"}]})
     assert unexpected.code == "docs.relationship-as-of-unexpected"
+
+
+CANDLES_1D = "contracts/market-analytics/candles/ohlcv_1d.odcs.yaml"
+
+
+def test_candles_delayed_on_window_start_is_refused() -> None:
+    """The 2026-11-29 review's case on the real documents: window_start derives from trade_ts as
+    truly as window_end, and a delay on it shows today's candle while its trades are seconds old.
+    window_end holds because it declares neverEarlierThan trade_ts through last_trade_at, whose dbt
+    test the model carries; window_start declares none, so moved there the delay is refused."""
+    from test_repository_documents import repository_set
+
+    documents = dict(repository_set().documents)
+    (table,) = [t for p in model.load(repository_set()).products for t in p.tables if t.path == CANDLES_1D]
+    (proof,) = [q for q in table.quality if q.name == "window_end_never_earlier_than_last_trade_at"]
+    assert proof.query == 'select count(*) from ${table} where not coalesce("window_end" >= "last_trade_at", false)'
+    assert proof.thresholds == {"mustBe": 0}
+    doc = model.parse(CANDLES_1D, documents[CANDLES_1D])
+    at = next(i for i, p in enumerate(doc["customProperties"]) if p["property"] == "policies")
+    found = access.check(docset(changed([{"file": CANDLES_1D, "set": f"customProperties/{at}/value/delayed_reader/delay/column",
+                                          "value": "window_start"}], documents)), None)
+    assert (CANDLES_1D, "access.inherit-delay") in {(f.path, f.code) for f in found}, [f.message for f in found]
+    (refused,) = [f for f in found if f.path == CANDLES_1D]
+    assert "on window_start, which derives from market-analytics.canonical-trades.trades.trade_ts" in refused.message

@@ -15,7 +15,7 @@
   "inputs": [
     {
       "contractId": "market-analytics.candles.ohlcv_1d",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "relation": "market_analytics.candles.ohlcv_1d",
       "required": false,
       "maxLagMinutes": 15
