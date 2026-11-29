@@ -146,6 +146,15 @@ under the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0). The
 MIT licence above does not cover it. Source commit and sha256 are in
 contracts/schema/README.md.
 
+contracts/schema/openlineage-2-0-2.json is the JSON Schema of the OpenLineage
+spec 2-0-2, copyright contributors to the OpenLineage project, spec/OpenLineage.json
+of https://github.com/OpenLineage/OpenLineage at tag 1.55.0 (commit
+5ec09f180d0857327a58b85531b7447d069abf07), vendored unmodified under the Apache
+License 2.0 (https://www.apache.org/licenses/LICENSE-2.0). The MIT licence above
+does not cover it. sha256
+69f68bee00b9beac88a87059c0102410e7bb05f3f43c46d02a0409831eceb0d2, which
+tests/test_openlineage_schema.py checks.
+
 Generated test expectations
 ===========================
 

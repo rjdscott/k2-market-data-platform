@@ -6,9 +6,14 @@ requires-python = ">=3.12,<3.14"
 # Checked 2026-11-25 on PyPI: dbt-core 1.12.7 (2026-11-12) and dbt-trino 1.12.0
 # (2026-11-13) are the newest releases; dbt-trino 1.12 requires dbt-core >= 1.12.
 # dbt-trino says it is tested on Trino 478; it was run on 484 (dbt/README.md).
+# openlineage-dbt 1.55.0 (2026-10-29), checked 2026-11-30, is the newest: dbt-ol and the artifact
+# processor it calls (openlineage-integration-common, the same version), whose adapters include
+# trino. It pins no dbt-core, and adding it moved no package already in uv.lock, so the dbt-runner
+# image's k2gen pin assertion still holds (docker/dbt-runner/Dockerfile).
 dependencies = [
     "dbt-core==1.12.7",
     "dbt-trino==1.12.0",
+    "openlineage-dbt==1.55.0",
 ]
 
 [tool.uv]
