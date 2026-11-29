@@ -851,3 +851,163 @@ build before publish (`docs.column-unknown` for a `latest` that is no column, `d
 on a table dbt does not build). A row scope has no proof, so only a pass-through carries one. Candles'
 four tables declare it on `window_end` through `last_trade_at` (candles 1.0.2); `candles-eur`'s
 `window_end` passes candles' through.
+
+## The data path as code, 2026-11-30 (phases 006 and 007, step I-1)
+
+Frozen for B1-T1a and B1-T1b (`scripts/verify/soak_diff.py`, `make soak-diff`) from the "Data path"
+section of [the 006 and 007 breakdown](../research/2026-11-29-phases-006-007-build-breakdown.md),
+against the release compiler as it is. Where this differs from the breakdown it says so. The table
+is the soak's definition: a path, image, service, one-shot key or rule this section cannot classify
+is UNCLASSIFIED and fails closed, and a new kind of path joins a table here, through the
+orchestrator, before soak-diff learns it.
+
+**Three classes.** `dp` (the data path: a change restarts the 48 hours), `serving` (k2-api and the
+catalog: a change restarts the 12 hours only), `other` (neither). Every item of every layer below
+takes exactly one.
+
+**Six layers, compared between two releases.** A release is the sealed directory
+`<releases root>/<id>` (`k2gen.release.read`, `platform/k2gen/k2gen/release.py:229-246`, which
+verifies every file against its manifest first; a release that fails that is an input error).
+
+| Layer | Items | Equal when |
+|---|---|---|
+| `file` | every path of `manifest.json` `files` (every release file but the manifest; `release.py:154-156`, `:183`), by the release-path table below | the sha256 in both manifests is the same, or the path's normalisation (below) gives equal text |
+| `image` | every key of `manifest.json` `images` (compose service to image ref; `scripts/deploy.py:1985-2033` names every service with an image, profiled ones included), by the service table below | the ref is the same string |
+| `compose` | each service of `compose/docker-compose.yml` (`model.RELEASE_COMPOSE`), parsed with `yaml.safe_load` so anchors and merge keys are resolved, as `release.changed_services` compares them (`release.py:94-100`); each entry of its top-level `networks` and `volumes` | the parsed values are equal; a top-level key other than `services`, `networks`, `volumes` and `x-*` (anchors, already resolved into the services) is UNCLASSIFIED |
+| `oneshot` | each key of `compiled/oneshots.json` `oneshots` (`platform/k2gen/k2gen/emit/pipeline.py:201-208`) | the key's object is equal |
+| `rules` | `compiled/trino/rules.json` and `compiled/trino/groups.txt` | equal after the canary normalisation (below) |
+| `repo` | every path of `git diff --name-only -z <FROM commit> <RELEASE commit>` (each manifest's `commit`), run in the repository, by the repository-path table below | (a path listed is a change) |
+
+Why the `repo` layer, beyond the breakdown's "every path of both releases' manifests": six inputs of
+data-path services reach the running stack from the live checkout, in neither a release nor an image
+(compose bind mounts): `./docker/redpanda` and `./schemas/avro` in `redpanda-init`
+(`docker-compose.yml:1267-1268`), `./config` in the three captures (`:1330`, `:1376`, `:1424`) and
+`./config/*.yaml` in `spark-iceberg` (`:959-960`), `./docker/lake` in `spark-iceberg` (`:955`),
+`./dbt` in `airflow-scheduler` and `airflow-dag-processor` (`:795`, `:861`), and
+`./docker/postgres/ddl` in `prefect-db` (`:627`). A manifest cannot see them; the two tags' trees
+can. A commit the repository lacks is an input error.
+
+**The repository-path table.** Ordered; the first row that matches wins; `**` is any depth, `*` one
+segment. A release path `documents/<p>` or `platform/<p>` takes the class of `<p>` here
+(`release.py:154-156`, `run_code` at `:56-62`).
+
+| Pattern | Class |
+|---|---|
+| `services/capture-rust/tests/**`, `**/README.md` (any README under any row of this table) | other |
+| `services/capture-rust/**`, `config/**` | dp |
+| `docker/redpanda/**`, `schemas/avro/**`, `docker/postgres/**` | dp |
+| `docker/lake/**`, `docker/spark/**`, `docker/fetch/**` | dp |
+| `domains/*/tests/**` | other |
+| `domains/**` | dp |
+| `docker/airflow/dags/**`, `docker/airflow/Dockerfile`, `docker/airflow/init-db.sh` | dp |
+| `docker/airflow/statsd-mapping.yml`, `docker/airflow/tests/**` | other |
+| `docker/dbt-runner/test_k2_dbt.py` | other |
+| `docker/dbt-runner/**` | dp |
+| `dbt/tests/**` | other |
+| `dbt/**` | dp |
+| `platform/runs/k2runs.py`, `platform/runs/run_record.sql`, `platform/runs/holds.sql` | dp |
+| `platform/runs/test_*.py` | other |
+| `platform/k2gen/tests/**` | other |
+| `platform/k2gen/**`, `contracts/**`, `scripts/verify/catalog_drift.py`, `scripts/deploy.py`, `tests/access/expectations.yaml` | dp |
+| `services/k2-api/**`, `platform/catalog-site/**` | serving |
+| `docker-compose.yml` | compared by the `compose` layer, not here |
+| `scripts/**`, `mk/**`, `Makefile`, `tests/**`, `docs/**`, `legacy/**`, `.github/**`, `.claude/**` | other |
+| `docker/prometheus/**`, `docker/grafana/**`, `docker/alertmanager/**`, `docker/tools/**`, `docker/clickhouse/**`, `docker/trino/**`, `docker/README.md` | other |
+| top-level `*.md`, `LICENSE`, `NOTICE`, `ruff.toml`, `.gitignore`, `.env.example`, `.trivyignore.yaml`, `schemas/README.md` | other |
+| anything else, `platform/runs/` and `services/` paths no row names included | UNCLASSIFIED |
+
+Beyond the breakdown's list: `docker/postgres/**` and the whole of `config/**` are dp (the bind
+mounts above), and a README anywhere is other; an image that copies one (the dbt-runner image
+copies `contracts/schema/` whole, `docker/dbt-runner/Dockerfile:35`) still shows as an `image`
+change.
+
+**The release-path table** (the `file` layer, after `documents/` and `platform/` above). Ordered,
+first match wins; a release path no row matches is UNCLASSIFIED (as `model.need_of` refuses a path
+`NEEDS_BY_PREFIX` lacks, `platform/k2gen/k2gen/model.py:148-166`).
+
+| Release path | Class | Normalisation before comparing |
+|---|---|---|
+| `manifest.json` | not an item: not in `files` | |
+| `provenance.json`, `documents/provenance.json` | other (tag, commit, tagger and each document's last commit, so always different) | |
+| `compose/docker-compose.yml`, `documents/docker-compose.yml` | the `compose` layer | |
+| `compiled/oneshots.json` | the `oneshot` layer | |
+| `compiled/trino/rules.json`, `compiled/trino/groups.txt` | the `rules` layer | |
+| `compiled/lake/backup-set.json` | dp | the top-level `tag` removed (`platform/k2gen/k2gen/emit/lake.py:328`: it is the release tag, always different) |
+| `compiled/products/**`, `compiled/airflow/**`, `compiled/dbt/**`, `compiled/lake/**`, `compiled/trino/etc/**`, `compiled/trino/views.json`, `compiled/trino/views/**` | dp | |
+| `compiled/catalog/**` | serving | the top-level `tag` and `issued` removed (`emit/catalog.py:161`, `:173`, `:192`) |
+| `compiled/api/**` | serving | |
+| `compiled/prometheus/**` | other | |
+
+`compiled/trino/views/**` is beyond the breakdown's list: deploy's views step compares each view's
+SQL file (`scripts/deploy.py:520-522`). Without the two normalisations no two releases of two tags
+could be SAME on either line.
+
+**The canary normalisation.** Each release's rules name its own canary,
+`k2_release_<setSha256[:12]>` (`model.canary_user`, `model.py:576-580`), in the `queries` rule's user
+pattern; every match of `k2_release_[0-9a-f]{12}` in either file is replaced by
+`k2_release_CANARY`, then the two files are compared byte for byte. No other part of a rule is
+exempt: the wrapper's drift check reads every table rule (`scripts/verify/catalog_drift.py:288-306`, `rule_reach`).
+
+**The service table** (the `image` and `compose` layers; a service no row names is UNCLASSIFIED).
+
+| Service, network or volume | Class |
+|---|---|
+| services `redpanda`, `redpanda-init`, `capture-*`, `minio`, `prefect-db`, `lakekeeper-migrate`, `lakekeeper`, `lake-init`, `spark-iceberg`, `trino`, `airflow-migrate`, `airflow-api-server`, `airflow-scheduler`, `airflow-dag-processor`, `fetch`, `dbt-runner` | dp |
+| service `k2-api`; volume `k2-site` | serving |
+| services `prometheus`, `grafana`, `cadvisor`, `alertmanager`, `airflow-statsd`, `redpanda-console`, `tools`, `clickhouse` | other |
+| networks `k2-net`, `k2-catalog`, `k2-egress`; volumes `redpanda-data`, `minio-data`, `postgres-data`, `k2-spool`, `k2-openlineage` | dp |
+| volumes `clickhouse-data`, `clickhouse-logs`, `prometheus-data`, `grafana-data`, `alertmanager-data` | other |
+
+**The one-shot keys:** `fetch` and `dbt-runner` dp; `tools` other (no DAG task runs it, the factory
+runs `fetch` and `dbt-runner` only, `docker/airflow/dags/factory.py:480-484`). A key no row names is
+UNCLASSIFIED.
+
+**The command.**
+
+```text
+make soak-diff RELEASE=<id> [FROM=<id>]
+python3 scripts/verify/soak_diff.py <release dir> <from dir> [--repo <git directory>]
+```
+
+`FROM` defaults to the release id held in `${K2_RELEASES}/soak-from`, one line, which B1-D1 writes
+once (`make soak-from RELEASE=<id>`, a `tools` one-shot, as `make demo-baseline` writes its record:
+the releases root is written inside `tools`); with neither, an input error. `--repo` defaults to
+the checkout holding the script. Read-only: it writes nothing and reaches no container.
+
+**Its lines**, on stdout, in this order, nothing else:
+
+```text
+soak-diff: from <FROM id> to <RELEASE id>
+soak-diff: UNCLASSIFIED <layer> <item>              one per item no table classifies
+soak-diff: ERROR <message>                          one per input error (a release unreadable or failing its manifest, a commit missing, no FROM)
+soak-diff: DP <layer> <item> added|removed|changed      one per data-path difference
+soak-diff: SERVING <layer> <item> added|removed|changed one per serving difference
+soak-diff: data path SAME|CHANGED
+soak-diff: serving SAME|CHANGED
+```
+
+`<item>` is the path (`file`, `rules`, `repo`), the service name (`image`), `service:<name>`,
+`network:<name>` or `volume:<name>` (`compose`), or the key (`oneshot`). An `other` difference
+prints nothing. The two verdict lines print only when there is no UNCLASSIFIED and no ERROR line.
+
+**Its exits:** 0, both verdicts printed and `data path SAME` (serving may be CHANGED: during the 48
+hours every serving deploy is expected); 1, `data path CHANGED`; 2, any UNCLASSIFIED or ERROR line,
+no verdict. **SAME** is exit 0 with `soak-diff: data path SAME`; the 12 hours' check is the
+`serving` line, read by the operator (W5-7, W5-8).
+
+**What restarts the 48 hours:** a deploy whose `make soak-diff RELEASE=<it> FROM=<B1's>` exits 1 or
+2; any live operation of the breakdown's list (its "Data path" (a), last row) or of a data-path
+service or volume above.
+
+**What restarts the 12 hours** (on W5-2's release, from W5-3's reset): `make soak-diff
+RELEASE=<live> FROM=<W5-2's id>` printing `serving CHANGED` or exiting non-zero; any other release
+deployed (`make release-status` names another); the `k2-api` container stopped or recreated; any
+restart of the 48 hours. A rerun of the catalog site from the same release (deploy's site step, the
+daily timer) is not a change; nor are `docs/**`, operator scripts, or tests but
+`tests/access/expectations.yaml`.
+
+**Tests (B1-T1a, B1-T1b):** two releases compiled from one tree under two tags are SAME on both
+lines; then one change per class of every table (a dp file, a serving file, an other file, an image
+of each class, a service, a network, a volume, a one-shot key, a rule line, the canary's name alone,
+a repository path of each class) gives the line and exit above, and one unclassified item of each
+layer gives exit 2.
