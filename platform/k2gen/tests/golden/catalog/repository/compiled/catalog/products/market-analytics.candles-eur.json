@@ -6,8 +6,8 @@
   "status": "active",
   "type": "consumerAligned",
   "owner": "analytics-team",
-  "purpose": "One row per venue, instrument and UTC day holding a trade: the day's open, high, low and close in euros, each the candle's price in its quote currency divided by the ECB's reference rate of that currency, the rate the platform knew at the end of the day.",
-  "limitations": "A value in euros only where the quote asset is a currency the ECB fixes or the euro itself: a stablecoin or crypto quote has no currency, so its row is rate_missing rather than priced as if a stablecoin were a dollar. The rate is a reference fixing published once a TARGET day, not a market rate at the close: a candle uses the newest fixing published by its window_end, so a weekend's candles use Friday's. A build rewrites only the newest day and the six before it: a candle older than that keeps the instrument, rate or rate_missing it was built with, and a new venue's older candles are not backfilled until make rebuild runs on the chain. Kraken only, as candles is; its terms of reuse are not yet recorded, so the product stays owner-only. The rates are the ECB's (Source: European Central Bank), used under their terms: the euro values are this product's computation from them, not ECB data.",
+  "purpose": "One row per venue, instrument and UTC day holding a trade: the day's open, high, low and close in euros, each the candle's price in its quote currency divided by the ECB's reference rate of that currency: the newest fixing published by the end of the day, publication taken as 16:00 Frankfurt time on the fixing's day (the ECB product's convention, not when the platform landed the file), and six days old at most.",
+  "limitations": "A value in euros only where the quote asset is a currency the ECB fixes or the euro itself: a stablecoin or crypto quote has no currency, so its row is rate_missing rather than priced as if a stablecoin were a dollar. The rate is a reference fixing published once a TARGET day, not a market rate at the close: a candle uses the newest fixing published by its window_end, so a weekend's candles use Friday's. A build rewrites the seven days to the older of the candles' newest day and this table's, every candle not yet here and every rate_missing row of a currency: a valued candle before those days keeps the instrument and rate it was built with, so one valued on an older fixing while newer ones were late keeps it (its rate_date says which) until make rebuild runs on the chain. Kraken only, as candles is; its terms of reuse are not yet recorded, so the product stays owner-only. The rates are the ECB's (Source: European Central Bank), used under their terms: the euro values are this product's computation from them, not ECB data.",
   "usage": "Read market_analytics.candles_eur.ohlcv_1d_eur, keyed by (venue, instrument_id, window_start) as candles.ohlcv_1d is, and filter rate_missing false for the rows valued in euros. rate_date and eur_rate name the fixing used; join fx_reference.ecb_fx_rates.gold_eur_rates_daily on (rate_date, currency = quote_currency) for whether it was carried. A delayed_reader sees a candle once its window_end is at least 20 minutes old.",
   "issued": "2026-01-01T00:00:00Z",
   "periodicity": "40 0 * * *",
@@ -118,7 +118,7 @@
           "type": "date",
           "required": false,
           "primaryKey": false,
-          "description": "The TARGET day of the fx-reference.ecb-fx-rates.gold_eur_rates_daily row eur_rate is, the newest one known at window_end; null for a euro quote, which needs none, and where rate_missing."
+          "description": "The TARGET day of the fx-reference.ecb-fx-rates.gold_eur_rates_daily row eur_rate is, the newest one known at window_end and at most six days before window_start's day; null for a euro quote, which needs none, and where rate_missing."
         },
         {
           "name": "eur_rate",
@@ -160,7 +160,7 @@
           "type": "boolean",
           "required": true,
           "primaryKey": false,
-          "description": "True where the candle has no euro value: a stablecoin or crypto quote, or a currency with no rate known at window_end (the ECB input paused, the currency not fixed, or its rate null in the ECB product after five TARGET days carried)."
+          "description": "True where the candle has no euro value: a stablecoin or crypto quote, or a currency with no rate known at window_end (the ECB input paused, the currency not fixed, its rate null in the ECB product after five TARGET days carried, or its newest fixing seven days or more before the candle's day). A later build with a rate values the row."
         }
       ],
       "partitioning": [
