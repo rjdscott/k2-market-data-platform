@@ -29,7 +29,7 @@ names, today beside the target.
 | 20 | [The target: a data product platform](20-target-data-product-platform.md) | the TARGET decided on 2026-11-26, not what runs: ethos, twelve diagrams, worked examples, distance from today |
 | 21 | [Releases and deploy](21-releases-and-deploy.md) | how documents become a running system: the tag's document set, checks, emitters, the sealed release and its run code, the pointers each service reads, the drain, verification, rollback, and the ECB product's path from file to reader |
 | 22 | [Access and identity](22-access-and-identity.md) | who can see what and why it holds: passwords over TLS, default-deny rules, named policies, the reader view over the tested tag, the catalog fence, storage keys per engine, the REST API k2-api, the catalog site, known limits |
-| 23 | [What runs, and crypto as products](23-crypto-as-products.md) | TARGET text, built on the phase 004 branch and not yet deployed: the five Kraken and derived products and how they chain, where each engine and key acts, what each reader role sees, `complete`, `partial` and `degraded`, holds |
+| 23 | [What runs, and crypto as products](23-crypto-as-products.md) | The five Kraken and derived products and how they chain, where each engine and key acts, what each reader role sees, `complete`, `partial` and `degraded`, holds |
 | 25 | [Joins across domains](25-joins-across-domains.md) | TARGET text, built on the phase 005 branch and not yet deployed: `candles-eur` and `fx-crosses`, the two times a join to history is as of (`k2_as_of`), what a contract declares and k2gen checks, inheritance of access policy, what a reader sees, an absent input |
 | A1 | [Technology stack](A1-technology-stack.md) | versions and the ADR behind each |
 
