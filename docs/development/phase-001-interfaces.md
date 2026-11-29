@@ -1129,3 +1129,65 @@ grant.
 **The DAG,** `query_usage`, `cron: "13 * * * *"`, the Kafka connector's tasks (I-1 of 2026-11-28),
 `maxOffsetsPerPartition` B1-U4's. Its builder and publisher are `dbt_query_usage` and
 `pub_query_usage` (`model.builder`, `model.publisher`).
+
+## The Kafka JSON payload, 2026-11-30 (phases 006 and 007, step I-3)
+
+Frozen for B1-J1 to B1-J3, B1-U4 and B1-L8. A second framing beside the capture's: the two
+governance topics carry JSON text with no framing and no schema registry (Trino's listener, I-2;
+the OpenLineage post, I-4). The Avro path, `avro-confluent`, is unchanged byte for byte in what it
+compiles, lands, stages and audits; W0-2's groups a to c hold it.
+
+**The product file** (`k2-v2.schema.json#/$defs/kafkaConnector`, B1-J1):
+
+| Field | `avro-confluent` (as today) | `json` |
+|---|---|---|
+| `envelope.format` | `avro-confluent` | `json`: each record value is one JSON document as UTF-8 text |
+| `envelope.contract` | required (`connectors.envelope-unresolved`) | absent: the bronze contract is the one schema |
+| `registry` | required, a stack host (`connectors.host-outside-stack`) | absent, refused by the schema |
+| `filter` | optional | absent, refused by the schema: every record of the range is staged |
+| `brokers`, `topic`, `payload` (`json`, the value's format), `startFrom`, `maxOffsetsPerPartition` | as today | as today |
+
+The rules are schema conditionals on `envelope.format`, so no new check code;
+`connectors.host-outside-stack` checks the brokers alone for `json`
+(`platform/k2gen/k2gen/checks/connectors.py:134-141`), and `connectors.topic-*` are unchanged.
+
+**The landing is unchanged**: every record of the planned range in `lake.<fence>.landing`,
+`record_key` and `record_value` the bytes as read (I-1 of 2026-11-28; `docker/lake/kafka.py:76-80`),
+the same snapshot summary keys (`tests/test_frozen_interfaces.py:222-229` holds them; JSON adds
+none), the same plan, resume point, accept-data-loss and race rules.
+
+**Bronze** (`connectors.kafka-bronze-shape` gains the `json` shape): one connector table,
+`lake.<fence>.bronze_<name>`, keyed (`kafka_partition`, `kafka_offset`), primary key positions 1 and
+2, columns exactly these in this order, by name and type:
+
+| Column | Type | Required | Value |
+|---|---|---|---|
+| `kafka_partition` | integer | yes | the landing's |
+| `kafka_offset` | bigint | yes | the landing's |
+| `kafka_timestamp` | timestamp(6) with time zone | yes | the landing's |
+| `payload` | varchar | no | the record value's bytes as text, when they are valid UTF-8; null otherwise, and for a null value |
+| `batch_id`, `landed_at`, `run_id`, `release_id` | varchar, timestamp(6) with time zone, varchar, varchar | yes | the landing batch's lineage (`KAFKA_LINEAGE`, `connectors.py:62`) |
+
+No `schema_id` and no decoded column: silver reads `payload` with Trino's JSON functions. Compiled
+`pipeline.json` bronze `values` are `["kafka_timestamp", "payload"]` (`emit/pipeline.py:131-137`
+already leaves out the key and the lineage).
+
+**Staging** (`kafka.py`, B1-J2), by offset exactly as today (`stage`, `kafka.py:485-538`): per
+partition the landing rows after bronze's through-offset to the landing's end offset, at one landing
+snapshot, never from the topic; kept equals rows read and skipped is 0 (no filter); the bronze commit
+carries `k2.kafka-offsets`, `k2.src-snapshot-id` and `k2.kafka-skipped` (all zero). The branch is
+chosen by the compiled `connector.envelope.format`; the registry is never asked.
+
+**The audit**, the same three checks under the same names (`CHECKS`, `kafka.py:87`), so publish is
+unchanged: `accounting` and `keys_unique` as today; `parses` passes a staged row when its `payload`
+is not null, parses as JSON (RFC 8259) whose top-level value is an object, and equals the UTF-8
+decode of the landing row it came from, read again at the snapshot the stage read. A failure names
+partition and offset, at most `LISTED` (10) rows, and never a byte or a character of the payload,
+since a payload can carry what I-2 and I-4 drop elsewhere. A batch that staged nothing passes each,
+as today.
+
+**Proofs:** the fixture product of a new set (`platform/k2gen/tests/fixtures/kafka-json-fixture/`,
+B1-J1) compiles with the Avro goldens unchanged; `tests/test_lake_kafka.py` (B1-J2) stages and
+audits JSON values, a non-UTF-8 value, a JSON array, a scalar and a null value, each of the last four
+failing `parses`; `kafka-path.sh` group `j` (B1-J3, W0-2) lands, stages, audits and publishes once,
+killed before and after the landing commit.
