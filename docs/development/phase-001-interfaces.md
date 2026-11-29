@@ -1011,3 +1011,121 @@ lines; then one change per class of every table (a dp file, a serving file, an o
 of each class, a service, a network, a volume, a one-shot key, a rule line, the canary's name alone,
 a repository path of each class) gives the line and exit above, and one unclassified item of each
 layer gives exit 2.
+
+## Usage, 2026-11-30 (phases 006 and 007, step I-2)
+
+Frozen for B1-U1 to B1-U6, W2-5b, I-7 and B1-R2, from D5 and the breakdown's defaults. The event's
+shape is from the Kafka event listener's source (trinodb/trino, `plugin/trino-kafka-event-listener`,
+read at `master`, not at the 484 tag): W0-1 checks every path below against an event Trino 484
+writes, and a path that differs is amended here, through the orchestrator, before B1-U5 merges.
+
+**The topic.** `k2.governance.query-usage`: one partition, `retention.ms=172800000` (48 hours),
+`retention.bytes=1073741824` (1 GiB per partition), created by `docker/redpanda/init.sh` beside the
+market topics (create, then alter, as the v3 topics' loop does, `:186-219`) and listed under the `governance` domain's
+`topics` in `contracts/domains.yaml` (`connectors.topic-not-owned`,
+`platform/k2gen/k2gen/checks/connectors.py:97-105`). Redpanda has no ACLs: any container on
+`k2-net` can read or write it for those 48 hours (breakdown, sitting item 9).
+
+**The listener** (B1-U2), `compiled/trino/etc/event-listener.properties`, so a change restarts
+Trino (`model.NEEDS_BY_PREFIX`). Its content properties, frozen here:
+
+```properties
+event-listener.name=kafka
+kafka-event-listener.broker-endpoints=redpanda:9092
+kafka-event-listener.publish-created-event=false
+kafka-event-listener.publish-completed-event=true
+kafka-event-listener.completed-event.topic=k2.governance.query-usage
+kafka-event-listener.excluded-fields=query,preparedQuery,plan,jsonPlan,payload,tables,routines,uri,remoteClientAddress,userAgent,clientInfo,clientTags,traceToken,sessionProperties,serverAddress,failureMessage,failuresJson,failureHost,failureTask,warnings,statistics,selectColumnsLineageInfo,output,connectorInfo,connectorMetrics
+```
+
+Completed events only (one per query, finished or failed). No `env-var-prefix`, so `eventMetadata`
+is `{}`. Its failure settings (`terminate-on-initialization-failure`, `request-timeout`, a
+`config.resources` file for the client's `max.block.ms`) are B1-U2's, held to two constraints W0-1
+proves: Trino starts and serves with no broker (every throwaway lake but the run stage's has none),
+and no query waits on a down broker. With the listener's own default, a failed start check stops
+Trino; with `false`, the listener is a no-op until Trino's next start, so B1-T2's daily
+measurement fails on a usage landing that did not grow.
+
+**How the listener drops a field.** Jackson's property filter, applied to every object at every
+depth, by a property's simple name (`KafkaRecordBuilder`); a dotted path is not supported, and the
+property is omitted, not written null. So the list above names properties, and none of them is the
+name of a property kept below. D5's three are `query` and `preparedQuery` (the query text),
+`remoteClientAddress` and `userAgent`; the rest can carry query text, literal values, view or
+filter text, client-supplied strings or a host address: `plan`, `jsonPlan`, `payload`, `tables`
+(each table's view text and row filters), `routines`, `uri`, `clientInfo`, `clientTags`, `traceToken`,
+`sessionProperties`, `serverAddress`, `failureMessage`, `failuresJson`, `failureHost`,
+`failureTask`, `warnings`, `statistics` (its dynamic filter domains hold values),
+`selectColumnsLineageInfo`, `output`, `connectorInfo`, `connectorMetrics`.
+
+**The record** (from the listener's source): no key; the value UTF-8 JSON text,
+`{"eventPayload": <QueryCompletedEvent>, "eventMetadata": {}}`. What may leave Trino, every other
+leaf path failing W0-1's claim 3: under `eventPayload`, `metadata.{queryId, transactionId,
+updateType, queryState}`, `context.{user, originalUser, principal, enabledRoles, groups,
+clientCapabilities, source, catalog, schema, resourceGroupId, resourceEstimates, serverVersion,
+environment, queryType, retryPolicy}`, `ioMetadata.inputs[].{connectorName, catalogName,
+catalogVersion, schema, table, columns, physicalInputBytes, physicalInputRows}`,
+`failureInfo.{errorCode.{code, name, type}, failureType}`, `createTime`, `executionStartTime`,
+`endTime`; and `eventMetadata`. A further path in a real event is dropped by adding its name to the
+list, or allowed by amending this paragraph, never silently.
+
+**Bronze** is I-3's JSON shape: `lake.query_usage.bronze_query_event`, its `payload` the record value
+as text. The landing (`lake.query_usage.landing`) and bronze are kept whole, as every Kafka landing
+is (owner, 2026-11-28), readable by the platform's Spark and the product's builder only.
+
+**Silver**, `query_usage` (a dbt `table` model, rebuilt each run; reader relation
+`governance.query_usage.query_usage`, base `governance.query_usage__base.query_usage`): one row per
+query and input table, over the bronze rows whose `createTime` is within the 90 days before the
+build started. The key is (`query_id`, `input_ordinal`); a query whose event lists no input has one
+row, `input_ordinal` 0 and the five input columns null. A query listed twice in bronze (the
+producer's retry) keeps the row of its lowest (`kafka_partition`, `kafka_offset`). A payload with no
+`eventPayload.metadata.queryId` string is not in silver.
+
+| Column | Type | Null | From, under `eventPayload` |
+|---|---|---|---|
+| `query_id` | varchar | no | `metadata.queryId` |
+| `input_ordinal` | integer | no | the input's position in `ioMetadata.inputs`, from 0 |
+| `query_state` | varchar | no | `metadata.queryState`: `FINISHED` or `FAILED` |
+| `session_user` | varchar | no | `context.user`: the session user, the caller for a k2-api read |
+| `principal` | varchar | yes | `context.principal`: the authenticated identity, `svc.api` for a k2-api read |
+| `source` | varchar | yes | `context.source` (`k2-api`, `services/k2-api/k2api/db.py:68`; `k2site`, `platform/catalog-site/k2site.py:75`) |
+| `error_code` | integer | yes | `failureInfo.errorCode.code`; null for `FINISHED` |
+| `error_name` | varchar | yes | `failureInfo.errorCode.name` (`PERMISSION_DENIED`) |
+| `error_type` | varchar | yes | `failureInfo.errorCode.type` (`USER_ERROR`) |
+| `created_at` | timestamp(6) with time zone | no | `createTime` |
+| `started_at` | timestamp(6) with time zone | yes | `executionStartTime` |
+| `ended_at` | timestamp(6) with time zone | no | `endTime` |
+| `catalog_name` | varchar | yes | `ioMetadata.inputs[i].catalogName` |
+| `schema_name` | varchar | yes | `ioMetadata.inputs[i].schema` |
+| `table_name` | varchar | yes | `ioMetadata.inputs[i].table`, as written (`gold_x`, `gold_x$refs`) |
+| `columns` | array(varchar) | yes | the input's column names, in the event's order (W0-1 records whether Trino 484 lists strings or objects; B1-U5's unit tests use that shape) |
+| `product` | varchar | yes | the product's name, below |
+| `kafka_partition` | integer | no | bronze's, the row's lineage |
+| `kafka_offset` | bigint | no | bronze's |
+
+The three times are UTC text, as Airlift's mapper writes an `Instant` (W0-1 confirms the form).
+
+**The product an input belongs to,** `product`: product names are unique platform-wide
+(`platform/k2gen/k2gen/model.py:351`) and a reader namespace is the product's fence, so: when
+`catalog_name` is `lake`, a domain's reader catalog (`<domain fence>`) or its build catalog
+(`<domain fence>_build`), `product` is `schema_name` with a trailing `__base` removed and every `_`
+made `-`; otherwise null. A read of a view shows as its base and the base's `$refs` among the inputs
+(the guard, `platform/k2gen/k2gen/emit/lake.py:92-114`), and a slot view (I-9) as the same base, so
+every read of a product's reader relation, slot view or base carries its name. A name no product of
+the release has (`run-records`) is no product's; the readers ignore it.
+
+**A query of a product** is a distinct `query_id` with a row whose `product` is the product's name,
+in any `query_state`, by a counted principal: a `session_user` that is not the platform's own. The
+platform's own are `dbt_*`, `pub_*`, `k2_release_` and 12 hex digits, and every principal the
+release's `contracts/access/principals.yaml` declares `kind: service`. A person and a partner
+(`svc.partner-dashboard` is `kind: partner`) are counted: this replaces the breakdown's "`svc.*`",
+since a partner is a reader by its grants. Every row stays in silver, the platform's included
+(they mark when capture began, I-7); the two readers apply the rule.
+
+**The readers** (sitting item 2): `svc.catalog` (counts on the site, never an identity, W2-5b) and
+`svc.platform` (deploy's preflight, I-7) SELECT on `governance.query_usage.query_usage` and on nothing
+else of the product; every other principal is denied the view, the base, bronze and the landing. No
+grant.
+
+**The DAG,** `query_usage`, `cron: "13 * * * *"`, the Kafka connector's tasks (I-1 of 2026-11-28),
+`maxOffsetsPerPartition` B1-U4's. Its builder and publisher are `dbt_query_usage` and
+`pub_query_usage` (`model.builder`, `model.publisher`).
