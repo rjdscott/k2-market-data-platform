@@ -187,14 +187,27 @@ its tested snapshot, as the build does, and the inheritance rules below run over
 **Never less restricted than its inputs.** `platform/k2gen/k2gen/checks/access.py` holds every role an
 output offers to a policy at least as strict as each input's: a role the input offers, or one it is
 declared `within` in `contracts/access/roles.yaml` (`access.inherit-role`); a delay at least as long,
-on a column declared to derive from the input's (`access.inherit-delay`); every column derived from a
-masked one masked (`access.inherit-mask`); a row scope a subset (`access.inherit-row-scope`); and
-where a policy needs a derivation the documents do not declare, a finding rather than a guess
-(`access.inherit-undeclared`). A registered transform, code k2gen does not read, is held to every
-input port of its product. On `candles-eur`:
+on a column never earlier than the input's delay column (`access.inherit-delay`); every column derived
+from a masked one masked (`access.inherit-mask`); a row scope a subset, on the input's scope column
+passed through (`access.inherit-row-scope`); and where a policy needs a derivation the documents do not
+declare, a finding rather than a guess (`access.inherit-undeclared`). A registered transform, code
+k2gen does not read, is held to every input port of its product.
 
-- `delayed_reader` sees a candle once its `window_end` is 20 minutes old, as `candles` delays it. A
-  10-minute delay fails `access.inherit-delay` (`test_the_enriched_fixture_delayed_10_minutes_over_candles_20_fails`).
+Derived is not enough for a delay or a row scope: a candle's `window_start` derives from `trade_ts` as
+truly as its `window_end`, and a delay on `window_start` would show a day's candle while its trades are
+seconds old. So either rule holds on a column that passes the input's through (one
+`transformSourceObjects` entry, of its own name, nothing saying it is transformed), and a delay also on
+a column of a dbt table that declares `neverEarlierThan: {input: <the input's column>, latest: <a
+column>}`, `latest` holding each row's latest input value: k2gen compiles the declaration into a dbt
+test, the column at or after `latest` on every row, which fails the build before it publishes. A row
+scope has no such proof, so only a pass-through carries one. On `candles-eur`:
+
+- `delayed_reader` sees a candle once its `window_end` is 20 minutes old, as `candles` delays it:
+  `ohlcv_1d_eur.window_end` passes `candles.ohlcv_1d.window_end` through, and candles' `window_end`
+  declares `neverEarlierThan` `trade_ts` through `last_trade_at` (candles 1.0.2), the test
+  `window_end_never_earlier_than_last_trade_at`. A 10-minute delay fails `access.inherit-delay`
+  (`test_the_enriched_fixture_delayed_10_minutes_over_candles_20_fails`), and so does candles' delay
+  moved to `window_start` (`test_candles_delayed_on_window_start_is_refused`).
 - `candles` masks `through_load_seq` for that role; no column of `ohlcv_1d_eur` derives from it, and
   every column declares what it derives from (`transformSourceObjects`).
 - The security master's two tables and the ECB table offer `full_reader` only. `delayed_reader` is
@@ -205,7 +218,9 @@ input port of its product. On `candles-eur`:
 target, in any version. The time is the model's `k2_as_of`, and nothing compares its `mode` and
 `fact_time` with the contract's `asOf` and `asOfColumn`; the lint `sql.as-of` checks only the
 macro's arguments and the alias it names ([lab 6](../development/dbt-labs/lab-6-point-in-time-joins.md),
-step 3). A reviewer reads the two side by side.
+step 3). A reviewer reads the two side by side. That a `neverEarlierThan`'s `latest` is each row's
+latest input value is the author's claim too (for candles `max(trade_ts)`, which its unit tests hold):
+the compiled test proves only the column at or after `latest`.
 
 ## What a reader sees
 

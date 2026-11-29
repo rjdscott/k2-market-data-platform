@@ -13,6 +13,121 @@ layouts and commands, without notice. `3.0.0` is reserved for the release gate t
 
 ## [Unreleased]
 
+Phase 005 of the unified product platform plan, "The enriched product", for `3.0.0-alpha.7`: branch
+`phase/005-enriched-product`, pull request #260. No release carrying it has been deployed, so nothing
+below has run on the live stack. Each entry says what proves it: a unit suite or a throwaway lake. Three
+of the phase's steps merged with phase 004 and are already in `3.0.0-alpha.6`, though its entry does not
+name them: `k2_as_of` and `k2_known_to` (`dbt/macros/`), the relationship checks with their `asOf` and
+`asOfColumn` properties, and the enriched exit fixture. The phase audit is
+`docs/audits/2026-11-29-phase-005-enriched-product.md`.
+
+### Decided
+
+- FX content at 3.0 is plan 005's option (a), capability only: `ecb-fx-rates`, `fx-crosses` and
+  `candles-eur`, with no returns, volatility, bars in reporting currencies or stablecoin basis, and no
+  `make parity-fx`.
+- Neither new product takes a grant yet: `candles-eur` is derived from Kraken's trades, whose terms are
+  not ruled on, and `fx-crosses` records no terms (the ECB's apply to what is derived from its rates).
+  What a grant would give is compiled: `full_reader` on both, and on `candles-eur` `delayed_reader`,
+  only rows whose `window_end` is at least 20 minutes old.
+- Defaults taken in the build, each with its reason:
+  - The ECB daily fixing is read as a history: `valid_from` the start of `rate_date` in UTC,
+    `recorded_at` its `rate_available_at`, which the ECB product derives from `rate_date` (16:00
+    Frankfurt time), not when the platform landed the file: a fixing landed late values the candles a
+    build rewrites as an on-time landing would have.
+  - A fixing values candles for six days at most; one seven days or more before a candle's day is no
+    rate, so rates that stop arriving without a pause do not price every later candle on the last one.
+  - A stablecoin or crypto quote has no currency, so its row is `rate_missing`, never priced as if a
+    stablecoin were a dollar.
+  - The wrapper refuses neither a first build nor a full refresh while the ECB input is absent: the
+    first build with a rate values every row left `rate_missing`, and a refusal would block the
+    rebuild that recovers a lost table for as long as the input stays paused.
+  - `k2runs.state` still does not compare an input's lag with its `maxLagMinutes` (the to-release
+    plan's freshness work).
+
+### Added
+
+- `market-analytics/candles-eur` (`ohlcv_1d_eur`, key `venue`, `instrument_id`, `window_start`): each
+  daily candle's prices in euros, the instrument as of `window_end` by valid time, the quote asset's
+  currency from the security master, the newest ECB fixing known at `window_end` by knowledge time;
+  four optional inputs from three domains, the ECB one read as zero rows when absent (`whenAbsent:
+  empty`), so a paused ECB input gives `rate_missing` rows and `partial`. Incremental: a build rewrites
+  the seven days to the older of the candles' newest day and its own, every candle it does not hold and
+  every `rate_missing` row of a currency. Each price is cast to `decimal(28,18)` before the division, so
+  the quotient keeps 18 digits on Trino 484. Daily, 00:40 UTC.
+- `fx-reference/fx-crosses` (`fx_rates_daily`): every ordered pair of currencies from two euro legs of
+  one day, in exact decimals rounded half up to 18 digits; one required input; weekdays, 15:50 UTC.
+- Both products built with their tests by `make test-dbt SELECTOR=candles_eur` and on the run path,
+  `scripts/verify/run-path.sh` claims 19 to 22 (`run-path: 22 PASS, 0 FAIL in 1594 s`), and the ECB
+  case of `scripts/chaos/pause-input.sh` (`pause-input: 8 PASS, 0 FAIL in 676 s`), throwaway lakes,
+  2026-11-29.
+- The column property `neverEarlierThan: {input, latest}` (`k2-v2.schema.json`), compiled into a dbt
+  test of the column at or after `latest` on every row; candles' four tables declare it on `window_end`
+  through `last_trade_at`.
+- k2gen checks: a registered transform is held to the policy of every input port of its product;
+  `transformSourceObjects` naming a table of the product's own is followed to the input columns it
+  derives from; `access.lineage-unknown` for an entry naming no column of an input or of the product;
+  a failing fixture for a relationship's host-less form.
+- Catalog pages list what each product is "Joinable to", from the declared keys; each catalog
+  `joinKeys` entry carries the target's `product` and, with `asOf`, its `asOfColumn`. CI's contracts
+  job runs `catalog-site.sh` and `api-schema.sh --release`, which need no Docker.
+- `make test-dbt` runs `k2_as_of`'s boundary unit tests on the throwaway lake's Trino after the
+  products it builds; a fact exactly on `valid_from` takes the new version.
+- dbt lab 6 (point-in-time joins) and architecture chapter 25 (joins across domains), as target text.
+
+### Changed
+
+- candles is 1.0.2 (its four contracts and output ports 1.0.1), for `neverEarlierThan` and its test;
+  `candles-eur`'s port on `ohlcv_1d` reads 1.0.1.
+- `make spine-e2e`'s `run` stage carries 22 claims.
+
+### Fixed
+
+Found by the phase's two reviews before any release:
+
+- A delay or a row scope moved to an output column merely derived from the input's policy column passed
+  `k2gen check`: a candle's `window_start` derives from `trade_ts` as its `window_end` does, so a
+  delayed reader could have seen a day's candle holding trades seconds old. A carrier is now the input's
+  column passed through, or, for a delay, a column declaring `neverEarlierThan` it on a dbt table, whose
+  compiled test fails the build before publish (A-H1; nobody held `delayed_reader` on a market product).
+- `candles-eur` rows written `rate_missing` while the ECB input was paused, never audited, or absent at a
+  first build or `make rebuild` stayed `rate_missing` once they left the seven days; any later build
+  with a rate now values them (B-H1). A fixing of any age no longer values later candles (B-M1); the
+  window no longer skips days after failed builds or late candles (B-M2); run-path claims 21 and 22 and
+  `pause-input.sh` claims 7 and 8 now fail on either regression (B-M3).
+- The rate's "known" time is stated as the ECB product's 16:00 convention, and two stale statements
+  corrected (B-L2, B-L3).
+
+Found while building:
+
+- A mask failed open through a product's own table (a column derived from a masked input column by way
+  of a sibling passed shown), and a delay through one failed closed: the lineage is now followed.
+- dbt refused at parse `candles-eur`'s incremental unit test, which gave no `this` input; `make
+  test-dbt-tree` had missed it, since its proof tree overrides `is_incremental`. The test now gives
+  `this`.
+
+### Known and open
+
+- CI is red at the pull request's head: `docker/airflow/tests/test_factory.py` lists ten compiled DAGs
+  and the release has twelve, so the required job `Docker build (airflow)` fails (the audit's E1).
+- `make spine-e2e` and `make test-dbt SELECTOR=candles` (candles 1.0.2's compiled test on Trino) have
+  no recorded run after the two review fixes merged; the run-path and `pause-input.sh` results above
+  predate the access fix's merge.
+- Not yet run on the live stack: a release candidate deployed, the first runs of `candles_eur` and
+  `fx_crosses`, the plan's `curl` of the catalog document.
+- The access rows for the two products are denials to `p.canary-full`, decided by the catalog rule, not
+  by the tables' own rules; replacement rows wait for the owner (A-M1). The `delayed_reader` filter on
+  `window_end` has no holder to test it; the canary's rows of the same compiled shape stand in (A-L3).
+- `ProductStale_<dag>` fires for a DAG a release adds until its first success, while the Airflow
+  runbook says no alert covers a DAG that never runs (A-L4).
+- Hardening, open: `transformSourceObjects: []` passes the mask rule whatever the model computes
+  (A-L1); nothing enforces the owner's "no grants on Kraken-derived products" for an in-team grantee
+  (A-L2); nothing compares the model's `k2_as_of` mode with the relationship's `asOf`, the rate join's
+  time is declared nowhere a check reads, and the instrument key is declared as `instrument_id` alone
+  (B-L1).
+- A valued candle before a build's seven days keeps the instrument and rate it was built with until
+  `make rebuild`; the products' run times are unmeasured, so neither has a timeout.
+
 ## [3.0.0-alpha.6] - 2026-11-29
 
 Phase 004 of the unified product platform plan, "Kraken trades, instruments and the security master":
