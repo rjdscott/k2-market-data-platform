@@ -136,6 +136,21 @@ Found on the live stack (2026-11-29):
 - The Airflow runbook said no alert covers a DAG that never runs: `ProductStale_<dag>` fired, critical,
   for both new DAGs from the rc.1 deploy until their first successes. The runbook now names it and says
   to unpause and trigger each new DAG, inputs first, as `deploy-a-release.md` does (A-L4).
+- A restored table kept the history it did not restore: the restore registered (or, after the catalog
+  replay, kept) the backup's metadata, which lists every snapshot the table had, while the backup holds
+  its ref's snapshot's files alone. After the live drill of 2026-11-28, 4106 <!-- counts-ok: catalog snapshots, a platform figure --> of 10909 catalog snapshots <!-- counts-ok: catalog snapshots, a platform figure -->
+  named a manifest list that is not in the store, and `maintain` failed on them (`kraken_trades` at
+  04:05 UTC, `kraken_instruments` at 06:17, `quality_results` at 06:51: `NoSuchKeyException` from
+  `AllManifestsTable$ManifestListReadTask.file`, Iceberg's expiry and orphan removal reading every
+  snapshot's manifest list). `make restore` now removes each snapshot that is not whole from a restored
+  table's metadata by one commit through Lakekeeper (no file deleted, the table and every ref asserted),
+  with any other ref at one; a table whole at the backup's snapshot is kept as it is, so a second
+  restore does not bring the history back; and the backup copies a Kafka landing whose head is a
+  compaction back to the commit its next load resumes from. `make restore-prune` cuts a lake restored
+  before this the same way, a dry run unless `CONFIRM=<live release id>`. Proven by
+  `tests/test_restore.py` and `tests/test_backup_lake.py` (mutation-checked) and, on a throwaway lake,
+  `restore-path.sh` claims 24 to 27 (phase 004 audit E7). The proof also missed `candles-eur`, which the
+  drill leaves for rebuild since phase 005 (claims 14 and 17).
 
 ### Known and open
 
@@ -147,6 +162,9 @@ Found on the live stack (2026-11-29):
   spine-e2e` at `35ded27` (`spine-e2e: PASS in 3926 s`, fast) and `FULL=1` at `ba876fb` (`spine-e2e: PASS
   in 5799 s`), and at `ba876fb` W3-16's scratch release against real images, exit 0.
 - The first hourly expiry pass of the run records on the live stack is not yet measured.
+- `make restore-prune` has not run on the live stack, whose restore tables still list the snapshots the
+  drill of 2026-11-28 did not restore; until it runs, each daily `maintain` of a product with such a
+  table fails (`AirflowTaskFailed`).
 - Each dbt product's own test results, `<domain>_build.<fence>__base.dq_test_results`, are never
   expired either (967 snapshots on 2026-11-29): no `retention.json` entry and not a table of its
   `maintain`. A five-minute product adds 288 a day. Fixing it needs the entry and the catalog drift check

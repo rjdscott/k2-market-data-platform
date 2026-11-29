@@ -209,3 +209,13 @@ Open after E4:
 - The run record's data files are never compacted, one small file per row written, and every read plans
   over all of them.
 - The first hourly expiry pass on the live stack: not yet measured.
+
+### A restored table's history (2026-11-29 UTC, appended)
+
+- After the live restore drill of 2026-11-28, the restore tables still listed the snapshots the backup run
+  does not hold, and `maintain` of `kraken_trades`, `kraken_instruments` and `quality_results` failed on
+  them (the phase 004 audit's E7, where the finding and its fix are recorded). The hourly expiry of the run
+  records that this audit's E4 added met it first: its 06:51 pass cut `holds` and failed there. A restore
+  now cuts that history, and `make restore-prune` repairs a lake restored before it: `74ac261` and
+  `c546bbb`, proven on a throwaway lake by `restore-path: 27 PASS, 0 FAIL in 981 s`. Not yet run on the
+  live stack, so the live `maintain` of the products with such tables still fails.

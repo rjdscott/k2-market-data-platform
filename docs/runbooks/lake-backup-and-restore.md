@@ -16,7 +16,7 @@ per run. Its entry kinds:
 
 | Kind | What a run copies |
 |------|-------------------|
-| `table`, mode `restore` | the table's files at its ref (`main` for bronze and platform tables, the `audited` tag for a dbt output): its current metadata file, the snapshot's manifest list, every manifest, every live data and delete file, and the snapshot's statistics files |
+| `table`, mode `restore` | the table's files at its ref (`main` for bronze and platform tables, the `audited` tag for a dbt output): its current metadata file, the snapshot's manifest list, every manifest, every live data and delete file, and the snapshot's statistics files. When that snapshot is a compaction's commit on a Kafka landing (no `k2.kafka-offsets`), the same for each ancestor back to the connector commit its next load resumes from (`backup_lake.resume_chain`). No other snapshot's files: the metadata file lists the table's whole history, and a restore removes from it what the run does not hold (section 3a step 7) |
 | `table`, mode `rebuild` | nothing: the manifest lists it under `rebuild`, since it is rebuilt from its inputs |
 | `landing` | every object under `k2-landing/<domain>/<product>/`, the bytes as they arrived |
 | `lakekeeper-db` | the catalog database's `pg_dump`, which carries the views, their owners and the `audited` tags |
@@ -55,6 +55,7 @@ names must sit under the table's location, or the run fails.
 | 3 | A failed or stale copy | next run | not induced; the error paths are exercised by `tests/test_backup_lake.py` |
 | 4 | `make restore` | none yet | last verified: throwaway, 2026-11-28 (`restore-path.sh`, the restore inside the drill: 31.7 s); live, inside the drill, 2026-11-28: 60.3 s |
 | 5 | `make restore-drill` | none yet | last verified: throwaway, 2026-11-28 (`bash scripts/verify/restore-path.sh <release dir>`, `19 PASS, 0 FAIL in 671 s`; the drill 57.9 s with its checks and damage, claim 10); live: 2026-11-28 (UTC), `make restore-drill CONFIRM=<id>` on `v3.0.0-alpha.6-rc.4`: `drill: damage done in 10.4 s`, `restore: OK in 60.3 s`, `drill: restore passed in 60.3 s (checks, damage and restore 124.4 s)`. The rebuilds it leaves are [rebuild-a-product.md](./rebuild-a-product.md)'s, unmeasured at live size |
+| 6 | `make restore-prune` | none yet | last verified: throwaway, 2026-11-29 (`restore-path.sh` claim 27, `restore.py prune` with the throwaway's stack flags), not timed; never run on the live stack |
 
 ---
 
@@ -310,11 +311,20 @@ What it does, in order, stopping at the first refusal (exit 2) or failure (exit 
 6. **A `restore` hold on every product**, refused while any product has a rebuild lock open.
 7. **The rest**: each `restore` table's files back at their own keys (Iceberg metadata holds absolute
    paths), then registered, or re-pointed (dropped without purge, registered again) when the catalog's
-   entry is the backup's or older or not whole, or kept when newer than the backup and whole; each
-   landing's objects back; each `rebuild` table that is not whole dropped without purge and recreated
-   empty with its schema, partitioning, sort order and properties. Whole: its metadata file and every
-   manifest list, manifest, data and delete file of its `main` and `audited` snapshots, in one listing
-   of its location.
+   entry is the backup's or older or not whole, or kept when newer than the backup and whole, or when
+   it is whole at the backup's snapshot of its ref (`same`: a restore's own history cut, or an expiry
+   since, wrote another metadata file of it). Then **its history cut**: the metadata lists every snapshot
+   the table had, and the run holds the files of its ref's snapshot alone, so each snapshot that is not
+   whole is removed from the metadata by one commit through the catalog (Iceberg's `remove-snapshots`,
+   the table's uuid and every ref asserted; Lakekeeper writes the metadata file and its own rows, and no
+   file is deleted), with any other ref at such a snapshot (the drill's statement names those lost). A
+   snapshot whole in the store stays, referenced or not. Without the cut, every reader of all snapshots
+   fails on the restored table: maintain's expiry and orphan removal (section 3d). Each landing's
+   objects back; each `rebuild` table that is not whole dropped without purge and recreated empty with
+   its schema, partitioning, sort order and properties. Whole: its metadata file and every manifest
+   list, manifest, data and delete file of its `main` and `audited` snapshots, in one listing of its
+   location; a snapshot is whole when its manifest list, each manifest, each live data and delete file
+   and its statistics files are there (`restore.checker`).
 8. **The drift check with the run records**: each `audited` tag equal to its newest `audited` run
    record, nothing else different but the tables recreated; else exit 1, every hold kept and every DAG
    left paused.
@@ -330,9 +340,9 @@ restore: <n> DAG(s) paused here (<m> were paused already); every DAG drained
   key <bucket>/warehouse/<name>: listed; a put of <uri> refused as existing (412): put reach proven, nothing written
   key k2-landing: listed; a put of <uri> refused as existing (412): put reach proven, nothing written
 catalog database: present, not replaced
-  table governance.run_records.holds: <n> file(s) put back, <m> already there; in the catalog at the backup's metadata
+  table governance.run_records.holds: <n> file(s) put back, <m> already there; in the catalog at the backup's snapshot; history: removed <k> of <s> snapshot(s) not whole, from the metadata only; <r> remain
   held <product> (restore)
-  table <table>: <n> file(s) put back, <m> already there; registered at the backup's metadata
+  table <table>: <n> file(s) put back, <m> already there; registered at the backup's metadata; history whole: <s> snapshot(s)
   landing s3://k2-landing/<domain>/<product>/: <n> object(s) put back, <m> already there
   rebuild <table>: whole: kept
   rebuild <table>: its files are gone: dropped without purge, recreated empty, left for its rebuild
@@ -345,8 +355,11 @@ restore: each product above stays held (restore), its DAG paused, until its make
 restore: OK in <s> s: run <stamp>
 ```
 
-On a lost lake a key line says `listed; <uri> was not there and is put back, the run's own bytes: put
-reach proven`. A lost catalog database prints `catalog database: replayed from <stamp>.sql.gz; Lakekeeper healthy, with
+Each `table` line ends with its history: `history whole: <s> snapshot(s)`, or `history: removed <k> of
+<s> snapshot(s) not whole and ref(s) <refs> at one, from the metadata only; <r> remain` when a ref went
+with them, and `; LOUD: ref <ref> names snapshot <id>, not whole` should the backed-up ref's snapshot not
+be whole once its files are back (never seen: stop and investigate). On a lost lake a key line says
+`listed; <uri> was not there and is put back, the run's own bytes: put reach proven`. A lost catalog database prints `catalog database: replayed from <stamp>.sql.gz; Lakekeeper healthy, with
 the encryption key its environment holds` instead of `present, not replaced`. A product downstream of
 one recreated says `(downstream of one recreated)`. Then run the printed `make rebuild` lines in that
 order ([rebuild-a-product.md](./rebuild-a-product.md) section 2), then `make release-verify`, and
@@ -454,6 +467,14 @@ three rebuilt in order and `ohlcv_1m` holding every trade it held before (17). R
 was: without `CONFIRM`, after a commit since the run, with a backup set naming a table the run lacks,
 with a release whose lake-init makes no restore user, and with a restore secret MinIO does not hold
 (7); a restore with no product held puts nothing back (8); Postgres stopped replaces nothing (9).
+On 2026-11-29, at `c546bbb` (claims 24 to 27, `restore-path: 27 PASS, 0 FAIL in 981 s`): the
+restore 28.3 s, 49.3 s with the checks and damage; the backup's metadata listed 54 snapshots of the 12
+restore tables (39 on `run_record`), and the restore removed the 43 the run does not hold, from the
+catalog, which agrees with each metadata file, `main` the backup's (24); kraken-trades' landing, compacted
+before the run, restored at the compaction with the connector commit it resumes from (24); `maintain` as
+the factory runs it exits 0 for ECB, kraken-trades and quality-results (25); the load after the restore
+landed each of the 1186 <!-- counts-ok: the synthetic fixture's frames --> frames once, each partition unbroken (26); and a lake left the old way repaired
+(27, section 3d).
 
 ### 3c. The releases root is lost
 
@@ -474,6 +495,77 @@ extract.
 
 **Measured**, nothing yet: never run.
 
+### 3d. A lake restored before its history was cut: `make restore-prune`
+
+**Symptom**, a product's `maintain` task fails, its log ending `maintain FAILED: Py4JJavaError: An error
+occurred while calling o67.sql.` over a Java trace with `NoSuchKeyException` thrown from
+`S3InputFile.getLength` in `AllManifestsTable$ManifestListReadTask.file`. Iceberg's expiry and orphan
+removal read the manifest list of every snapshot a table lists (`all_manifests`), and a restore before
+2026-11-29 left each `restore` table listing the snapshots its backup run does not hold, whose manifest
+lists the damage had deleted. On the live stack after the drill of 2026-11-28: 4106 <!-- counts-ok: catalog snapshots, a platform figure --> of 10909 catalog <!-- counts-ok: catalog snapshots, a platform figure -->
+snapshots, every one older than the drill, on `run_record`, `audit_checks`, `landing`, `bronze_pairs`,
+`landing_files`, `holds` and `bronze_daily`; `maintain` failed for `kraken_trades` (04:05 UTC),
+`kraken_instruments` (06:17) and `quality_results` (06:51).
+
+**Detection**, `AirflowTaskFailed` on `<dag>.maintain`, for the 15 minutes after each failure
+([airflow-scheduling.md](./airflow-scheduling.md)); the task log has the trace above.
+
+**Expected behaviour**, it heals only slowly by itself. The expiry commits its cut before it reads any
+manifest list, then reads those of the snapshots it keeps and of those it expired. A pass that keeps such
+a snapshot fails and changes nothing; one that expires such snapshots fails too, but they are gone from
+the metadata, so the table's next pass is clean. `maintain` stops at its first failure, in its tables'
+order: on the live stack the 06:51 pass of `quality_results` cut `holds` from 39 snapshots to 1 and
+failed there, before `run_record` (still 6969 <!-- counts-ok: catalog snapshots, a platform figure -->, up from 6567 <!-- counts-ok: catalog snapshots, a platform figure -->). So the run records clean themselves in one
+failing hourly pass per table, and the daily products' tables (7 days of snapshots) only after a
+failing pass once those 7 days are behind them. `make restore-prune` cuts them all now, as a restore
+does since 2026-11-29 (section 3a step 7).
+
+**Recovery**, not yet run on the live stack. From the live checkout, `.env` loaded (the backup key):
+
+```bash
+make restore-prune                              # a dry run: per restore table, what it would remove and what remains
+make restore-prune CONFIRM=<live release id>    # the cut: one catalog commit per table, from the metadata only
+```
+
+It runs `scripts/restore.py history` in the live release's `tools` image on the catalog's network, with
+the backup key (get and list, nothing else): per `restore` table of the live backup set, the table loaded,
+then its location listed, then each snapshot that is not whole planned for removal. Every table is
+planned before any commit, and a ref that names a snapshot that is not whole refuses the whole command
+before any commit. No DAG is paused and nothing is held: each commit asserts the table's uuid and every
+ref as it read them, so a commit in between (a run record, a hold) is a conflict; the table is then
+loaded, listed and planned again, the verdicts already read kept, up to 8 times. Nothing is deleted:
+Lakekeeper writes a new metadata file and its own rows. Then each product's next `maintain` exits 0.
+
+Its lines, from `restore-path.sh` claim 27 on a throwaway lake, 2026-11-29 (`restore.py prune`, which
+`make restore-prune` runs, with the throwaway's stack flags): the dry run, after the manifest lists of the
+snapshots no ref named were deleted from four tables (the live state):
+
+```text
+  table governance.run_records.holds: history: would remove 50 of 51 snapshot(s) not whole; 1 would remain
+  table governance.run_records.run_record: history: would remove 40 of 41 snapshot(s) not whole; 1 would remain
+  table k2.currency_master.audit_checks: history whole: 0 snapshot(s)
+  ...
+  table k2.kraken_trades.landing: history: would remove 2 of 3 snapshot(s) not whole; 1 would remain
+restore-prune: a dry run, nothing changed; to apply: CONFIRM=<id> (the live release)
+```
+
+and with `CONFIRM`, the same tables `history: removed 50 of 51 snapshot(s) not whole, from the metadata
+only; 1 remain` and so on, then `restore-prune: done`. The `...` stands for the other tables' lines.
+
+Refused (exit 2), nothing changed anywhere: `restore: REFUSED: a ref of <tables> names a snapshot that is
+not whole: nothing changed anywhere; fix that ref (or restore), then run again`; its table's line says
+`history: REFUSED: ref <ref> names snapshot <id>, not whole`. Look at that ref before anything else: a
+`main` whose files are gone is a lost table (section 3a); another branch may be dropped by hand. Failed
+(exit 1): `restore: FAIL: Failed: <table>: 8 commits of its history conflicted with commits in between;
+pause its DAGs and run again`. Both are proven against fakes (`tests/test_restore.py`) only.
+
+**Measured**, throwaway only, 2026-11-29 (`restore-path.sh` claim 27): before the repair `maintain` of
+kraken-trades and of quality-results exit 1 with `NoSuchKeyException`; after it every object listed
+before is still there, the only ones added are metadata files, no ref moved, and `maintain` of
+kraken-trades, quality-results and ECB exit 0. Not timed. The same run, its INFO line: an expiry two hours
+on, each run-records table alone with the snapshots it would expire lost, failed with `NoSuchKey` on both
+and cut both (`holds` 3 snapshots to 1, `run_record` 4 to 1), as on the live stack at 06:51.
+
 ---
 
 ## Failure modes / incidents
@@ -486,6 +578,12 @@ extract.
   metadata file as plain JSON. Fixed in `092ba53` (`scripts/backup_lake.py`: the gzip magic bytes
   decide, not the name; a test in `tests/test_backup_lake.py`). The next run, `runs/20261127T100533Z`,
   copied and verified (section 1).
+- **2026-11-29, live**, after the drill of 2026-11-28 each restore table still listed every snapshot it
+  had before the drill, and the run held the files of its ref's snapshot alone: `maintain` failed on the
+  missing manifest lists for three products (section 3d). The restore cuts a restored table's history
+  since `74ac261`, the backup carries a Kafka landing's resume point (`backup_lake.resume_chain`), and
+  `make restore-prune` repairs a lake restored before. `restore-path.sh` had checked rows, refs and the
+  current state, never history; claims 24 to 27 check it.
 
 ---
 
@@ -494,6 +592,7 @@ extract.
 stack: `python3 scripts/backup_lake.py verify` on an empty scratch directory (the two lines in
 section 1), `bash scripts/backup-lake.sh` with a bad flag (its usage line). Section 3a and 3b on a
 throwaway lake, 2026-11-28: `bash scripts/verify/restore-path.sh <release dir>`, `19 PASS, 0 FAIL in 671
-s`, at `fc353b9`. The backup set above read from the k2gen golden at the phase 004 exit branch. Not yet: `--dry-run`,
+s`, at `fc353b9`; with the history cut and section 3d, 2026-11-29: `restore-path: 27 PASS, 0 FAIL in 981 s`.
+The backup set above read from the k2gen golden at the phase 004 exit branch. Not yet: `--dry-run`,
 `make backup-install` and the timer, every fix in section 2 but the gzip one, and on the live stack
 `make restore`, `make restore-drill` and section 3c.
