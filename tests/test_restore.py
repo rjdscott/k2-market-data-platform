@@ -179,6 +179,9 @@ class FakeStore:
             raise r.Failed(f"{uri}: 404")
         return self.blobs[uri]
 
+    def forget(self, prefix):
+        self.lists.append(f"forget {prefix.rstrip('/')}/")
+
     def put(self, uri, data):
         self.puts.append(uri)
         self.sizes[uri] = len(data)
@@ -249,6 +252,183 @@ def test_a_data_file_of_another_size_is_not_whole():
     assert r.whole(entry, store) is False
 
 
+# ---- history: a restored table lists only the snapshots the store holds whole --------------------------
+
+ENTRY = [{"name": "status", "type": "int"}, {"name": "data_file", "type": {"type": "record", "name": "df", "fields": [
+    {"name": "file_path", "type": "string"}, {"name": "file_size_in_bytes", "type": "long"}]}}]
+LIST = [{"name": "manifest_path", "type": "string"}, {"name": "manifest_length", "type": "long"}]
+
+
+def history_table(sids=(1, 2, 3, 4), lost=(), refs=None, stats=(), loc=LOC, tombstone=False):
+    """A table whose snapshots `sids` each have the one before as parent, each adding a manifest of one
+    data file and listing every manifest so far (Iceberg carries them forward); `lost` their manifest
+    lists gone (as a restore leaves the snapshots whose files the run does not hold). refs: main at the
+    newest unless given. tombstone: the newest's manifest also has an entry marked deleted, of a file gone.
+    Returns (catalog entry, store)."""
+    blobs, snaps, listed = {}, [], []
+    for i, sid in enumerate(sids):
+        d, m, ml = f"{loc}/data/{sid}.parquet", f"{loc}/metadata/m{sid}.avro", f"{loc}/metadata/snap-{sid}.avro"
+        blobs[d] = b"rows-%d" % sid
+        rows = [{"status": 1, "data_file": {"file_path": d, "file_size_in_bytes": len(blobs[d])}}]
+        if tombstone and sid == sids[-1]:
+            rows.append({"status": 2, "data_file": {"file_path": f"{loc}/data/removed.parquet", "file_size_in_bytes": 5}})
+        blobs[m] = avro(ENTRY, rows)
+        listed.append({"manifest_path": m, "manifest_length": len(blobs[m])})
+        blobs[ml] = avro(LIST, listed)
+        snaps.append({"snapshot-id": sid, "manifest-list": ml, **({"parent-snapshot-id": sids[i - 1]} if i else {})})
+    for sid in stats:
+        blobs[f"{loc}/metadata/stats-{sid}.puffin"] = b"puffin"
+    for sid in lost:
+        del blobs[f"{loc}/metadata/snap-{sid}.avro"]
+    meta_file = META if loc == LOC else f"{loc}/metadata/00009.gz.metadata.json"
+    blobs[meta_file] = b"{}"
+    meta = {"location": loc, "table-uuid": f"uuid-{loc.rsplit('/', 1)[1]}", "current-snapshot-id": sids[-1], "snapshots": snaps,
+            "refs": refs or {"main": {"snapshot-id": sids[-1], "type": "branch"}},
+            "statistics": [{"snapshot-id": sid, "statistics-path": f"{loc}/metadata/stats-{sid}.puffin", "file-size-in-bytes": 6}
+                           for sid in stats]}
+    return {"metadata-location": meta_file, "metadata": meta}, FakeStore({u: len(b) for u, b in blobs.items()}, blobs)
+
+
+def history_refs(**at):
+    return {k: {"snapshot-id": sid, "type": "tag" if k == "audited" else "branch"} for k, sid in at.items()}
+
+
+def test_a_snapshot_whose_manifest_list_is_gone_is_decided_unread_and_each_manifest_is_read_once():
+    e, store = history_table(lost=(1, 2))
+    ok = r.checker(e["metadata"], store.list(LOC), store.get)
+    assert [ok(s) for s in (1, 2, 3, 4, 9)] == [False, False, True, True, False]  # 9: a snapshot the metadata does not list
+    assert sorted(store.gets) == sorted(f"{LOC}/metadata/{f}.avro" for f in ("snap-3", "snap-4", "m1", "m2", "m3", "m4"))
+
+
+@pytest.mark.parametrize("lose, size, whole", [
+    (f"{LOC}/metadata/m2.avro", None, [True, False, False, False]),       # a manifest gone: every snapshot that lists it
+    (f"{LOC}/data/3.parquet", None, [True, True, False, False]),          # a data file a manifest holds live
+    (f"{LOC}/data/3.parquet", 2, [True, True, False, False]),             # one at another size
+    (f"{LOC}/metadata/m4.avro", 1, [True, True, True, False]),            # a manifest at another length
+    (f"{LOC}/metadata/stats-2.puffin", None, [True, False, True, True]),  # a snapshot's statistics file
+])
+def test_a_snapshot_is_whole_only_with_every_file_it_needs(lose, size, whole):
+    e, store = history_table(stats=(2,))
+    if size is None:
+        del store.sizes[lose]
+    else:
+        store.sizes[lose] = size
+    ok = r.checker(e["metadata"], store.list(LOC), store.get)
+    assert [ok(s) for s in (1, 2, 3, 4)] == whole
+
+
+def test_a_file_a_manifest_marks_deleted_is_not_the_snapshots():
+    e, store = history_table(tombstone=True)
+    assert r.checker(e["metadata"], store.list(LOC), store.get)(4) is True
+
+
+def test_the_plan_removes_every_snapshot_not_whole_but_one_a_ref_that_stays_names():
+    e, store = history_table(sids=(1, 2, 3, 4, 5), lost=(1, 2, 4), refs=history_refs(main=5, audit=4, audited=3))
+    ok = r.checker(e["metadata"], store.list(LOC), store.get)
+    # a restore keeps the ref the backup holds; another at a snapshot not whole goes with its snapshot; 3 is whole: kept
+    assert r.history_plan(e["metadata"], ok, "main") == ([1, 2, 4], ["audit"], [])
+    # the repair keeps every ref, so the one at a snapshot not whole stays, to refuse the table
+    assert r.history_plan(e["metadata"], ok, None) == ([1, 2], [], ["audit"])
+    e, store = history_table(lost=(1, 4))  # main itself not whole: never removed, and said
+    assert r.history_plan(e["metadata"], r.checker(e["metadata"], store.list(LOC), store.get), "main") == ([1], [], ["main"])
+
+
+def test_the_commit_asserts_the_table_and_every_ref_and_drops_the_removed_snapshots_statistics():
+    e, _ = history_table(refs=history_refs(main=4, audit=2), stats=(1, 4))
+    body = r.prune_body(e["metadata"], [1, 2], ["audit"])
+    assert body["requirements"] == [{"type": "assert-table-uuid", "uuid": "uuid-bronze"},
+                                    {"type": "assert-ref-snapshot-id", "ref": "audit", "snapshot-id": 2},
+                                    {"type": "assert-ref-snapshot-id", "ref": "main", "snapshot-id": 4}]
+    assert body["updates"] == [{"action": "remove-snapshot-ref", "ref-name": "audit"}, {"action": "remove-statistics", "snapshot-id": 1},
+                               {"action": "remove-snapshots", "snapshot-ids": [1, 2]}]
+
+
+def test_prune_cuts_the_history_by_one_commit_and_a_second_finds_it_whole():
+    e, store = history_table(lost=(1, 2, 3), stats=(1,))
+    lake = FakeLake({T: e})
+    line, stay = r.prune(T, lake, store, "main")
+    assert stay == [] and line == "history: removed 3 of 4 snapshot(s) not whole, from the metadata only; 1 remain"
+    [(_, _, body)] = [c for c in lake.calls if c[0] == "commit"]
+    assert body["updates"][-1] == {"action": "remove-snapshots", "snapshot-ids": [1, 2, 3]}
+    assert [s["snapshot-id"] for s in lake.tables[T]["metadata"]["snapshots"]] == [4] and lake.tables[T]["metadata"]["statistics"] == []
+    assert store.puts == [] and set(store.sizes) == set(store.blobs)  # nothing written to the store, nothing deleted
+    lake.calls.clear()
+    assert r.prune(T, lake, store, "main") == ("history whole: 1 snapshot(s)", []) and lake.calls == []
+    e, store = history_table(lost=(1,))
+    lake = FakeLake({T: e})
+    assert r.prune(T, lake, store, "main", apply=False)[0] == "history: would remove 1 of 4 snapshot(s) not whole; 3 would remain"
+    assert lake.calls == []
+
+
+def test_a_commit_in_between_is_a_conflict_planned_again_from_a_fresh_load_and_listing():
+    e, store = history_table(sids=(1, 2, 3, 4, 5), lost=(1, 2))
+    five = e["metadata"]["snapshots"].pop()  # snapshot 5: another writer's, committed between the prune's load and its commit
+    e["metadata"]["refs"]["main"]["snapshot-id"] = 4
+    lake, log, waits, read = FakeLake({T: e}), [], [], []
+    load, commit, listing = lake.load, lake.commit, store.list
+
+    def loading(t):
+        log.append("load")
+        read.append(len(store.gets))
+        return load(t)
+
+    def committing(t, body):
+        log.append("commit")
+        if log.count("commit") == 1:
+            meta = lake.tables[t]["metadata"]
+            meta["snapshots"].append(five)
+            meta["refs"]["main"]["snapshot-id"] = 5
+        return commit(t, body)
+
+    def listed(prefix):
+        log.append("list")
+        return listing(prefix)
+    lake.load, lake.commit, store.list = loading, committing, listed
+    line, _ = r.prune(T, lake, store, "main", pause=waits.append)
+    assert log == ["load", "list", "commit", "load", "list", "commit"] and waits == [1]  # each listing after its load
+    assert line.startswith("history: removed 2 of 5 snapshot(s) not whole")
+    assert [s["snapshot-id"] for s in lake.tables[T]["metadata"]["snapshots"]] == [3, 4, 5]
+    assert store.gets[read[1]:] == [f"{LOC}/metadata/snap-5.avro", f"{LOC}/metadata/m5.avro"]  # the verdicts already read are kept
+
+
+def test_prune_gives_up_after_its_tries_saying_why():
+    e, store = history_table(lost=(1,))
+    lake = FakeLake({T: e})
+    lake.commit = lambda t, body: lake.calls.append(("commit", t)) or 409
+    with pytest.raises(r.Failed, match="conflicted with commits in between; pause its DAGs"):
+        r.prune(T, lake, store, "main", pause=lambda s: None)
+    assert len(lake.calls) == r.TRIES
+
+
+def test_restore_table_cuts_the_history_the_run_does_not_hold(tmp_path):
+    run = write_run(tmp_path, STAMP)
+    e, store = history_table(lost=(1, 2, 3))  # the catalog's entry is the backup's metadata; snapshot 4's files are there
+    del store.sizes[META]  # and the run puts its metadata file back
+    lake = FakeLake({T: e})
+    action, line = r.restore_table(table_of(run), run, lake, store)
+    assert action == "same" and line.endswith("in the catalog at the backup's snapshot; history: removed 3 of 4 snapshot(s) "
+                                              "not whole, from the metadata only; 1 remain")
+    assert [c[0] for c in lake.calls] == ["commit"]
+
+
+def test_the_repair_plans_every_table_and_refuses_before_any_commit(tmp_path):
+    rel = release(tmp_path)
+    bronze, bstore = history_table(lost=(1, 2))
+    holds, hstore = history_table(lost=(1, 2), refs=history_refs(main=4, audit=2), loc="s3://k2-lake/warehouse/governance/run_records/holds")
+    store = FakeStore({**bstore.sizes, **hstore.sizes}, {**bstore.blobs, **hstore.blobs})
+    lake = FakeLake({T: bronze, PLAT: holds})
+    out = r.run_history(argparse.Namespace(release=str(rel), apply=True), lake, store)
+    assert out["refused"] == [PLAT] and out["applied"] is False and lake.calls == []  # not even the table that could be cut
+    assert f"table {PLAT}: history: REFUSED: ref audit names snapshot 2, not whole" in out["lines"]
+    holds["metadata"]["refs"].pop("audit")
+    out = r.run_history(argparse.Namespace(release=str(rel), apply=False), lake, store)
+    assert lake.calls == [] and out["lines"] == [f"table {T}: history: would remove 2 of 4 snapshot(s) not whole; 2 would remain",
+                                                 f"table {PLAT}: history: would remove 2 of 4 snapshot(s) not whole; 2 would remain"]
+    out = r.run_history(argparse.Namespace(release=str(rel), apply=True), lake, store)
+    assert out["applied"] and [c[:2] for c in lake.calls] == [("commit", T), ("commit", PLAT)]
+    assert out["lines"][0] == f"table {T}: history: removed 2 of 4 snapshot(s) not whole, from the metadata only; 2 remain"
+
+
 # ---- the catalog ----------------------------------------------------------------------------------
 
 class FakeLake:
@@ -269,6 +449,25 @@ class FakeLake:
     def create(self, t, meta):
         self.calls.append(("create", t, meta["current-schema-id"]))
         self.tables[t] = entry(f"{meta['location']}/metadata/new.json", sid=None)
+
+    def commit(self, t, body):
+        """Lakekeeper's commit, as the prune sends it: 409 while a requirement does not hold; else each
+        update applied and the metadata file new."""
+        self.calls.append(("commit", t, body))
+        meta = self.tables[t]["metadata"]
+        for q in body["requirements"]:
+            if (q["type"] == "assert-table-uuid" and q["uuid"] != meta.get("table-uuid")) or \
+                    (q["type"] == "assert-ref-snapshot-id" and (meta["refs"].get(q["ref"]) or {}).get("snapshot-id") != q["snapshot-id"]):
+                return 409
+        for u in body["updates"]:
+            if u["action"] == "remove-snapshot-ref":
+                meta["refs"].pop(u["ref-name"])
+            elif u["action"] == "remove-statistics":
+                meta["statistics"] = [x for x in meta["statistics"] if x["snapshot-id"] != u["snapshot-id"]]
+            elif u["action"] == "remove-snapshots":
+                meta["snapshots"] = [x for x in meta["snapshots"] if x["snapshot-id"] not in u["snapshot-ids"]]
+        self.tables[t] = {"metadata-location": self.tables[t]["metadata-location"] + ".next", "metadata": meta}
+        return 200
 
 
 def entry(metadata, sid=2, location=LOC):
@@ -292,6 +491,9 @@ def table_of(run):
     (entry(f"{LOC}/metadata/00003.metadata.json", sid=3), True, "keep-newer"),
     # newer, but not whole: the backup's
     (entry(f"{LOC}/metadata/00003.metadata.json", sid=3), False, "re-point"),
+    # the backup's snapshot in another metadata file (a restore cut its history, an expiry ran since), whole: kept
+    (entry(f"{LOC}/metadata/00003.metadata.json", sid=2), True, "same"),
+    (entry(f"{LOC}/metadata/00003.metadata.json", sid=2), False, "re-point"),
 ])
 def test_a_restore_tables_action_is_decided_from_the_catalog_and_the_store(tmp_path, catalog, readable, want):
     run = write_run(tmp_path, STAMP)
@@ -539,7 +741,7 @@ class Rec:
             step = (cmd[i + 3] + (" fresh" if "--fresh" in cmd else "")) if sub == "lake" else f"{sub} {cmd[i + 2]}" if sub == "holds" else sub
             self.calls.append(step)
             self.argv[step] = cmd
-            answer = self.answers[step.split()[0] if sub == "lake" else sub if sub == "drift" else "holds"] if sub != "holds" else {"lines": []}
+            answer = self.answers[step.split()[0] if sub == "lake" else sub if sub in ("drift", "history") else "holds"] if sub != "holds" else {"lines": []}
             if isinstance(answer, int):
                 return done(rc=answer, err="restore: REFUSED: no")
             return done(json.dumps(answer))
@@ -848,6 +1050,21 @@ def test_the_drill_refuses_a_release_whose_k2_dbt_cannot_rebuild_what_it_destroy
     assert rec.calls == ["key", "check fresh", "wrapper?"]
     cmd = rec.argv["wrapper?"]
     assert cmd[cmd.index("--network") + 1] == "none" and "dbt-runner@sha256:1" in cmd  # the release's pinned image
+
+
+@pytest.mark.parametrize("confirm, applied", [("", False), ("yes", False), ("rel-1", True)])
+def test_the_repair_is_a_dry_run_unless_confirmed_and_reads_with_the_backup_key_alone(tmp_path, confirm, applied):
+    rec = Rec(answers={"history": {"lines": [f"table {T}: history: ..."], "refused": [], "applied": applied}})
+    said = []
+    assert r.prune_lake(stack(tmp_path, rec), confirm, say=said.append) == r.OK
+    cmd = rec.argv["history"]
+    assert rec.calls == ["history"] and ("--apply" in cmd) is applied
+    assert tuple(cmd[i + 1] for i, x in enumerate(cmd) if x == "-e" and "_S3_" in cmd[i + 1] and cmd[i + 1] != "K2_S3_ENDPOINT") == r.READ_KEY
+    assert said[-1] == ("restore-prune: done" if applied else
+                        "restore-prune: a dry run, nothing changed; to apply: CONFIRM=rel-1 (the live release)")
+    rec = Rec(answers={"history": {"lines": [], "refused": [PLAT], "applied": False}})
+    with pytest.raises(r.Refused, match=f"a ref of {PLAT} names a snapshot that is not whole: nothing changed"):
+        r.prune_lake(stack(tmp_path / "again", rec), "rel-1", say=said.append)
 
 
 def test_the_in_network_container_runs_the_checkouts_run_records_client(tmp_path):

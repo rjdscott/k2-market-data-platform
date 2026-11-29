@@ -9,13 +9,17 @@ from the live release's compiled/lake/backup-set.json, entry by entry, as the ba
     restore.py holds hold|release --release <dir> --run <stamp> --trino <host:port> --password-file <f> --ca <f>
                      [--plan <json>] [--keep <json>]
     restore.py drift --release <dir> --recreated <json list>                 # tools image, k2-catalog
+    restore.py prune [stack flags]                  # make restore-prune: a dry run; CONFIRM=<live release id> applies
+    restore.py history --release <dir> [--apply]    # tools image, k2-catalog: prune's in-network half, the backup key
 
 The writers, each named before it writes, none of them MinIO's root pair:
 - MinIO: the restore key, K2_RESTORE_S3_ACCESS_KEY and _SECRET_KEY (docker/lake/minio/policies/restore.json:
   get and put on every warehouse prefix and on k2-landing, list there, no delete), given by name to the
   two `lake` phases that write (platform, rest) and to nothing else. The read-only `check` phase reads
-  with the backup key (K2_BACKUP_S3_*); `holds` and `drift` get no storage key.
-- The catalog: Lakekeeper's REST API, which has no authentication, from the catalog's network only.
+  with the backup key (K2_BACKUP_S3_*), as does `history`; `holds` and `drift` get no storage key.
+- The catalog: Lakekeeper's REST API, which has no authentication, from the catalog's network only. A
+  table's history is cut there too (prune): one commit removing snapshots from its metadata, which
+  Lakekeeper writes with its own rows; nothing deletes a file.
 - The holds: svc.operator (k2gen.model.HOLDS_WRITER), from the host on localhost:${K2_TRINO_PORT:-8443}, its
   password file ${K2_SECRETS}/principals/svc.operator.password host-held, as scripts/hold.py connects.
   Their reads, and the run records', are svc.runs's, in the in-network container (its password mounted
@@ -49,10 +53,16 @@ The writers, each named before it writes, none of them MinIO's root pair:
  7. `lake --phase rest`: refused unless every product has an open restore hold and none a rebuild lock;
     each `restore` table's files back at their own keys (Iceberg metadata holds absolute paths), never
     overwriting, and the table registered, or re-pointed (dropped without purge, registered again) when
-    the catalog's entry is the backup's or older, or not whole; kept when newer than the backup and whole;
+    the catalog's entry is the backup's or older, or not whole; kept when newer than the backup and whole,
+    or whole at the backup's snapshot (same); then its history cut (prune): the metadata lists every
+    snapshot the table had and the run holds the files of its ref's snapshot alone (and, on a Kafka
+    landing, of the ancestors back to its resume point: backup_lake.resume_chain), so each snapshot not
+    whole is removed from it, and any other ref at one with it (the drill's statement names those lost),
+    or every reader of all snapshots fails on it (maintain's expiry and orphan removal, on 2026-11-29);
     each landing's objects back; each `rebuild` table not whole dropped without purge and recreated empty
     with its schema, partitioning, sort order and properties. Whole: its metadata file, and every manifest
-    list, manifest, data and delete file of its main and audited snapshots, in one listing of its location;
+    list, manifest, data and delete file of its main and audited snapshots, in one listing of its location
+    (a snapshot: checker);
  8. the drift check with the run records (catalog_drift's runs_reader): each audited tag equal to its
     newest audited run record, nothing else different but the tables recreated (by this run, or by an
     earlier one whose rebuild a restore hold still awaits); else exit 1, every hold
@@ -212,6 +222,9 @@ class Store:
                 raise Failed(str(e)) from None
         return self._lists[prefix]
 
+    def forget(self, prefix: str) -> None:
+        self._lists.pop(prefix.rstrip("/") + "/", None)
+
     def get(self, uri: str) -> bytes:
         status, data = self._request("GET", uri)
         if status != 200:
@@ -272,7 +285,7 @@ class Lake:
 
     def load(self, table: str) -> dict[str, Any] | None:
         b, ns, t = self._path(table)
-        st, doc = cd.call("GET", f"{b}/namespaces/{ns}/tables/{t}")
+        st, doc = cd.call("GET", f"{b}/namespaces/{ns}/tables/{t}", timeout=60)  # the run records list thousands of snapshots
         if st == 404:
             return None
         if st != 200:
@@ -295,6 +308,15 @@ class Lake:
         if st not in (200, 204):
             raise Failed(f"{table}: the catalog answered HTTP {st} to its drop")
 
+    def commit(self, table: str, body: dict[str, Any]) -> int:
+        """One commit of the Iceberg REST API: Lakekeeper applies the updates, writes the metadata file and
+        its own rows. 200 done; 409 a requirement no longer holds (a commit in between), nothing changed."""
+        b, ns, t = self._path(table)
+        st, doc = cd.call("POST", f"{b}/namespaces/{ns}/tables/{t}", body, timeout=120)
+        if st not in (200, 409):
+            raise Failed(f"{table}: the catalog answered HTTP {st} to its commit ({str(doc.get('error', ''))[:200]})")
+        return st
+
     def create(self, table: str, meta: dict[str, Any]) -> None:
         """An empty table of `meta`'s current schema, default partition spec, sort order and properties."""
         b, ns, _ = self._path(table)
@@ -315,24 +337,125 @@ def snapshot_at(meta: dict[str, Any], ref: str) -> int | None:
     return sid
 
 
+UNREADABLE = (Failed, bl.Failed, IndexError, KeyError, ValueError)
+
+
+def checker(meta: dict[str, Any], have: dict[str, int], get: Callable[[str], bytes],
+            cache: dict[str, dict[Any, bool]] | None = None) -> Callable[[int | None], bool]:
+    """is_whole(snapshot id) against `have`, one listing of the table's location: the snapshot in the
+    metadata, its manifest list there, each manifest it lists there at its length, each data and delete
+    file those hold live (an entry marked deleted is not the snapshot's) there at its size, and its
+    statistics files there: what bl.files_of copies. A snapshot whose manifest list is not there (most of
+    a restored table's history) is decided with no read, and each manifest is read once whatever lists it.
+    `cache` carries the verdicts over a second listing (prune's retries): the files of a snapshot the
+    metadata lists were all written before it was, so a verdict does not change but by a delete."""
+    snaps = {s["snapshot-id"]: s for s in meta.get("snapshots") or []}
+    stats: dict[int, list[tuple[str, int | None]]] = {}
+    for s in [*(meta.get("statistics") or []), *(meta.get("partition-statistics") or [])]:
+        stats.setdefault(s["snapshot-id"], []).append((s["statistics-path"], s.get("file-size-in-bytes")))
+    cache = {} if cache is None else cache
+    done, manifests = cache.setdefault("snapshots", {}), cache.setdefault("manifests", {})
+
+    def there(uri: str, size: int | None) -> bool:
+        return uri in have and (size is None or have[uri] == size)
+
+    def manifest(path: str, length: int) -> bool:
+        if path not in manifests:
+            try:
+                manifests[path] = there(path, length) and all(
+                    there(e["data_file"]["file_path"], e["data_file"]["file_size_in_bytes"])
+                    for e in bl.avro_records(get(path)) if e["status"] != bl.DELETED)
+            except UNREADABLE:
+                manifests[path] = False
+        return manifests[path]
+
+    def is_whole(sid: int | None) -> bool:
+        if sid not in done:
+            snap = snaps.get(sid)
+            ok = snap is not None and snap.get("manifest-list") in have
+            try:
+                ok = ok and all(manifest(m["manifest_path"], m["manifest_length"]) for m in bl.avro_records(get(snap["manifest-list"])))
+            except UNREADABLE:
+                ok = False
+            done[sid] = ok and all(there(*f) for f in stats.get(sid, []))
+        return done[sid]
+    return is_whole
+
+
 def whole(entry: dict[str, Any], store: Any) -> bool:
-    """The catalog's entry readable from the store: its metadata file, and every manifest list,
-    manifest, data and delete file of its main and audited snapshots, against one listing of its
-    location (bl.snapshot_files reads the manifests, as the backup does)."""
+    """The catalog's entry readable from the store: its metadata file, and its main and audited
+    snapshots whole (checker), against one listing of its location."""
     meta = entry["metadata"]
     have = store.list(meta["location"])
     if entry["metadata-location"] not in have:
         return False
-    for ref in ("main", "audited"):
-        if snapshot_at(meta, ref) is None:
-            continue
-        try:
-            _, files = bl.snapshot_files(meta, ref, lambda u: store.get(u) if u in have else b"")
-        except (Failed, bl.Failed, IndexError, KeyError, ValueError):
-            return False  # a manifest gone (read as no bytes) or unreadable
-        if any(uri not in have or (size is not None and have[uri] != size) for uri, size in files):
-            return False
-    return True
+    ok = checker(meta, have, store.get)
+    return all(ok(sid) for ref in ("main", "audited") if (sid := snapshot_at(meta, ref)) is not None)
+
+
+TRIES = 8  # a prune's commit asserts every ref as read: a commit between its load and its own is a 409, retried
+
+
+def history_plan(meta: dict[str, Any], is_whole: Callable[[int | None], bool], keep: str | None) -> tuple[list[int], list[str], list[str]]:
+    """(the snapshots to remove, the refs to remove, the refs at a snapshot not whole that stay). Every
+    snapshot that is not whole goes, from the metadata only, but one a ref that stays names. A ref at a
+    snapshot not whole stays when it is `keep` (the ref the backup holds, whole once its files are back),
+    and every ref stays when keep is None (the repair, which then refuses the table); any other is removed
+    with its snapshot (a restore's: the run holds `keep`'s files alone, so the drill's statement names
+    such a ref lost, and a ref to files that are gone is no ref)."""
+    refs = {k: r["snapshot-id"] for k, r in sorted((meta.get("refs") or {}).items())}
+    bad = [k for k, sid in refs.items() if not is_whole(sid)]
+    drop = [k for k in bad if keep is not None and k != keep]
+    named = {sid for k, sid in refs.items() if k not in drop}
+    gone = sorted(s["snapshot-id"] for s in meta.get("snapshots") or [] if s["snapshot-id"] not in named and not is_whole(s["snapshot-id"]))
+    return gone, drop, [k for k in bad if k not in drop]
+
+
+def prune_body(meta: dict[str, Any], gone: list[int], drop: list[str]) -> dict[str, Any]:
+    """The commit: the table's uuid and every ref asserted as read; the refs dropped, the statistics of
+    the snapshots removed (as Iceberg's own removal does), then the snapshots: no file is deleted."""
+    out = set(gone)
+    updates: list[dict[str, Any]] = [{"action": "remove-snapshot-ref", "ref-name": k} for k in drop]
+    updates += [{"action": action, "snapshot-id": s["snapshot-id"]}
+                for key, action in (("statistics", "remove-statistics"), ("partition-statistics", "remove-partition-statistics"))
+                for s in meta.get(key) or [] if s["snapshot-id"] in out]
+    updates.append({"action": "remove-snapshots", "snapshot-ids": gone})
+    return {"requirements": [{"type": "assert-table-uuid", "uuid": meta["table-uuid"]},
+                             *({"type": "assert-ref-snapshot-id", "ref": k, "snapshot-id": r["snapshot-id"]}
+                               for k, r in sorted((meta.get("refs") or {}).items()))],
+            "updates": updates}
+
+
+def prune(table: str, lake: Any, store: Any, keep: str | None, apply: bool = True,
+          pause: Callable[[float], None] = time.sleep, cache: dict[str, dict[Any, bool]] | None = None) -> tuple[str, list[str]]:
+    """(the line, the refs that refuse): the table's history cut to what the store holds whole
+    (history_plan), by one commit through the catalog (prune_body), so Lakekeeper's rows and the metadata
+    file agree. Each try loads the table, then lists its location (every snapshot the load lists had its
+    files written before it was), then plans; a commit in between is a 409 and the next try plans again
+    from the new load, the verdicts already read kept (in `cache`, which a caller may share across
+    calls). With keep None a ref at a snapshot not whole refuses the table: nothing is planned for it."""
+    cache = {} if cache is None else cache
+    for attempt in range(1, TRIES + 1):
+        cat = lake.load(table)
+        if cat is None:
+            return "history: not in the catalog", []
+        meta = cat["metadata"]
+        store.forget(meta["location"])
+        ok = checker(meta, store.list(meta["location"]), store.get, cache)
+        gone, drop, stay = history_plan(meta, ok, keep)
+        n, refs = len(meta.get("snapshots") or []), {k: r["snapshot-id"] for k, r in (meta.get("refs") or {}).items()}
+        if stay and keep is None:
+            return "history: REFUSED: " + ", ".join(f"ref {k} names snapshot {refs[k]}, not whole" for k in stay), stay
+        loud = "".join(f"; LOUD: ref {k} names snapshot {refs[k]}, not whole" for k in stay)
+        said = f"{len(gone)} of {n} snapshot(s) not whole" + (f" and ref(s) {', '.join(drop)} at one" if drop else "")
+        if not gone and not drop:
+            return f"history whole: {n} snapshot(s){loud}", []
+        if not apply:
+            return f"history: would remove {said}; {n - len(gone)} would remain{loud}", []
+        if lake.commit(table, prune_body(meta, gone, drop)) == 200:
+            return f"history: removed {said}, from the metadata only; {n - len(gone)} remain{loud}", []
+        pause(min(attempt, 5))
+    raise Failed(f"{table}: {TRIES} commits of its history conflicted with commits in between; pause its DAGs and run again")
 
 
 def lake_problems(tables: Iterable[dict[str, Any]], load: Callable[[str], dict[str, Any] | None]) -> list[str]:
@@ -351,22 +474,26 @@ def backup_meta(t: dict[str, Any], run: Path) -> dict[str, Any]:
 
 
 def decide(t: dict[str, Any], cat: dict[str, Any] | None, backup: dict[str, Any], is_whole: Callable[[dict[str, Any]], bool]) -> str:
-    """A `restore` table's action, decided before any file is put back: register, same, re-point, keep-newer."""
+    """A `restore` table's action, decided before any file is put back: register, same, re-point, keep-newer.
+    Same: the backup's metadata, or whole at the backup's snapshot of its ref (a restore's own prune, or an
+    expiry since, wrote another metadata file of it): re-pointing would bring back the history it dropped."""
     if cat is None:
         return "register"
     if cat["metadata-location"] == t["metadata_location"]:
         return "same"
     sid = snapshot_at(cat["metadata"], "main")
-    if sid is None or sid in {s["snapshot-id"] for s in backup.get("snapshots") or []} or not is_whole(cat):
+    if sid is None or not is_whole(cat):
         return "re-point"
-    return "keep-newer"
+    if snapshot_at(cat["metadata"], t["ref"]) == t["snapshot_id"]:
+        return "same"
+    return "re-point" if sid in {s["snapshot-id"] for s in backup.get("snapshots") or []} else "keep-newer"
 
 
 def decide_rebuild(cat: dict[str, Any] | None, is_whole: Callable[[dict[str, Any]], bool]) -> str:
     return "absent" if cat is None else "keep" if is_whole(cat) else "recreate"
 
 
-SAID = {"register": "registered at the backup's metadata", "same": "in the catalog at the backup's metadata",
+SAID = {"register": "registered at the backup's metadata", "same": "in the catalog at the backup's snapshot",
         "re-point": "re-pointed to the backup's metadata (dropped without purge, registered again)",
         "keep-newer": "the catalog's is newer than the backup and whole: kept",
         "absent": "absent: its first build, or the deploy's DDL, makes it", "keep": "whole: kept",
@@ -374,7 +501,9 @@ SAID = {"register": "registered at the backup's metadata", "same": "in the catal
 
 
 def restore_table(t: dict[str, Any], run: Path, lake: Any, store: Any) -> tuple[str, str]:
-    """(the action, the line): decided first, then the files back, then the catalog."""
+    """(the action, the line): decided first, then the files back, then the catalog, then its history:
+    the metadata the catalog holds lists every snapshot the table had, and the run holds the files of its
+    ref's alone (and of a Kafka landing's resume chain), so what is not whole is removed (prune)."""
     cat = lake.load(t["table"])
     action = decide(t, cat, backup_meta(t, run), lambda c: whole(c, store))
     n, there = put_back(t["files"], run, store.list(t["location"]), store.put)
@@ -383,7 +512,7 @@ def restore_table(t: dict[str, Any], run: Path, lake: Any, store: Any) -> tuple[
     elif action == "re-point":
         lake.drop(t["table"])
         lake.register(t["table"], t["metadata_location"])
-    return action, f"{n} file(s) put back, {there} already there; {SAID[action]}"
+    return action, f"{n} file(s) put back, {there} already there; {SAID[action]}; {prune(t['table'], lake, store, t['ref'])[0]}"
 
 
 def rebuild_table(name: str, lake: Any, store: Any) -> str:
@@ -645,6 +774,21 @@ def classify(found: dict[str, list[str]], recreated: list[str]) -> tuple[list[st
     """(differences that fail the restore, differences that are a recreated table awaiting its rebuild)."""
     left = [d for d in found["differences"] if touches(d, recreated)]
     return [d for d in found["differences"] if d not in left], left
+
+
+def run_history(a: argparse.Namespace, lake: Any = None, store: Any = None) -> dict[str, Any]:
+    """make restore-prune's in-network half: each `restore` table of the release's backup set, its
+    history planned (prune with no ref kept), and with --apply cut, but only once every table is planned
+    and none refused: a ref at a snapshot not whole commits nothing anywhere. The backup key reads; the
+    commits are the catalog's."""
+    entries = json.loads((Path(a.release) / "compiled/lake/backup-set.json").read_text())["entries"]
+    names = [e["table"] for e in entries if e["kind"] == "table" and e["mode"] == "restore"]
+    lake, store = lake or Lake(), store or Store(READ_KEY)
+    caches: dict[str, dict[str, dict[Any, bool]]] = {t: {} for t in names}
+    planned = {t: prune(t, lake, store, None, apply=False, cache=caches[t]) for t in names}
+    refused = [t for t, (_, stay) in planned.items() if stay]
+    done = {t: prune(t, lake, store, None, cache=caches[t]) if a.apply and not refused else planned[t] for t in names}
+    return {"lines": [f"table {t}: {line}" for t, (line, _) in done.items()], "refused": refused, "applied": bool(a.apply and not refused)}
 
 
 def run_drift(a: argparse.Namespace) -> dict[str, Any]:
@@ -987,6 +1131,25 @@ def drill(st: Stack, confirm: str, say: Callable[[str], None] = print) -> int:
     return code
 
 
+def prune_lake(st: Stack, confirm: str, say: Callable[[str], None] = print) -> int:
+    """make restore-prune: a lake restored before restore_table pruned (the live drill of 2026-11-28) lists
+    the snapshots its restore did not put back, which every reader of all snapshots fails on (maintain's
+    expiry and orphan removal). Each restore table's history cut as a restore now cuts it; a dry run
+    unless CONFIRM is the live release. No hold, no pause: one commit per table, each ref asserted."""
+    rel = live_release(st)
+    pair(READ_KEY)
+    apply = confirm == rel.name
+    out = last_json(st.sh(docker_run(st, "history", "--release", f"{MOUNT['release']}/{rel.name}", *(["--apply"] if apply else []),
+                                     key=READ_KEY), capture_output=True, text=True), "history")
+    for line in out["lines"]:
+        say(f"  {line}")
+    if out["refused"]:
+        raise Refused(f"a ref of {', '.join(out['refused'])} names a snapshot that is not whole: nothing changed anywhere; "
+                      "fix that ref (or restore), then run again")
+    say("restore-prune: done" if out["applied"] else f"restore-prune: a dry run, nothing changed; to apply: CONFIRM={rel.name} (the live release)")
+    return OK
+
+
 def stack(a: argparse.Namespace) -> Stack:
     env, home = os.environ, Path.home()
     releases = Path(a.releases or env.get("K2_RELEASES") or home / "k2-releases")
@@ -1009,7 +1172,7 @@ def stack(a: argparse.Namespace) -> Stack:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="restore.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("run", "drill"):
+    for name in ("run", "drill", "prune"):
         p = sub.add_parser(name)
         p.add_argument("--run", help="the run's stamp; refused unless it is the newest complete run")
         for f in ("--releases", "--backup", "--secrets", "--network", "--tools-image", "--minio-image", "--trino", "--operator-password",
@@ -1030,6 +1193,9 @@ def main(argv: list[str]) -> int:
         h.add_argument(f, required=True)
     h.add_argument("--plan", default="{}")
     h.add_argument("--keep", default="[]")
+    hi = sub.add_parser("history")
+    hi.add_argument("--release", required=True)
+    hi.add_argument("--apply", action="store_true", help="commit the plan; without it a dry run")
     dr = sub.add_parser("drift")
     dr.add_argument("--release", required=True)
     dr.add_argument("--recreated", default="[]")
@@ -1041,8 +1207,12 @@ def main(argv: list[str]) -> int:
             print(json.dumps({"lines": run_holds(a)}))
         elif a.cmd == "drift":
             print(json.dumps(run_drift(a)))
+        elif a.cmd == "history":
+            print(json.dumps(run_history(a)))
         elif a.cmd == "run":
             return restore(stack(a), a.run)
+        elif a.cmd == "prune":
+            return prune_lake(stack(a), os.environ.get("CONFIRM", ""))
         else:
             return drill(stack(a), os.environ.get("CONFIRM", ""))
         return OK
