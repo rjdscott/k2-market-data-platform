@@ -42,8 +42,8 @@ order (two appended sections never overlap). Every B1 row below depends only on 
 | B1-T3 | `chain_times.py`: p50 and p90 with n per step, clean and overlapped | `scripts/verify/chain_times.py` (new), `tests/test_chain_times.py` (new) | `$PYTEST tests/test_chain_times.py -q` passes |
 | B1-T5a | Rehearsal section 7c: a fixture product of a new domain deployed (the merge path) | `scripts/verify/deploy_rehearsal.py` | `python3 -m py_compile scripts/verify/deploy_rehearsal.py` exits 0 |
 
-Also startable now, outside B1 and not data path: W2-8 (`retention.sh`), W4-7e then W4-7f (`scripts/drop.sh`,
-`scripts/backup-lake.sh`), and W0-5a (the World Bank's terms page, once you approve the call). The second wave
+Also startable now, outside B1 and not data path: W2-8 (`retention.sh`, `scripts/lib/retention_probe.py`), W4-7e
+(`scripts/drop.sh`, `tests/test_drop.py`), and W0-5a (the World Bank's terms page, once you approve the call). The second wave
 (B1-U2, J1, J2, L2, P2, S1 and the rest) starts as each interface merges.
 
 **Decided on 2026-11-30, recorded below (R1 to R4); no plan line still needs your answer.** The plan lines these
