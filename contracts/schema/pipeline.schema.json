@@ -85,12 +85,13 @@
     },
     "refresh": {"description": "The product property refresh: product, the product whose DAG the factory's refresh task starts, at most once per target per hour and never waited on, when build's result says degraded: true and its warned list names a rule in rules (W1-6, docs/development/phase-001-interfaces.md, Holds). Absent: no refresh task. product is upstream of this one through its input ports, with a schedule and no refresh of its own; each of rules is a warn-severity rule of this product (k2gen check refresh.*).", "type": "object", "required": ["product", "rules"], "additionalProperties": false, "properties": {"product": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*\\.[a-z][a-z0-9]*(-[a-z0-9]+)*$"}, "rules": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}}}},
     "maintain": {
-      "description": "The product's daily maintenance task, staggered by the compiler; it expires each table's snapshots by compiled/lake/retention.json.",
+      "description": "The product's daily maintenance task, staggered by the compiler; it expires each table's snapshots by compiled/lake/retention.json. Hourly for the one product that carries platform.",
       "type": "object",
       "additionalProperties": false,
       "required": ["cron"],
       "properties": {
-        "cron": {"description": "When it runs, UTC.", "type": "string", "pattern": "^\\S+( \\S+){4}$"}
+        "cron": {"description": "When it runs, UTC.", "type": "string", "pattern": "^\\S+( \\S+){4}$"},
+        "platform": {"description": "The platform's run-records tables (the run record, the holds) this product's maintain expires besides its own, at their <domain>_build names; only governance.quality-results carries it (emit/pipeline.py maintain()).", "type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*_build\\.run_records\\.[a-z][a-z0-9_]*$"}}
       }
     }
   },

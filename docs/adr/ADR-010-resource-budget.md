@@ -831,3 +831,42 @@ PASS: bootstrap default within 25 CPU / 48 GiB; limits, pins and loopback ports 
 
 Headroom at the gated peak: 7.70 CPU and 18.625 GiB. The summary comment at the end of
 `docker-compose.yml` carries the `tools` line.
+
+### Outcome addendum (2026-11-29, Lakekeeper at 512M)
+
+`lakekeeper` goes from 256M to 512M, its CPU limit unchanged. Measured on the live stack on
+2026-11-29: the kernel killed it at its limit and its restart policy restarted it 8 times between
+00:37 and 03:20 UTC, four of them in the last 14 minutes; `max_over_time(container_memory_working_set_bytes[6h])`
+equalled the limit exactly, where 12 hours earlier the peak was 208 MiB. Each restart failed the Trino
+statement in flight (`ICEBERG_CATALOG_ERROR: Failed to load table 'run_record'`, `ICEBERG_COMMIT_ERROR`,
+no HTTP response from the catalog): three `kraken_trades` runs, one `canonical_trades` and one
+`access_canary` failed at `build`, each recovered on a later run. The cause was the run records:
+`governance_build.run_records.run_record` held 5,812 snapshots, against about 200 for each five-minute
+product table, because nothing expired it (`docker/lake/maintain.py` expired a product's own tables
+only) while every run appended its rows one commit each, and the catalog loads and rewrites the whole
+snapshot list on every load and commit of the table. The fix of the cause is that expiry: the run
+records and the holds are now expired every hour, by `governance.quality-results`' maintain, down to
+their last hour (`compiled/lake/retention.json` gives them 0 days; `maintain.IN_FLIGHT` keeps the
+hour), which bounds the run record near 600 snapshots at about 300 commits an hour (counted from
+the deployed release's `dags.json`: one row per task that ran and two per dbt output, `started` and
+`audited`, each its own commit, every run of every DAG).
+The limit is headroom, not the fix. It was set by hand on the live container first
+(`docker update --memory 512m --memory-swap 1g k2-lakekeeper`), which drifts from this file until a
+release carrying it is deployed; a compose change to `lakekeeper` needs `ALLOW_STATEFUL=lakekeeper`
+at that deploy. Revisit when `ContainerRestarted` fires for `k2-lakekeeper`
+(`docker/prometheus/rules/platform-alerts.yml`), or on 2026-12-05, when the five-minute products'
+tables first reach their 7 days of snapshots (about 2,000 each) and the catalog's peak is read again.
+It adds 0.25 GiB at steady state and at the bootstrap peak. `python3 scripts/check-budget.py`:
+
+```
+steady default         19 services   15.80 CPU   28.000 GiB
+bootstrap default      23 services   17.30 CPU   29.625 GiB
+bootstrap build        24 services   18.30 CPU   31.125 GiB
+bootstrap fetch        24 services   17.80 CPU   30.125 GiB
+bootstrap hot-gold     24 services   21.30 CPU   37.625 GiB
+bootstrap tools        24 services   18.30 CPU   31.625 GiB
+PASS: bootstrap default within 25 CPU / 48 GiB; limits, pins and loopback ports hold across 8 Dockerfiles and 123 scripts and workflows
+```
+
+Headroom at the gated peak: 7.70 CPU and 18.375 GiB. The summary comment at the end of
+`docker-compose.yml` carries the same sums.

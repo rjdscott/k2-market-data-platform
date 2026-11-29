@@ -1,7 +1,8 @@
 # K2 Market Data Platform - platform alert rules
-# Purpose: the disk every Docker volume lives on is filling.
-# Metrics: redpanda_storage_disk_{free,total}_bytes, Redpanda's /public_metrics
-# Scrape:  job redpanda-public
+# Purpose: the disk every Docker volume lives on is filling; a container restarted in place.
+# Metrics: redpanda_storage_disk_{free,total}_bytes, Redpanda's /public_metrics;
+#          container_cpu_usage_seconds_total, cAdvisor's
+# Scrape:  jobs redpanda-public, cadvisor
 # Tests:   docker/prometheus/rules/tests/platform-alerts_test.yml
 #
 # The lake exporter's two disk rules retired with the old ingest
@@ -58,3 +59,24 @@ groups:
             then on capture loses everything the venues send. Free space now:
             the runbook names what is safe to remove.
           runbook: docs/runbooks/docker-desktop-disk.md
+
+      # WARNING: a K2 container restarted in place. The restart policy brings back a container
+      # the kernel killed at its memory limit, or one that crashed, within seconds, so nothing
+      # else alerts: Lakekeeper did so 8 times on 2026-11-29 and nothing fired. A restart starts
+      # a new cgroup, whose CPU counter starts again from 0: a reset of the same series (same
+      # name and id). A container compose recreates has a new id, a new series, no reset.
+      - alert: ContainerRestarted
+        expr: |
+          sum by (name) (resets(container_cpu_usage_seconds_total{job="cadvisor", name=~"k2-.+"}[15m])) > 0
+        labels:
+          severity: warning
+          component: containers
+          tier: infrastructure
+        annotations:
+          summary: "{{ $labels.name }} restarted in the last 15 minutes"
+          description: |
+            The container came back by its restart policy, so it looks healthy now, but
+            whatever it was doing failed: a statement in flight on Trino or the catalog,
+            a task of a running DAG. Find why before it repeats: `docker inspect` of the
+            container shows State.OOMKilled true after a kill at its memory limit.
+          runbook: docs/runbooks/failure-recovery.md

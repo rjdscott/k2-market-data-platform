@@ -52,7 +52,9 @@ What the sections below act on, from
   - `expire` and `record` are teardowns (`all_done`): they run whatever happened and do not decide
     the run's state, so a failed audit or build still fails the run while `record` succeeds.
   - `maintain` is `all_done`, runs only when its `maintain` cron falls in the run's slot, and is
-    skipped otherwise.
+    skipped otherwise. The cron is daily, between 02:00 and 05:59 UTC, but `quality_results`'s:
+    hourly, since its pass also expires the platform's run records and holds down to their last
+    hour (2026-11-29; pipeline.json's `maintain.platform`, [failure-recovery.md](./failure-recovery.md) section 9).
 - **Retries**: none. The factory sets none, compose sets no `AIRFLOW__CORE__DEFAULT_TASK_RETRIES`,
   and Airflow's default is 0. `build` is set to 0 explicitly. The exits the code marks as never
   worth retrying (fetch 20; the connector's 2 and 3) fail with `AirflowFailException` even if

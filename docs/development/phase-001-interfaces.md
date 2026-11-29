@@ -516,8 +516,12 @@ read-only whole, svc.platform's included, for the live rows; those rows log in a
 a deploy whose live suite runs needs the file, though its preflight does not ask for it (deploy
 writes no hold). The run record's rules are unchanged.
 
-**Backup and retention.** In the backup set as `restore` at `main`, and in `retention.json` at the
-run records' 7 days of snapshots; no row is ever expired.
+**Backup and retention.** In the backup set as `restore` at `main`, and in `retention.json` at 0
+days of snapshots (2026-11-29; until then the floor's 7, and nothing expired them): every hour
+`governance.quality-results`' maintain, its pipeline listing both tables as `maintain.platform`,
+expires them down to `maintain.IN_FLIGHT`, an hour, since nothing reads a past snapshot of either and
+their list, about 300 commits an hour, is what Lakekeeper loads on every load and commit. No row is
+ever expired.
 
 **The client** (`platform/runs/k2runs.py`, as svc.runs): `hold(conn, product, reason, by,
 kind="operator")` inserts the hold row only while no hold of that kind is open (one statement,

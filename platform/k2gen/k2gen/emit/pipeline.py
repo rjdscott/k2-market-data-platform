@@ -17,7 +17,8 @@ What the phase 002 DAG factory reads, and nothing it decides at run time:
   (lake_spark 1, fetch 1, dbt 2) and max_active_runs=1 are the factory's constants
   (docs/development/phase-001-interfaces.md); dags.schema.json has no field for them.
 - Expire's `older_than => TIMESTAMP '1970-01-01 00:00:00'` and retention are run-time contracts
-  (the same page, compiled/lake/retention.json): the pipeline carries only maintain's cron.
+  (the same page, compiled/lake/retention.json): the pipeline carries only maintain's cron, and
+  for the one product that expires the platform's run records hourly, their tables (maintain()).
 - A kafka connector (I-1, docs/development/phase-001-interfaces.md) lands lake.<fence>.landing and
   stages its one bronze table from it, keyed (kafka_partition, kafka_offset), its values the
   record's timestamp, its writer schema id and the decoded envelope's columns, no fetch task. A public-api connector runs the fetch one-shot
@@ -32,6 +33,7 @@ What the phase 002 DAG factory reads, and nothing it decides at run time:
 
 import hashlib
 import json
+import re
 import sys
 from typing import Any
 
@@ -44,10 +46,13 @@ from k2gen.model import (
     LANDING_FILES,
     LINEAGE_COLUMN,
     ONESHOTS,
+    PLATFORM_SQL,
+    QUALITY_RESULTS,
     SECRET_FILES,
     Model,
     Product,
     Table,
+    build_catalog,
     build_relation,
     builder,
     dag_id,
@@ -96,6 +101,29 @@ def maintain_cron(product_id: str) -> str:
     return f"{minute % 60} {MAINTAIN_FIRST_HOUR + minute // 60} * * *"
 
 
+# The platform's tables (model.PLATFORM_SQL: the run record, the holds) by their CREATE TABLE names,
+# `<domain>_build.run_records.<table>`. Every run appends its rows there, one commit each (about 300
+# an hour on 2026-11-29), and nothing reads a past snapshot, so they are expired hourly, by
+# QUALITY_RESULTS's maintain: a product of their domain whose DAG runs every hour. Never expired,
+# their snapshot list grew without bound and Lakekeeper, loading it on every commit, met its memory
+# limit (2026-11-29). retention.json gives them 0 days; maintain.py keeps its in-flight hour.
+RUN_RECORDS = tuple(re.search(r"^CREATE TABLE (\S+) \(", f.read_text(), re.M)[1] for f in PLATFORM_SQL)  # type: ignore[index]
+
+
+def maintain(m: Model, p: Product) -> dict[str, Any]:
+    """The product's maintain block: daily at maintain_cron, but QUALITY_RESULTS's when its declared
+    domain's build catalog holds RUN_RECORDS: hourly at the same minute, those tables its `platform`."""
+    cron = maintain_cron(p.id)
+    hosted = sorted(r for r in RUN_RECORDS if r.split(".")[0] == build_catalog(p.domain))
+    if p.id != QUALITY_RESULTS or not hosted or p.domain not in {d.name for d in m.domains}:
+        return {"cron": cron}
+    assert p.schedule is not None  # product_pipeline's caller holds it
+    if p.schedule.cron.split()[1:] != ["*"] * 4:  # maintain runs only in a run of the DAG
+        raise ValueError(f"{p.id}: it expires the run records hourly, so its DAG runs every hour; its schedule "
+                         f"{p.schedule.cron!r} does not")
+    return {"cron": f"{cron.split()[0]} * * * *", "platform": hosted}
+
+
 def _json(doc: Any) -> str:
     return json.dumps(doc, indent=2, sort_keys=True) + "\n"
 
@@ -131,7 +159,7 @@ def product_pipeline(model: Model, p: Product) -> dict[str, Any]:
                        "whenAbsent": port.when_absent})
     doc: dict[str, Any] = {
         "product": p.id, "fence": fence(p.name), "domain": p.domain, "status": p.status, "dagId": dag_id(p.name),
-        "schedule": schedule, "inputs": inputs, "maintain": {"cron": maintain_cron(p.id)},
+        "schedule": schedule, "inputs": inputs, "maintain": maintain(model, p),
     }
     if p.connector:
         doc["connector"] = {"kind": p.connector.kind, **p.connector.settings}

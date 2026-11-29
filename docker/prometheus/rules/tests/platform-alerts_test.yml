@@ -110,3 +110,44 @@ tests:
 
                 Find what grew with `docker system df -v` before deleting anything.
               runbook: docs/runbooks/docker-desktop-disk.md
+
+  # ContainerRestarted: k2-lakekeeper restarts in place at minute 21 (its CPU counter starts
+  # again from 0 on the same series); k2-minio runs throughout; k2-trino is recreated at
+  # minute 21 (a new id, a new series), which is no restart in place; a series of another job
+  # is not read.
+  - interval: 1m
+    input_series:
+      - series: 'container_cpu_usage_seconds_total{job="cadvisor", name="k2-lakekeeper", id="/docker/aaa", cpu="total"}'
+        values: '0+5x20 1+5x40'
+      - series: 'container_cpu_usage_seconds_total{job="cadvisor", name="k2-minio", id="/docker/bbb", cpu="total"}'
+        values: '0+5x60'
+      - series: 'container_cpu_usage_seconds_total{job="cadvisor", name="k2-trino", id="/docker/ccc", cpu="total"}'
+        values: '0+5x20'
+      - series: 'container_cpu_usage_seconds_total{job="cadvisor", name="k2-trino", id="/docker/ddd", cpu="total"}'
+        values: '_x21 0+5x40'
+      - series: 'container_cpu_usage_seconds_total{job="other", name="k2-cadvisor", id="/docker/eee", cpu="total"}'
+        values: '0+5x20 0+5x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ContainerRestarted
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: ContainerRestarted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              tier: infrastructure
+              name: k2-lakekeeper
+            exp_annotations:
+              summary: "k2-lakekeeper restarted in the last 15 minutes"
+              description: |
+                The container came back by its restart policy, so it looks healthy now, but
+                whatever it was doing failed: a statement in flight on Trino or the catalog,
+                a task of a running DAG. Find why before it repeats: `docker inspect` of the
+                container shows State.OOMKilled true after a kill at its memory limit.
+              runbook: docs/runbooks/failure-recovery.md
+      # 15 minutes on, the restart has left the window: resolved.
+      - eval_time: 40m
+        alertname: ContainerRestarted
+        exp_alerts: []

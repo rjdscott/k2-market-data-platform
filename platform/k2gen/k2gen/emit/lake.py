@@ -8,7 +8,7 @@ For every table in model.LAKE_BUILDS (a serving table has no lake table and is s
   table, and per connector product the platform tables of model.PLATFORM_TABLES (landing_files
   for a fetch kind, landing for kafka, audit_checks for both). trino: the platform's tables,
   each file of model.PLATFORM_SQL (the run record, the holds) byte for byte, when the domain whose
-  build catalog it names is declared; each backed up as restore with the floor's retention.
+  build catalog it names is declared; each backed up as restore, its snapshots kept RUN_RECORDS_DAYS.
   dbt and code outputs get none: their build creates them (model.ddl_path).
 - model.view_sql_path per dbt or code output (model.tested_ref is `audited`): the view's SQL and
   nothing else, `SELECT <contract columns> FROM <base> FOR VERSION AS OF 'audited' WHERE EXISTS
@@ -62,6 +62,11 @@ TBLPROPERTIES = (
 # evidence, Kafka's records past its retention, the run history, the holds), so all are restored.
 PLATFORM_BACKUP: k2.Backup = "restore"
 PLATFORM_OWNER = "platform"  # the owner of the run-record namespace; a product's namespaces are owned by its id
+# The run records' snapshots (model.PLATFORM_SQL) are kept 0 days: every run commits its rows there
+# and nothing reads a past snapshot, so maintain.py expires them hourly to its in-flight hour (the
+# host is emit/pipeline.py's maintain()). No row is ever expired. At the floor's 7 days, a table
+# taking about 300 commits an hour would hold some 50,000 snapshots, which Lakekeeper loads whole.
+RUN_RECORDS_DAYS = 0
 
 # model.PHYSICAL_TYPE's scalars in Spark 3.5's spelling, which Iceberg stores as Trino reads them.
 # time(6) and uuid are missing: Spark has no type that creates either Iceberg column. TIMESTAMP_LTZ,
@@ -288,7 +293,7 @@ def emit(model: Model) -> dict[str, str]:
     for d, namespace, table, text in platform_sql:
         if d in declared:
             put(k2.ddl_path("trino", k2.warehouse(d), namespace, table), text)
-            keep((k2.warehouse(d), namespace, table), RETENTION_FLOOR_DAYS, PLATFORM_BACKUP, "main", PLATFORM_OWNER)
+            keep((k2.warehouse(d), namespace, table), RUN_RECORDS_DAYS, PLATFORM_BACKUP, "main", PLATFORM_OWNER)
 
     retired = {p.name for p in model.products if p.status == "retired"}  # no rules (ADR-055 part 4), so no view
     audited = [t for t in tables if k2.tested_ref(t) == k2.AUDITED_TAG and _parts(t)[1] not in retired]
