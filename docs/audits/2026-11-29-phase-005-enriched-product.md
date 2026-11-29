@@ -135,3 +135,9 @@ Mermaid lines that predate this change, exit 0; `make test-python`, `1517 passed
 ## Resolutions
 
 Appended after the audit; the findings above stand as written.
+
+- E1 (the airflow factory test's DAG list): resolved in `3a532ae`; CI on the pushed head is its proof.
+- E3 (the chaos README's ECB row): resolved in `db810cd`.
+- Pending lines of the tables above, run at `35ded27` on throwaway lakes, 2026-11-29: `make test-dbt SELECTOR=candles`
+  printed `dbt-test: PASS`, exit 0 (candles 1.0.2 with the compiled never-earlier test, A-H1); then `make spine-e2e`:
+  `PASS run 1765s  run-path: 22 PASS, 0 FAIL in 1762 s`, `spine-e2e: PASS in 3926 s (fast rehearsal; FULL=1 before a tag)`.
