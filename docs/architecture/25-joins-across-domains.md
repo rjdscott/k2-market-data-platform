@@ -263,9 +263,8 @@ case and the healing on invented rows.
   19 to 22 build both from the synthetic fixtures, claim 21 with the ECB product paused and claim 22
   with it back ([spine-e2e.md](../development/spine-e2e.md)); plan 005's chaos line
   `bash scripts/chaos/pause-input.sh ecb-fx-rates <release dir>` runs the same pause and resume on a
-  lake of its own, and a run of 2026-11-29 before the resume claim printed
-  `pause-input: 7 PASS, 0 FAIL in 470 s`. The products' run times are unmeasured, and neither has a
-  timeout until they are.
+  lake of its own; a run of 2026-11-29 printed `pause-input: 8 PASS, 0 FAIL in 676 s`. The
+  products' run times are unmeasured, and neither has a timeout until they are.
 - A valued candle before a build's seven days keeps the instrument and rate it was built with: one
   valued on an older fixing while newer ones were late keeps it (`rate_date` names it) until
   `make rebuild` runs. A `rate_missing` row of a currency is valued by the first build with a rate
