@@ -45,3 +45,8 @@ domains:
       What the platform records about the other domains' data rather than the data
       itself: quality results, control evidence and lineage. Its products read every
       other domain and no domain reads them (ADR-046).
+    # The topics the platform writes about itself (docker/redpanda/init.sh): Trino's completed-query
+    # events and OpenLineage run events, 48 hours each. One product reads each (connectors.topic-*).
+    topics:
+      - k2.governance.query-usage
+      - k2.governance.openlineage
