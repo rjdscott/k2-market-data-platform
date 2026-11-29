@@ -25,7 +25,14 @@ FROM apache/airflow:slim-3.3.2-python3.12
 # trino: the client the `record` task writes run records with (platform/runs/k2runs.py, loaded
 # from the run's release). 0.339.0, not the newest 0.340.0 that dbt/uv.lock pins for dbt-runner:
 # the constraints file pins 0.339.0, and pip refuses a requirement that contradicts it.
+# apache-airflow-providers-openlineage: the lineage listener (D4). 2.20.1 is the one version the
+# constraints file allows (2.21.1, the newest, is refused); it adds itself and nothing else, since
+# cosmos already brings openlineage-python, -integration-common and -sql 1.53.0 under the same
+# file. With no transport configured it registers no listener and no macro
+# (airflow/providers/openlineage/plugins/openlineage.py, conf.is_disabled), so until compose sets
+# one, every task runs as before.
 RUN pip install --no-cache-dir "apache-airflow[postgres,statsd]==3.3.2" "astronomer-cosmos==1.16.0" "trino==0.339.0" \
+      "apache-airflow-providers-openlineage==2.20.1" \
       --constraint=https://raw.githubusercontent.com/apache/airflow/constraints-3.3.2/constraints-3.12.txt \
     && docker --version && psql --version
 
@@ -35,8 +42,9 @@ RUN pip install --no-cache-dir "apache-airflow[postgres,statsd]==3.3.2" "astrono
 # subprocess. The packages come from dbt/package-lock.yml at build time, never at
 # task time, into a directory outside the project, which the services mount
 # read-only at /opt/k2/dbt (docker-compose.yml, dbt_project.yml
-# packages-install-path). uv 0.13.10 (2026-11-24) is the newest release.
-COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /usr/local/bin/uv
+# packages-install-path). uv 0.13.10 (2026-11-24) is the newest release; the digest is the one
+# docker/dbt-runner/Dockerfile and docker/tools/Dockerfile pin.
+COPY --from=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f /uv /usr/local/bin/uv
 USER root
 COPY dbt/pyproject.toml dbt/uv.lock /opt/k2/dbt-env/
 RUN UV_PROJECT_ENVIRONMENT=/opt/k2/dbt-venv UV_PYTHON=/usr/python/bin/python3.12 UV_PYTHON_DOWNLOADS=never \
