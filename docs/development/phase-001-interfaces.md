@@ -832,3 +832,18 @@ stays as frozen):
 
 The relationship rule stands as frozen: a target is a declared input port of the referring product
 (`docs.foreign-key-not-read`).
+
+2026-11-29, the delay and row scope carriers (finding A-H1 of the phase 005 review, `991467b`;
+appended): "the `access.inherit-*` rules are unchanged" above no longer holds for two of them. A
+column derived from the input's delay or scope column no longer carries its policy: a window's start
+derives from its trades as its end does, and a delay on the start shows a day's candle while its trades
+are seconds old. `access.inherit-delay` and `access.inherit-row-scope` now accept the input's column
+passed through (one `transformSourceObjects` entry, of its own name, followed through the product's own
+tables, no `transformLogic` or `transformDescription`), and `access.inherit-delay` also a column of a
+dbt table declaring `neverEarlierThan: {input: <contract id>.<column>, latest: <column>}`, additive in
+`k2-v2.schema.json#/$defs/columnProperty`: `model.never_earlier_proof` compiles it into a sql quality
+rule, emitted as a `k2_quality` test of the column at or after `latest` on every row, which fails the
+build before publish (`docs.column-unknown` for a `latest` that is no column, `docs.quality-unsupported`
+on a table dbt does not build). A row scope has no proof, so only a pass-through carries one. Candles'
+four tables declare it on `window_end` through `last_trade_at` (candles 1.0.2); `candles-eur`'s
+`window_end` passes candles' through.
