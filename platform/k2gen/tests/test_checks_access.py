@@ -288,6 +288,12 @@ def _no_currency_role() -> dict[str, bytes]:
 
     assert access.check(repository_set(), None) == []
     before = {p: b for p, b in repository_set().documents.items() if not p.startswith(CANDLES_EUR)}
+    # its builder's declaration and rows go with it: a dbt_<fence> with no product collides
+    principals, rows = "contracts/access/principals.yaml", "tests/access/expectations.yaml"
+    declared = before[principals].decode()
+    start = declared.index("  - id: dbt_candles_eur\n")
+    before[principals] = (declared[:start] + declared[declared.index("  #", start):]).encode()
+    before[rows] = b"".join(line for line in before[rows].splitlines(keepends=True) if b"dbt_candles_eur" not in line)
     return changed([{"file": CURRENCY, "remove": "roles"}, {"file": ASSET, "remove": "roles"}], before)
 
 

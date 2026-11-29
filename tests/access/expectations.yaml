@@ -227,6 +227,15 @@ expectations:
   - {principal: dbt_candles, table: market_capture.kraken_trades__base.silver_trade, denied: true}  # not its input's input
   - {principal: dbt_candles, table: market_capture.kraken_trades.silver_trade, denied: true}  # by no name
   - {principal: dbt_candles, sql: "INSERT INTO market_analytics_build.canonical_trades__base.trades SELECT * FROM market_analytics.canonical_trades__base.trades WHERE false", expect: denied}  # nor writes its input
+  # Phase 005's two products, by principals the catalog rules let in, so the table rules decide
+  # (review A-M1, owner 2026-11-29): the canary's rows above are refused at the catalog.
+  - {principal: p.analyst-a, table: fx_reference.fx_crosses.fx_rates_daily, denied: true}  # holds the ECB input's role, not this product's
+  - {principal: p.analyst-a, table: fx_reference.fx_crosses__base.fx_rates_daily, denied: true}  # nor its base
+  - {principal: dbt_candles, table: market_analytics.candles_eur.ohlcv_1d_eur, denied: true}  # another product's builder, in the same catalog
+  - {principal: dbt_candles, table: market_analytics.candles_eur__base.ohlcv_1d_eur, denied: true}  # nor its base
+  - {principal: dbt_candles_eur, sql: "SELECT count(*) FROM market_analytics.candles__base.ohlcv_1d", expect: ok}  # its input port
+  - {principal: dbt_candles_eur, table: market_analytics.canonical_trades__base.trades, denied: true}  # not its input's input
+  - {principal: dbt_candles_eur, table: reference_data.currency_master__base.currency, denied: true}  # security-master's input, not its own
 
   # The holds table (I-7, I-8, review A4), append-only: svc.operator, the operator's host-held login,
   # alone adds rows, with INSERT and nothing else through governance_build, so nothing holding
