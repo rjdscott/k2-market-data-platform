@@ -3,7 +3,8 @@
 # The procedure around these targets: docs/runbooks/verify-access-after-a-release.md. RELEASE,
 # LIVE, OUT and PREFIX, given on make's command line, reach the recipes as environment variables.
 #
-#   make access-verify RELEASE=<release dir>   release time: a throwaway lake started from that
+#   make access-verify [RELEASE=<release dir>] release time (RELEASE defaults to the live release,
+#                                              ${K2_RELEASES}/pointers/trino): a throwaway lake started from that
 #                                              release (every principal, generated passwords), the
 #                                              release's products staged, every row run, the lake removed
 #   make access-verify LIVE=1                  the running stack: the canary's and the platform's rows
@@ -24,7 +25,7 @@ ACCESS_LAKE := scripts/lib/throwaway-lake.sh
 ACCESS_PY := uv run --project platform/k2gen --locked -q python
 
 .PHONY: access-verify
-access-verify:  ## RELEASE=<release dir>: every tests/access/expectations.yaml row on a throwaway lake run from it; LIVE=1: the canary and platform rows on the running stack
+access-verify:  ## [RELEASE=<release dir>, default the live release]: every tests/access/expectations.yaml row on a throwaway lake run from it; LIVE=1: the canary and platform rows on the running stack
 	@set -eu; \
 	if [ "$${LIVE:-}" = 1 ]; then \
 	  python3 scripts/check-env.py --mode-only >/dev/null || exit 2; \
@@ -34,7 +35,7 @@ access-verify:  ## RELEASE=<release dir>: every tests/access/expectations.yaml r
 	  out=$${OUT:-$$(dirname "$$rel")/verify/$$(basename "$$rel").access-live.json}; \
 	  $(DEPLOY) access-live "$$(basename "$$rel")" --out "$$out"; \
 	else \
-	  [ -n "$${RELEASE:-}" ] || { echo "access-verify: RELEASE=<release dir>, or LIVE=1" >&2; exit 2; }; \
+	  RELEASE=$${RELEASE:-$${K2_RELEASES:-$$HOME/k2-releases}/pointers/trino}; \
 	  [ -f "$$RELEASE/manifest.json" ] || { echo "access-verify: $$RELEASE is not a compiled release" >&2; exit 2; }; \
 	  rel=$$(realpath "$$RELEASE"); id=$$(basename "$$rel"); p=$${PREFIX:-access-verify}; \
 	  out=$${OUT:-$$(dirname "$$rel")/verify/$$id.access-release.json}; \

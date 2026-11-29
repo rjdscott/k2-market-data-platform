@@ -219,6 +219,27 @@ for ex in $EXCHANGES; do
 done
 log "✅ 9 v3 topics present (raw ${RAW_RETENTION_MS}ms/${RAW_RETENTION_BYTES}B per partition, trades+book ${DERIVED_RETENTION_MS}ms)"
 
+# ── governance topics (006 D5, R1) ──────────────────────────────────────────
+# Two topics, two products (a topic is read by exactly one product): Trino's
+# event listener writes completed-query events to query-usage, the lineage
+# provider writes OpenLineage events to openlineage. Events can carry user
+# identities and Redpanda has no ACLs, so any container on k2-net can read
+# them for the retention below: 48 h, and no longer. One partition each (the
+# volume is a few events a minute, and one partition keeps events in order);
+# 1 GiB per partition is the byte cap. A literal list: tests/test_topics.py
+# reads it and checks the governance domain in contracts/domains.yaml lists the same.
+GOVERNANCE_TOPICS="k2.governance.query-usage k2.governance.openlineage"
+GOVERNANCE_RETENTION_MS=172800000
+GOVERNANCE_RETENTION_BYTES=1073741824
+for topic in $GOVERNANCE_TOPICS; do
+  rpk topic describe "$topic" --brokers "$BROKERS" >/dev/null 2>&1 ||
+    rpk topic create "$topic" --partitions 1 --brokers "$BROKERS"
+  rpk topic alter-config "$topic" --brokers "$BROKERS" \
+    --set "retention.ms=${GOVERNANCE_RETENTION_MS}" \
+    --set "retention.bytes=${GOVERNANCE_RETENTION_BYTES}" >/dev/null
+done
+log "✅ 2 governance topics present (${GOVERNANCE_RETENTION_MS}ms/${GOVERNANCE_RETENTION_BYTES}B, 1 partition)"
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 3. Wait for the schema registry.
 #
