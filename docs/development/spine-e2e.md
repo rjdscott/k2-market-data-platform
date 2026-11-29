@@ -67,9 +67,10 @@ before the fast rehearsal existed, printed `PASS rules 261s`, `PASS rehearsal 13
 of `1609 s`. The `run` stage, from recorded runs of 2026-11-27: `run-path: 7 PASS, 0 FAIL in 232 s` before its REST claim
 was added, then `run-path: 8 PASS, 0 FAIL in 227 s`, and inside `ONLY="run" make spine-e2e` the same day
 `PASS run 232s  run-path: 8 PASS, 0 FAIL in 230 s`; with claim 9 added, one recorded run printed
-`run-path: 9 PASS, 0 FAIL in 263 s`. No run of the stage with phase 004's claims 10 to 18, or with phase 005's claims 19 to 21, has its
-summary line recorded in the repository, and no file records the other stages' times, so none is
-given. Memory: each throwaway lake refuses
+`run-path: 9 PASS, 0 FAIL in 263 s`. With phase 004's claims 10 to 18, the full run before tag `v3.0.0-alpha.6` (2026-11-28) printed
+`PASS run 1231s  run-path: 18 PASS, 0 FAIL in 1228 s` and `spine-e2e: PASS in 5177 s (full rehearsal)`;
+with phase 005's claims 19 to 21, a fast run of 2026-11-29 printed
+`PASS run 1375s  run-path: 21 PASS, 0 FAIL in 1374 s` and `spine-e2e: PASS in 3613 s`. Memory: each throwaway lake refuses
 to start under 6 GiB available (`MIN_GIB` in `throwaway-lake.sh`), and the `run` stage and the
 rehearsal under 10 GiB (`run-path-lib.sh`, `deploy_rehearsal.py`).
 
