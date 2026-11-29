@@ -5,8 +5,15 @@ platform: Rust capture (`services/capture-rust/`) → Redpanda. The Iceberg lake
 MinIO, catalogued by Lakekeeper, runs with Spark and Airflow 3 beside it (ADR-034;
 the scheduler Airflow replaced is archived in `legacy/prefect/`, with no rollback in
 the compose file); the Spark batch ingest that filled it, its DAGs and the dbt
-marts are retired to `legacy/v3-lake-ingest/` and their tables dropped, and no live
-crypto data lands in the lake until phase 004. Airflow runs one DAG per product of the
+marts are retired to `legacy/v3-lake-ingest/` and their tables dropped. Live crypto data
+reaches the lake again as products (`docs/architecture/23-crypto-as-products.md`): Kraken's trades
+land from Redpanda and its listing from the venue's public REST API, and a security master,
+canonical trades and candles build from them; `candles-eur` and `fx-crosses` join them to the
+ECB's rates as at a point in time (`25-joins-across-domains.md`). Kraken is the only venue in the
+lake, and no reader holds a grant on a Kraken-derived product until its terms are recorded.
+`make hold` and `make unhold` stop and release a product, `make rebuild PRODUCT=<domain>/<product>`
+builds one again from its inputs, and `make backup` with `make restore-drill` is the lake's backup
+and its proof (`docs/runbooks/lake-backup-and-restore.md`). Airflow runs one DAG per product of the
 deployed release (`docker/airflow/dags/factory.py`): fetch in a one-shot on `k2-egress`
 alone, bronze landed, audited and published in order by Spark, silver and gold built by
 dbt through its wrapper (`docker/dbt-runner/k2_dbt.py`), a run record on every outcome.
@@ -182,6 +189,7 @@ make test-rust     # rust:1.100.0-bookworm container; no local cargo needed
 make test-clickhouse  # the gold DDL + assertions on a throwaway 24.3 server
 make test-trino    # a compiled release's Trino etc and rules on a throwaway lake, HTTPS logins: each role sees only its policy
 make test-dbt      # dbt/ (its own uv project): lint, parse, compile, then each product built with its tests on a throwaway lake
+make test-dbt SELECTOR=<selector>  # one product with its inputs on the throwaway, e.g. candles_eur
 make test-k2gen    # k2gen's checks, its emitters against their goldens, each check made to fail; no stack
 make test-dbt-tree # the dbt tree k2gen compiles from its fixtures and contracts/: parse, compile, ls --selector
 make test-connectors  # the fetch container's address guard and run contract, every lookup and socket faked
