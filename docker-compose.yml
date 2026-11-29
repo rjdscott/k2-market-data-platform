@@ -1084,11 +1084,14 @@ services:
     depends_on:
       lakekeeper-migrate:
         condition: service_completed_successfully
+    # 512M since 2026-11-29: at 256M it was killed at its limit eight times in under three hours,
+    # loading the run records' unexpired snapshot list; expiry is the fix, this the headroom
+    # (ADR-010 Outcome, 2026-11-29).
     deploy:
       resources:
         limits:
           cpus: '0.25'
-          memory: 256M
+          memory: 512M
         reservations:
           cpus: '0.1'
           memory: 128M
@@ -1679,13 +1682,13 @@ services:
 # airflow-dag-processor | 0.5       | 1G           | Airflow 3 DAG parsing
 # airflow-statsd        | 0.1       | 64M          | Airflow statsd to Prometheus (:9102)
 # spark-iceberg         | 3.0       | 8G           | Lake batch engine (its old ingest jobs retired, ADR-056)
-# lakekeeper            | 0.25      | 256M         | Iceberg REST catalog (v3, ADR-018); k2-catalog only, no host port
+# lakekeeper            | 0.25      | 512M         | Iceberg REST catalog (v3, ADR-018); k2-catalog only, no host port
 # trino                 | 2.0       | 5G           | SQL over the lake, dbt's engine (ADR-035; HTTPS, 127.0.0.1:8443)
 # capture-binance       | 0.25      | 256M         | Rust capture, Binance (12 pairs, trades + L2)
 # capture-kraken        | 0.25      | 256M         | Rust capture, Kraken (11 pairs, trades + L2)
 # capture-coinbase      | 0.25      | 512M         | Rust capture, Coinbase (11 pairs, trades + L2)
 # k2-api                | 0.5       | 512M         | REST over the data products and the two sites (services/k2-api/)
-# tools                 | 0.25      | 256M         | Phase 001 stub, profile tools (step S19), not in the sums
+# tools                 | 1.0       | 2G           | Phase 001 stub, profile tools (step S19), not in the sums
 # fetch                 | 0.5       | 512M         | Fetch one-shot (docker/fetch/), profile fetch, not in the sums
 # dbt-runner            | 0.5 x 2   | 768M x 2     | dbt wrapper one-shot (docker/dbt-runner/), profile build, not in the sums
 #
@@ -1693,7 +1696,7 @@ services:
 # (`${K2_CAPTURE_CPUSET-12-14}`, .env.example). A cpuset is placement, not quota:
 # it does not change the limit sums below. See the ADR-010 Outcome addendum.
 # ----------------------|-----------|--------------|---------------------------
-# STEADY STATE (19 long-running) | 15.80 CPU | 27.750 GiB | v3 capture, lake catalog and engines, Airflow, Trino, k2-api
+# STEADY STATE (19 long-running) | 15.80 CPU | 28.000 GiB | v3 capture, lake catalog and engines, Airflow, Trino, k2-api
 #
 # One-shots are NOT free. They declare limits and they run concurrently with
 # the steady state at boot, so the budget that matters at `docker compose up` is
@@ -1706,14 +1709,14 @@ services:
 #   ----------------------------------------------------------------------------
 #   one-shot subtotal  1.5  | 1.625G
 #
-# Bootstrap peak: 17.30 CPU / 29.375 GiB, all 23 default-profile services,
+# Bootstrap peak: 17.30 CPU / 29.625 GiB, all 23 default-profile services,
 # against the 25 CPU / 48 GiB ceiling ADR-045 sets at the bootstrap peak
 # (superseding ADR-034's 20 CPU / 36 GiB, which superseded ADR-010's 16 CPU /
 # 40 GB). scripts/check-budget.py fails CI over it. Headroom: 7.70 CPU and
-# 18.625 GiB. With `--profile hot-gold` (clickhouse, paused by ADR-057) the
-# peak is 21.30 CPU / 37.375 GiB over 24 services; the script reports that line
+# 18.375 GiB. With `--profile hot-gold` (clickhouse, paused by ADR-057) the
+# peak is 21.30 CPU / 37.625 GiB over 24 services; the script reports that line
 # and gates only the default, as it does for the one-shot profiles tools (18.30 /
-# 31.375 GiB), fetch (17.80 / 29.875 GiB) and build (18.30 / 30.875 GiB). The
+# 31.625 GiB), fetch (17.80 / 30.125 GiB) and build (18.30 / 31.125 GiB). The
 # host gives Docker 28 CPU / 49.5 GiB; 3 cores and 1.5 GiB stay outside the ceiling for the OS and the engine (ADR-045 says why that is enough).
 #
 # History: retiring the three Kotlin feed handlers (ADR-019) gave back the
@@ -1732,5 +1735,5 @@ services:
 # Target: 25 CPU / 48 GiB at the bootstrap peak (ADR-045)
 #
 # Instrument config: see config/instruments.yaml (single source of truth)
-# Last updated: 2026-11-29 (tools 0.25 CPU / 256M -> 1 CPU / 2G for DuckDB, phase 004 W1-18, behind its profile; before it k2-api joins the default set, phase 003 W3-11, +0.5 CPU / 512M; before it k2-api built in place of its stub, phase 003 W3-5, its limits unchanged; before it alertmanager, phase 001 step S09; before it the phase 001 stubs tools, fetch, dbt-runner and k2-api behind profiles; before it lake-ddl and lake-metrics retired with the old lake ingest, ADR-056 and the ADR-010 Outcome; before it clickhouse behind the profile hot-gold, ADR-057)
+# Last updated: 2026-11-29 (lakekeeper 256M -> 512M, the ADR-010 Outcome of 2026-11-29; before it tools 0.25 CPU / 256M -> 1 CPU / 2G for DuckDB, phase 004 W1-18, behind its profile; before it k2-api joins the default set, phase 003 W3-11, +0.5 CPU / 512M; before it k2-api built in place of its stub, phase 003 W3-5, its limits unchanged; before it alertmanager, phase 001 step S09; before it the phase 001 stubs tools, fetch, dbt-runner and k2-api behind profiles; before it lake-ddl and lake-metrics retired with the old lake ingest, ADR-056 and the ADR-010 Outcome; before it clickhouse behind the profile hot-gold, ADR-057)
 #############################################################################

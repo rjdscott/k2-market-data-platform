@@ -42,6 +42,7 @@ exists to tell you what "normal recovery" looks like so you can spot when it isn
 | 4 | Spark batch-job failure (the lake ingest) | retired with the v3 lake ingest | |
 | 5 | MinIO unavailable | <5 min | ~5 s (v2) |
 | 6 | Network partition | <5 min | ~20–30 s |
+| 9 | Lakekeeper killed at its memory limit (not induced) | seconds, by its restart policy | not measured; 8 restarts in 2 h 43 min on 2026-11-29 |
 
 ---
 
@@ -320,6 +321,51 @@ journalctl -k --utc -o short-iso --since '2026-11-25 22:00 UTC' --until '2026-11
 2026-11-26 against the host's journal.
 
 **Last verified:** 2026-11-26, step 1.
+
+---
+
+## 9. Lakekeeper killed at its memory limit
+
+**Not one of the six**, and not induced: written after `k2-lakekeeper`, then limited to 256M,
+was killed at its limit and restarted by its restart policy 8 times between 00:37 and 03:20 UTC
+on 2026-11-29, four of them in the last 14 minutes.
+
+**Symptom**, product runs fail at `build` or `record` with `ICEBERG_CATALOG_ERROR: Failed to load
+table 'run_record'`, `ICEBERG_COMMIT_ERROR`, or no HTTP response from `lakekeeper`, and the next
+run of the same DAG passes. On 2026-11-29 three `kraken_trades` runs, one `canonical_trades` and
+one `access_canary` failed so. `docker ps` shows `k2-lakekeeper` with a short uptime and
+healthy, and the PromQL `max_over_time(container_memory_working_set_bytes{name="k2-lakekeeper"}[6h])`
+equals its limit.
+
+**Detection**, `ContainerRestarted` (warning,
+[`platform-alerts.yml`](../../docker/prometheus/rules/platform-alerts.yml)) from the release that
+carries it, on any restart in place of a `k2-*` container; before it nothing fired.
+
+**Expected behaviour**, the restart takes seconds and Lakekeeper keeps nothing in memory that is
+not in its database, so nothing is lost: the statement in flight fails, its task fails, and the
+DAG's next run starts from what was committed. The cause on 2026-11-29 was the run records'
+snapshot list: `governance_build.run_records.run_record` held 5,812 snapshots, nothing expired them, <!-- counts-ok: catalog snapshots, a platform figure -->
+and the catalog loads and rewrites the whole list on each load and commit of the table. Since the
+fix, `governance.quality-results`' `maintain` task expires the run records and the holds every
+hour down to their last hour ([`docker/lake/maintain.py`](../../docker/lake/maintain.py)); its log
+line `maintain: governance_build.run_records.run_record: <n> snapshots expired` shows each pass.
+
+**Recovery**, the limit by hand until a release carries it (this is what ran on the live stack on
+2026-11-29; the compose file has 512M since, and deploy recreates `lakekeeper` only with
+`ALLOW_STATEFUL=lakekeeper`, [deploy-a-release.md](./deploy-a-release.md)):
+
+```bash
+docker update --memory 512m --memory-swap 1g k2-lakekeeper
+```
+
+If restarts go on at 512M, find which table's metadata grew: the newest `quality_results` run's
+`maintain` log, and each product's daily `maintain` log, name every table and the snapshots each
+pass expired ([airflow-scheduling.md](./airflow-scheduling.md) section 2).
+
+**Last verified:** 2026-11-29, the facts above as measured on the live stack. The expiry on a
+throwaway lake, `bash scripts/verify/runrecord-expiry.sh <release dir>`: `rr-expiry: 4 PASS, 0 FAIL
+in 113 s` (the run record 61 snapshots to 1 and the holds 5 to 1, `main` and every row in place).
+The alert in its promtool test only (`make check-alerts`).
 
 ---
 

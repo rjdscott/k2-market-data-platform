@@ -106,7 +106,27 @@ Found while building:
   test-dbt-tree` had missed it, since its proof tree overrides `is_incremental`. The test now gives
   `this`.
 
+Found on the live stack (2026-11-29):
+
+- Nothing expired the run records' snapshots: `run_record` held 5,812 (every run appends its rows, one <!-- counts-ok: catalog snapshots, a platform figure -->
+  commit each, about 300 an hour), Lakekeeper loaded the whole list on each load and commit, and it was
+  killed at its 256M limit 8 times between 00:37 and 03:20 UTC, failing five runs in flight. The run
+  record and the holds are now expired every hour by `quality_results`' `maintain`, down to their last
+  hour (`retention.json` gives them 0 days, `maintain.IN_FLIGHT` keeps the hour; rows are never
+  expired), and `lakekeeper` has 512M of headroom (the ADR-010 Outcome of 2026-11-29; its deploy needs
+  `ALLOW_STATEFUL=lakekeeper`). `ContainerRestarted` now fires on any restart in place of a `k2-*`
+  container, where nothing fired before. Proven by `tests/test_lake_maintain.py`, the k2gen emitter tests,
+  the rule's promtool test and, on a throwaway lake, `scripts/verify/runrecord-expiry.sh` (4 PASS).
+
 ### Known and open
+
+- Each dbt product's own test results, `<domain>_build.<fence>__base.dq_test_results`, are never
+  expired either (967 snapshots on 2026-11-29): no `retention.json` entry and not a table of its
+  `maintain`. A five-minute product adds 288 a day. Fixing it needs the entry and the catalog drift check
+  to take a results table that is not there yet.
+- The run record's data files are never compacted, one small file per row written, about 7,000 a day; <!-- counts-ok: platform files, from the DAG schedules -->
+  every read plans over all of them. The existing compaction is a Kafka product's, with a key that writes
+  warehouse `k2` only.
 
 - CI is red at the pull request's head: `docker/airflow/tests/test_factory.py` lists ten compiled DAGs
   and the release has twelve, so the required job `Docker build (airflow)` fails (the audit's E1).

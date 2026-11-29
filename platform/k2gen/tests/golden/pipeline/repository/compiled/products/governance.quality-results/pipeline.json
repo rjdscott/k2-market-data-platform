@@ -13,7 +13,11 @@
   "fence": "quality_results",
   "inputs": [],
   "maintain": {
-    "cron": "53 5 * * *"
+    "cron": "53 * * * *",
+    "platform": [
+      "governance_build.run_records.holds",
+      "governance_build.run_records.run_record"
+    ]
   },
   "product": "governance.quality-results",
   "schedule": {

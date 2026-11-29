@@ -123,6 +123,29 @@ def test_the_seed_built_canary_has_a_build_and_no_fetch_or_landing() -> None:
     assert dag["tasks"] == ["resolve", "build", "expire", "record", "maintain"]
 
 
+def test_quality_results_alone_expires_the_run_records_and_hourly() -> None:
+    """The run records grew one snapshot per row, never expired, until Lakekeeper met its memory
+    limit (2026-11-29): one product of their domain, run every hour, lists them as `platform`."""
+    m = loaded(repository())
+    if model.QUALITY_RESULTS not in {p.id for p in m.products}:
+        pytest.skip("quality-results is not in contracts/")
+    emitted = pipeline.emit(m)
+    docs = {p: json.loads(t) for p, t in emitted.items() if fnmatchcase(p, model.pipeline_path("*"))}
+    hosts = {d["product"]: d["maintain"] for d in docs.values() if "platform" in d["maintain"]}
+    assert hosts == {model.QUALITY_RESULTS: {"cron": "53 * * * *", "platform": [
+        "governance_build.run_records.holds", "governance_build.run_records.run_record"]}}
+    assert sorted(hosts[model.QUALITY_RESULTS]["platform"]) == sorted(pipeline.RUN_RECORDS)
+    # the same minute as its daily slot would have been, every hour
+    assert pipeline.maintain_cron(model.QUALITY_RESULTS).split()[0] == "53"
+    q = product(m, model.QUALITY_RESULTS)
+    assert q.schedule
+    daily = replaced(m, model.QUALITY_RESULTS, schedule=dataclasses.replace(q.schedule, cron="50 4 * * *"))
+    with pytest.raises(ValueError, match="runs every hour"):
+        pipeline.emit(daily)
+    no_domain = dataclasses.replace(m, domains=tuple(d for d in m.domains if d.name != "governance"))
+    assert "platform" not in pipeline.product_pipeline(no_domain, q)["maintain"]  # no domain, no run-records tables
+
+
 def test_a_product_without_a_schedule_emits_nothing_and_says_so(capsys: pytest.CaptureFixture[str]) -> None:
     emitted = pipeline.emit(replaced(loaded(good()), DAILY_ID, schedule=None))
     assert model.pipeline_path(DAILY_ID) not in emitted

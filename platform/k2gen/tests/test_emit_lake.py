@@ -668,7 +668,8 @@ def test_each_platform_table_is_copied_byte_for_byte_when_its_domain_is_declared
     assert path not in lake.emit(load(good()))
     out = lake.emit(load(with_governance(good())))
     assert out[path].encode() == source.read_bytes()
-    assert f'"governance.run_records.{table}": 7' in out[model.RETENTION]  # the run records' retention, the floor
+    # 0 days of snapshots: maintain.py expires them hourly to its in-flight hour (2026-11-29)
+    assert json.loads(out[model.RETENTION])[f"governance.run_records.{table}"] == lake.RUN_RECORDS_DAYS == 0
     entry = {"kind": "table", "table": f"governance.run_records.{table}", "mode": "restore", "ref": "main"}
     assert entry in json.loads(out[model.BACKUP_SET])["entries"]
     assert model.need_of(path) == "ddl"
