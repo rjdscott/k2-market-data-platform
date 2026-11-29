@@ -1688,7 +1688,7 @@ services:
 # capture-kraken        | 0.25      | 256M         | Rust capture, Kraken (11 pairs, trades + L2)
 # capture-coinbase      | 0.25      | 512M         | Rust capture, Coinbase (11 pairs, trades + L2)
 # k2-api                | 0.5       | 512M         | REST over the data products and the two sites (services/k2-api/)
-# tools                 | 0.25      | 256M         | Phase 001 stub, profile tools (step S19), not in the sums
+# tools                 | 1.0       | 2G           | Phase 001 stub, profile tools (step S19), not in the sums
 # fetch                 | 0.5       | 512M         | Fetch one-shot (docker/fetch/), profile fetch, not in the sums
 # dbt-runner            | 0.5 x 2   | 768M x 2     | dbt wrapper one-shot (docker/dbt-runner/), profile build, not in the sums
 #

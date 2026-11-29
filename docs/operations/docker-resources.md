@@ -15,14 +15,15 @@ so the desktop and everything else on the host must fit in the remaining 12.1 Gi
 2026-11-25 they did not, and the host killed the VM: ADR-045's 2026-11-26 Outcome, and the
 sizing rule in [docker-vm-oom-kill.md](../runbooks/docker-vm-oom-kill.md#2-size-the-vm-so-the-host-keeps-enough-memory).
 
-**As built, steady state: 15.80 CPU / 27.750 GiB across 19 long-running services.**
-**One-shots: 1.50 CPU / 1.625 GiB across 4.** **Bootstrap peak: 17.30 CPU / 29.375 GiB
+**As built, steady state: 15.80 CPU / 28.000 GiB across 19 long-running services.**
+**One-shots: 1.50 CPU / 1.625 GiB across 4.** **Bootstrap peak: 17.30 CPU / 29.625 GiB
 across 23**, the one-shots run concurrently with the steady state at `docker compose up`,
 so that peak, not the steady state, is what the host has to absorb at boot, and it is the
-sum the ceiling gates. These figures were computed on 2026-11-27 from the compose file after
-`k2-api` joined the default set (0.5 CPU / 512M), both by `scripts/check-budget.py`'s own
-summing (its `steady default` and `bootstrap default` lines) and by the command below; before
-it the file printed 15.30 / 27.250 across 18 and 16.80 / 28.750 across 22, and before
+sum the ceiling gates. These figures were computed on 2026-11-29 from the compose file after
+`lakekeeper` went from 256M to 512M (ADR-010's Outcome of 2026-11-29), both by
+`scripts/check-budget.py`'s own summing (its `steady default` and `bootstrap default` lines) and
+by the command below; before it the file printed 15.80 / 27.750 and 17.30 / 29.375, before
+`k2-api` joined the default set (0.5 CPU / 512M, 2026-11-27) 15.30 / 27.250 across 18 and 16.80 / 28.750 across 22, and before
 `alertmanager` joined it (0.1 CPU / 64M, 2026-11-26) 15.20 / 27.188 across 17 and 16.70 / 28.688
 across 21. The scheduler Airflow replaced, and the compose profile that kept it
 as a rollback, are gone from the compose file and archived in
@@ -31,15 +32,15 @@ as a rollback, are gone from the compose file and archived in
 **ClickHouse is paused** behind the compose profile `hot-gold`
 ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)), so none of these sums counts it: a plain `docker compose config` leaves out
 a service under a profile that is not named. With the profile running it adds its 4.0 CPU /
-8 GiB: bootstrap peak 21.30 / 37.375 across 24, the `bootstrap hot-gold` line
+8 GiB: bootstrap peak 21.30 / 37.625 across 24, the `bootstrap hot-gold` line
 `python3 scripts/check-budget.py` prints.
 
 **The run path's one-shots are not in the sums either.** `fetch` (profile `fetch`), `dbt-runner`
 (profile `build`) and `tools` (profile `tools`) are started by the Airflow scheduler or by deploy,
 backup and the access suite for one task each, then removed. `python3 scripts/check-budget.py`
 reports each as the bootstrap peak plus that profile, and gates only the default: `bootstrap
-build` 18.30 / 30.875 (both dbt-runner slots, `deploy.replicas: 2`), `bootstrap fetch` 17.80 /
-29.875, `bootstrap tools` 17.55 / 29.625. Airflow's pools hold at most one fetch and two dbt
+build` 18.30 / 31.125 (both dbt-runner slots, `deploy.replicas: 2`), `bootstrap fetch` 17.80 /
+30.125, `bootstrap tools` 18.30 / 31.625. Airflow's pools hold at most one fetch and two dbt
 builds at once (`docker/airflow/dags/factory.py`, `POOLS`).
 
 Both parallel runs are over. The three Kotlin `feed-handler-*` containers are gone from
@@ -106,18 +107,19 @@ profile, so these two lines never count `fetch`, `dbt-runner`, `tools` or `click
 | `capture-binance` | ingestion (v3) | 0.25 | 0.1 | 256 MB | 128 MB |
 | `capture-kraken` | ingestion (v3) | 0.25 | 0.1 | 256 MB | 128 MB |
 | `capture-coinbase` | ingestion (v3) | 0.25 | 0.1 | 512 MB | 128 MB |
+| `lakekeeper` | lake catalog (Iceberg REST, [ADR-023](../adr/ADR-023-lakekeeper-rest-catalog.md)); 512 MB since 2026-11-29 (ADR-010 Outcome) | 0.25 | 0.1 | 512 MB | 128 MB |
 | `trino` | SQL over the lake and the domain catalogs ([ADR-035](../adr/ADR-035-trino-and-dbt-for-marts.md)) | 2.0 | 0.5 | 5 GB | 1 GB |
 | `k2-api` | serving: read-only REST, the catalog site and the dbt docs ([`services/k2-api/`](../../services/k2-api/README.md)) | 0.5 |, | 512 MB |, |
-| **Steady state (19 long-running services)** | | **15.80** | **5.60** | **27.750 GiB** | **8.625 GiB** |
+| **Steady state (19 long-running services)** | | **15.80** | **5.60** | **28.000 GiB** | **8.625 GiB** |
 | `redpanda-init` | init (one-shot) | 0.25 |, | 128 MB |, |
 | `lakekeeper-migrate` | init (one-shot) | 0.5 |, | 256 MB |, |
 | `lake-init` | init (one-shot) | 0.25 |, | 256 MB |, |
 | `airflow-migrate` | init (one-shot) | 0.5 |, | 1 GB |, |
 | **One-shot subtotal (4)** | | **1.50** | **, ** | **1.625 GiB** | **, ** |
-| **Bootstrap peak (23 containers)** | | **17.30** | **5.60** | **29.375 GiB** | **8.625 GiB** |
+| **Bootstrap peak (23 containers)** | | **17.30** | **5.60** | **29.625 GiB** | **8.625 GiB** |
 | `fetch` | run path (one-shot, profile `fetch`): one product's file fetch and parse, on `k2-egress` alone | 0.5 |, | 512 MB |, |
 | `dbt-runner` | run path (one-shot, profile `build`): the dbt wrapper, two slots (`deploy.replicas: 2`) | 0.5 × 2 |, | 768 MB × 2 |, |
-| `tools` | release, deploy, backup and the access suite (one-shot, profile `tools`) | 0.25 |, | 256 MB |, |
+| `tools` | release, deploy, backup and the access suite (one-shot, profile `tools`) | 1.0 |, | 2 GB |, |
 
 `capture-coinbase` gets twice the memory of the other two because Coinbase's `level2`
 channel is full depth, not top-20, its subscribe snapshot alone is 5.2 MB

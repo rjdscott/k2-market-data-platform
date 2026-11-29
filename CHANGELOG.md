@@ -115,8 +115,8 @@ Found on the live stack (2026-11-29):
   hour (`retention.json` gives them 0 days, `maintain.IN_FLIGHT` keeps the hour; rows are never
   expired), and `lakekeeper` has 512M of headroom (the ADR-010 Outcome of 2026-11-29; its deploy needs
   `ALLOW_STATEFUL=lakekeeper`). `ContainerRestarted` now fires on any restart in place of a `k2-*`
-  container, where nothing fired before. Proven by `tests/test_lake_maintain.py`, the k2gen emitter tests
-  and the rule's promtool test.
+  container, where nothing fired before. Proven by `tests/test_lake_maintain.py`, the k2gen emitter tests,
+  the rule's promtool test and, on a throwaway lake, `scripts/verify/runrecord-expiry.sh` (4 PASS).
 
 ### Known and open
 

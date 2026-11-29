@@ -71,8 +71,9 @@ elif cmd == "expire":  # the Spark side's expire_snapshots at now + 2 hours, its
     rows = json.loads(ROWS.read_text())
     before, after = got.get("before") or {}, got.get("after") or {}
     want = {RECORD: rows["record"], HOLDS: rows["holds"]}
+    # Trino's CREATE TABLE commits one empty snapshot (deploy's DDL), then one per INSERT.
     ok = got.get("code") == 0 and all(
-        before.get(t, {}).get("snapshots") == n and after.get(t, {}).get("snapshots") == 1
+        before.get(t, {}).get("snapshots") == n + 1 and after.get(t, {}).get("snapshots") == 1
         and before[t]["rows"] == after[t]["rows"] == n and before[t]["main"] == after[t]["main"] is not None
         for t, n in want.items())
     moved = ", ".join(f"{t} {before.get(t, {}).get('snapshots')} -> {after.get(t, {}).get('snapshots')} snapshots" for t in want)

@@ -362,8 +362,10 @@ If restarts go on at 512M, find which table's metadata grew: the newest `quality
 `maintain` log, and each product's daily `maintain` log, name every table and the snapshots each
 pass expired ([airflow-scheduling.md](./airflow-scheduling.md) section 2).
 
-**Last verified:** 2026-11-29, the facts above as measured on the live stack; the alert in its
-promtool test only.
+**Last verified:** 2026-11-29, the facts above as measured on the live stack. The expiry on a
+throwaway lake, `bash scripts/verify/runrecord-expiry.sh <release dir>`: `rr-expiry: 4 PASS, 0 FAIL
+in 113 s` (the run record 61 snapshots to 1 and the holds 5 to 1, `main` and every row in place).
+The alert in its promtool test only (`make check-alerts`).
 
 ---
 

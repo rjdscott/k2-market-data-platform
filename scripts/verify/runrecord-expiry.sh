@@ -7,7 +7,7 @@
 #
 # Claims, one PASS or FAIL line each (scripts/lib/runrecord_expiry_probe.py), a FAIL stops the run:
 #   1 60 run-record rows as svc.runs and 4 holds rows as svc.operator, one INSERT each, as every run
-#     and every hold writes them: one snapshot each
+#     and every hold writes them: one snapshot each, beside the empty one Trino's CREATE TABLE commits
 #   2 maintain.py as the factory runs it for governance.quality-results (its argv, the maintenance
 #     key) exits 0 with both tables in its pass and expires none of their snapshots: each is younger
 #     than maintain.IN_FLIGHT
