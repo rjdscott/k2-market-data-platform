@@ -55,7 +55,7 @@ the currency master is the security master's own input, shown because it is wher
 
 | Product | Domain | Inputs | Schedule | Table and key | Model |
 |---|---|---|---|---|---|
-| `candles-eur` | `market-analytics` | `candles.ohlcv_1d`, `security-master.instrument` and `.asset`, `ecb-fx-rates.gold_eur_rates_daily`, all `required: false` | daily, 00:40 UTC | `ohlcv_1d_eur`, `(venue, instrument_id, window_start)`, partitioned by `year(window_start)` | incremental: each build rewrites the newest day and the six before it |
+| `candles-eur` | `market-analytics` | `candles.ohlcv_1d`, `security-master.instrument` and `.asset`, `ecb-fx-rates.gold_eur_rates_daily`, all `required: false` | daily, 00:40 UTC | `ohlcv_1d_eur`, `(venue, instrument_id, window_start)`, partitioned by `year(window_start)` | incremental: each build rewrites seven days, every candle not yet held and every `rate_missing` row of a currency |
 | `fx-crosses` | `fx-reference` | `ecb-fx-rates.gold_eur_rates_daily`, `required: true` | weekdays, 15:50 UTC | `fx_rates_daily`, `(rate_date, base_currency, quote_currency)` | a table rebuilt whole |
 
 The schedules are the product files' `cron`, each with its reason beside it: `candles-eur` runs once
@@ -87,14 +87,22 @@ flowchart TB
 
 In `contracts/market-analytics/candles-eur/models/ohlcv_1d_eur.sql`, in its CTEs' order:
 
-1. **`recent`** reads the candles. On an incremental build only those whose `window_start` is after
-   the newest one minus seven days: "the newest day the candles hold and the six before it".
+1. **`recent`** reads the candles. On an incremental build, three sets, each against the rows this
+   table already holds: those whose `window_start` is after the newest one minus seven days, the
+   newest being the older of the candles' newest day and this table's, so failed builds or late
+   candles widen the days rather than skip some; every candle the table does not hold, however
+   old; and every row it holds `rate_missing` whose quote is a currency, which a rate that has
+   since arrived values (the header's `ponytail:` note gives the cost: a row no rate can value
+   yet is merged unchanged on every build).
 2. **`quoted`** left-joins the instrument by valid time, `k2_as_of('r.window_end', 'i', 'valid')`,
    then the asset on its code; `quote_currency` is the asset code when its kind is `fiat`, else null.
 3. **`rates`** and **`known`** read the ECB table as a history (below) and compute each row's
    `known_to` with `k2_known_to(['currency'])`.
-4. **`valued`** left-joins the rate by known time, `k2_as_of('q.window_end', 'k', 'known')`; the euro
-   is its own currency at rate 1, with no fixing.
+4. **`valued`** left-joins the rate by known time, `k2_as_of('q.window_end', 'k', 'known')`, and only
+   while its `rate_date` is less than seven days before the candle's day: over the longest TARGET
+   closure, Easter, a Monday candle takes Thursday's fixing, four days before, so a week is margin,
+   and rates that stop arriving without a pause leave later candles `rate_missing` rather than on
+   the last fixing for good. The euro is its own currency at rate 1, with no fixing.
 5. The final select divides each price by `eur_rate`, each price first cast to `decimal(28,18)` so
    the quotient is `decimal(38,18)` and not rounded to 8 digits (the header measured both on Trino
    484), and `rate_missing` is `eur_rate is null`.
@@ -134,7 +142,11 @@ products it builds.
 
 **A daily fixing read as a history.** The ECB table has no `valid_from`: one row per TARGET day and
 currency, with `rate_available_at`. `candles-eur` maps it in its `rates` CTE: `valid_from` the start
-of `rate_date` in UTC, `recorded_at` its `rate_available_at`. A row the ECB product stopped carrying
+of `rate_date` in UTC, `recorded_at` its `rate_available_at`, which is 16:00 Frankfurt time on
+`rate_date`, the ECB's usual publication time, a convention the ECB product derives from the date.
+So a rate is known from the hour the ECB usually publishes it, not from when the platform landed the
+file: a build that reads a fixing landed late values the candles it rewrites as a build on time would
+have. A row the ECB product stopped carrying
 (its rate null, the last fixing more than five TARGET days old) has no publication time, so it is
 recorded at 16:00 Frankfurt time of its day, and from then on the currency is `rate_missing` rather
 than on its last carried rate for good. `valid_to` is not mapped, since only known time is read on
@@ -234,21 +246,30 @@ Each of `candles-eur`'s ports is optional, and each says what an absent input me
 | `ohlcv_1d`, `instrument`, `asset` | `fail` | read at its last audited snapshot | no build: zero rows of them would leave nothing to value |
 
 Either way the run record lists the input as paused or with a null snapshot, and `k2runs.state`
-(`platform/runs/k2runs.py`) shows the product `partial: <contract ids>` on its catalog page. The next
-build with the rates back rewrites the seven days. The unit test
-`ohlcv_1d_eur_rewrites_seven_days_and_absent_rates_are_missing` holds the empty case on invented rows.
+(`platform/runs/k2runs.py`) shows the product `partial: <contract ids>` on its catalog page. The
+first build with the rates back values every row of a currency left `rate_missing`, those the seven
+days have since moved past too, since `recent` reads each such row again. A first build, or
+`make rebuild`, while the rates are absent leaves every currency row `rate_missing` and heals the
+same way, so the wrapper refuses neither: a refusal would also block the rebuild that recovers a
+lost table, for as long as the input stays paused. The unit tests
+`ohlcv_1d_eur_rewrites_seven_days_and_absent_rates_are_missing` and
+`ohlcv_1d_eur_values_held_rate_missing_rows_and_counts_back_from_the_older_newest_day` hold the empty
+case and the healing on invented rows.
 `fx-crosses` has one required port: with no audited rates it does not build (wrapper exit 4).
 
 ## Known limits
 
 - Neither product has run on the live stack. On throwaway lakes, `scripts/verify/run-path.sh` claims
-  19 to 21 build both from the synthetic fixtures, claim 21 with the ECB product paused
-  ([spine-e2e.md](../development/spine-e2e.md)); plan 005's chaos line `pause-input.sh ecb-fx-rates`
-  is not built yet (its ECB case is a comment in `scripts/chaos/pause-input.sh`). The products' run
-  times are unmeasured, and neither has a timeout until they are.
-- A build rewrites seven days only: a candle older than that keeps the instrument, rate or
-  `rate_missing` it was built with, so a pause of the ECB input longer than seven days leaves rows
-  `rate_missing` until `make rebuild` runs, and a new venue's history is not backfilled by itself.
+  19 to 22 build both from the synthetic fixtures, claim 21 with the ECB product paused and claim 22
+  with it back ([spine-e2e.md](../development/spine-e2e.md)); plan 005's chaos line
+  `bash scripts/chaos/pause-input.sh ecb-fx-rates <release dir>` runs the same pause and resume on a
+  lake of its own, and a run of 2026-11-29 before the resume claim printed
+  `pause-input: 7 PASS, 0 FAIL in 470 s`. The products' run times are unmeasured, and neither has a
+  timeout until they are.
+- A valued candle before a build's seven days keeps the instrument and rate it was built with: one
+  valued on an older fixing while newer ones were late keeps it (`rate_date` names it) until
+  `make rebuild` runs. A `rate_missing` row of a currency is valued by the first build with a rate
+  for it, and a candle not yet held is written however old.
 - The rate is a reference fixing, not a market rate at the close; a weekend's candles use Friday's.
 - No check compares the model's `k2_as_of` mode with the relationship's `asOf` (above).
 - `k2runs.state` does not compare an input's lag with its `maxLagMinutes`: an ECB input that is late

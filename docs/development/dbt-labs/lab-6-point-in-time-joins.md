@@ -1,8 +1,8 @@
 # Lab 6. Point-in-time joins
 
 **Goal.** Read how `candles-eur` values a daily candle in euros from three domains: the candle
-itself, the security master's instrument as it was at the candle's end, and the newest ECB rate the
-platform knew by then. See why each of those joins is "as of" a time, which of two times it is, and
+itself, the security master's instrument as it was at the candle's end, and the newest ECB rate
+published by then. See why each of those joins is "as of" a time, which of two times it is, and
 how the contract declares the join so that k2gen checks it and the catalog page shows it.
 
 **You will learn**
@@ -32,7 +32,7 @@ kind of time.
 | `contracts/market-analytics/candles-eur/models/ohlcv_1d_eur.sql` | the model: an incremental table, one row per daily candle |
 | `contracts/market-analytics/candles-eur/ohlcv_1d_eur.odcs.yaml` | its contract, with two `relationships` |
 | `contracts/market-analytics/candles-eur/product.odps.yaml` | the four input ports, from three domains |
-| `contracts/market-analytics/candles-eur/unit_tests.yml` | three unit tests; every code, price and rate invented (`AAA`, `i-aaa`), `EUR` the one real code |
+| `contracts/market-analytics/candles-eur/unit_tests.yml` | four unit tests; every code, price and rate invented (`AAA`, `i-aaa`), `EUR` the one real code |
 | `contracts/fx-reference/fx-crosses/models/fx_rates_daily.sql` | a join that is right as a plain join, for contrast |
 
 ## Steps
@@ -142,14 +142,14 @@ grep -n '"instrument" as i\|valid_from <=\|as known_to\|recorded_at <=' $M/candl
 On 2026-11-29 that printed:
 
 ```text
-59:  left join "reference_data"."security_master__base"."instrument" as i
-61:    and (i.valid_from <= r.window_end and r.window_end < i.valid_to)
-79:  select rates.*, coalesce(lead(recorded_at) over (partition by currency order by recorded_at, valid_from), timestamp '9999-12-31 23:59:59 UTC') as known_to
-99:    on k.currency = q.quote_currency and (k.recorded_at <= q.window_end and q.window_end < k.known_to)
+78:  left join "reference_data"."security_master__base"."instrument" as i
+80:    and (i.valid_from <= r.window_end and r.window_end < i.valid_to)
+98:  select rates.*, coalesce(lead(recorded_at) over (partition by currency order by recorded_at, valid_from), timestamp '9999-12-31 23:59:59 UTC') as known_to
+118:    on k.currency = q.quote_currency and (k.recorded_at <= q.window_end and q.window_end < k.known_to)
 ```
 
 and dbt's log, `$L/logs/dbt.log`, holds `Found 22 models, 4 seeds, 1 operation, 205 data tests, 14
-sources, 522 macros, 46 unit tests`, the counts of the whole tree on that day. The macro is gone:
+sources, 522 macros, 47 unit tests`, the counts of the whole tree on that day. The macro is gone:
 what reaches Trino is the plain predicate. The relation is the unpinned base name, since no wrapper
 set `k2_inputs` here; at build the wrapper's pin adds `FOR VERSION AS OF BIGINT '<id>'` (lab 1).
 
@@ -213,7 +213,9 @@ rates as (
 
 - `valid_from` is the start of `rate_date` in UTC. Only known time is read on the rates, so here it
   serves as `k2_known_to`'s tie-break.
-- `recorded_at` is `rate_available_at`. A row the ECB product stopped carrying (its rate null, the
+- `recorded_at` is `rate_available_at`: 16:00 Frankfurt time on `rate_date`, the hour the ECB usually
+  publishes, which the ECB product derives from the date, not the time the platform landed the file.
+  A row the ECB product stopped carrying (its rate null, the
   last fixing more than five TARGET days old) has none, so it is recorded at the hour that day's
   fixing would have been published, 16:00 Frankfurt time, a named time zone, never an offset
   ([reviewing-dbt-work.md](../reviewing-dbt-work.md)). From then on the newest known row of the
@@ -253,9 +255,14 @@ to":
   from quoted as q
   left join known as k
     on k.currency = q.quote_currency and {{ k2_as_of('q.window_end', 'k', 'known') }}
+    and k.rate_date > cast(q.window_start as date) - interval '7' day  -- six days old at most
 ```
 
-The euro is its own currency at rate 1, with no fixing (`rate_date` stays null). The final select
+The last line bounds the rate's age: the newest fixing known is used only while its day is less than
+seven before the candle's, so rates that stop arriving without a pause leave the later candles
+`rate_missing` instead of on the last fixing for good (over Easter, the longest TARGET closure, a
+Monday candle takes Thursday's fixing, four days before). The euro is its own currency at rate 1,
+with no fixing (`rate_date` stays null). The final select
 divides each price by `eur_rate`, and sets `rate_missing` to `eur_rate is null`.
 
 Every join is a `left join`, as in lab 4: a candle is never dropped, it is `rate_missing`. The
@@ -361,23 +368,40 @@ All four input ports are `required: false`, and only the ECB port reads as empty
       - property: whenAbsent
         # I-4: ohlcv_1d_eur is incremental, so zero rates rewrite the last seven days rate_missing
         # (a euro quote still valued) and keep the rest; the run records the input with a null
-        # snapshot and the product shows partial. A later build with the rates back rewrites them.
+        # snapshot and the product shows partial. The first build with the rates back values every
+        # row of a currency left rate_missing, however far the seven days have moved since.
         value: empty
 ```
 
 While `ecb-fx-rates` is paused, `k2_input` renders zero rows of its columns, so every non-euro
 candle the build touches is `rate_missing`. Which candles does it touch? `recent`'s filter, on an
-incremental run:
+incremental run, joins the candles to the table as the last build left it (`{{ this }}`, alias `t`):
 
 ```sql
-  where r.window_start > (select max(n.window_start) from candles as n) - interval '7' day
+  where r.window_start > (
+      select min(n.newest) from (
+        select max(window_start) as newest from candles
+        union all
+        select max(window_start) from {{ this }}
+      ) as n
+    ) - interval '7' day
+    or t.venue is null  -- (2) not held
+    or (t.rate_missing and t.quote_currency is not null)  -- (3)
 ```
 
-the newest day the candles hold and the six before it. The unit test
-`ohlcv_1d_eur_rewrites_seven_days_and_absent_rates_are_missing` holds both: the newest candle is
-12 January, so 6 to 12 January are rewritten, 5 January is not in what the run hands the merge,
-the euro quote is still valued and `AAA` is `rate_missing`. The run record lists the ECB input with
-a null snapshot, which `k2runs.state` reads as `partial: fx-reference.ecb-fx-rates.gold_eur_rates_daily`
+Seven days, counted back from the older of the candles' newest day and the table's, so builds that
+did not run widen the days rather than skip some; every candle the table does not hold; and every
+row it holds `rate_missing` with a currency. The last is what brings a paused input back: a row
+the pause left `rate_missing` is read again on every build until a rate values it, however far the
+seven days have moved. The unit test `ohlcv_1d_eur_rewrites_seven_days_and_absent_rates_are_missing`
+holds the pause: both newest days are 12 January, so 6 to 12 January are rewritten, 5 January's
+valued `AAA` row is not in what the run hands the merge, the euro quote is still valued, `AAA` is
+`rate_missing`, and an `AAA` row held `rate_missing` before the window is read again and stays so.
+`ohlcv_1d_eur_values_held_rate_missing_rows_and_counts_back_from_the_older_newest_day` holds the
+return: with the rate back, an `AAA` row a paused build left `rate_missing`, long out of the window,
+is valued, and the seven days count back from the table's newest row, 12 January, not the
+candles', 20 January. While the input is paused, the run record lists it with a null snapshot,
+which `k2runs.state` reads as `partial: fx-reference.ecb-fx-rates.gold_eur_rates_daily`
 (chapter 23, "State"). The other three ports say `whenAbsent: fail`: paused, each is read at its
 last audited snapshot, and never audited, the build does not run, since "zero rows of them would
 leave nothing to value" (the product file).
@@ -395,7 +419,7 @@ It builds `candles_eur` and every product its inputs name, transitively, each wi
 2026-11-29 for a trial release of the tree: `currency_master kraken_instruments calendars
 security_master ecb_fx_rates kraken_trades canonical_trades candles candles_eur`: the four input
 ports come from three domains, and through them the build reaches nine products in four. Each
-product prints a row per test, as lab 4, step 6, showed; in candles_eur's, look for the three unit
+product prints a row per test, as lab 4, step 6, showed; in candles_eur's, look for the four unit
 tests of steps 6, 7 and 9 reading `pass` with no failing row. Then, on the same lake, the script
 runs `dbt/tests/k2_as_of/`'s unit tests, step 7's boundaries, and prints `ok k2_as_of unit: <n>
 unit test(s) passed on Trino as dbt_<selector>, ...`. Its last line is `dbt-test: PASS`.

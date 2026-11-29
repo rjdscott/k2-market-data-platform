@@ -20,7 +20,7 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from pathlib import Path
 
@@ -55,7 +55,7 @@ CHAIN = {"pairs": ("dbt_kraken_instruments", "lake.kraken_instruments.bronze_pai
          **{f"ohlcv_{w}": ("dbt_candles", f"market_analytics_build.candles__base.ohlcv_{w}") for w in ("1m", "5m", "1h", "1d")}}
 KT, CT, KI, SM, CA = ("market-capture.kraken-trades", "market-analytics.canonical-trades", "market-capture.kraken-instruments",
                       "reference-data.security-master", "market-analytics.candles")
-# Phase 005's two products and what they read (run-path.sh claims 19 to 21), each read as its builder
+# Phase 005's two products and what they read (run-path.sh claims 19 to 22), each read as its builder
 ENRICHED = {"gold": (BUILDER, GOLD),
             "crosses": ("dbt_fx_crosses", "fx_reference_build.fx_crosses__base.fx_rates_daily"),
             "ohlcv_1d": CHAIN["ohlcv_1d"],
@@ -550,7 +550,7 @@ elif cmd == "claim":  # claim <name> [release ids]: one PASS or FAIL line; exit 
             f"{', '.join(e for e, _ in after)}; audited = main on both outputs")
     # ---- the phase 004 chain, claims 10 to 18 (run-path.sh): chain-<label>.json, the task files, the run records
     elif name in ("instruments", "master", "trades", "held", "candles", "idle", "paused", "venue-fail", "rejected",
-                  "crosses", "eur", "eur-paused", "unknown", "repaired"):
+                  "crosses", "eur", "eur-paused", "eur-resumed", "unknown", "repaired"):
         def chain(label):
             return json.loads((RP / f"chain-{label}.json").read_text())
 
@@ -623,6 +623,33 @@ elif cmd == "claim":  # claim <name> [release ids]: one PASS or FAIL line; exit 
 
         def keyed(st, table):  # a candle table's rows by (venue, instrument_id, window_start)
             return {(r["venue"], r["instrument_id"], r["window_start"]): r for r in rows(st, table)}
+
+        def in_euros(candles_, fx):  # claims 20 to 22: each candle valued by this probe's own arithmetic, on the fixings fx ({}: none)
+            # the currency master's fiat rule, as security-master's asset model reads it: circulating, not a fund, with minor units
+            fiat = {e.findtext("Ccy") for e in ET.fromstring((RP / "iso.xml").read_bytes()).iter("CcyNtry")
+                    if e.findtext("Ccy") and (e.findtext("CcyMnrUnts") or "").isdigit() and e.find("CcyNm").get("IsFund") != "true"}
+
+            def want(c):
+                quote = c["instrument_id"].rsplit("-", 1)[1]
+                cur = quote if quote in fiat else None
+                # each fixing is published at 16:00 Frankfurt on its day, before the next UTC midnight: the
+                # newest known at window_end (the candle's next midnight) is the newest of its day or before,
+                # no rate once it is seven days or more before the candle's day
+                day = max((d for d, x in fx if x == cur and d <= c["window_start"][:10]), default=None)
+                if day and date.fromisoformat(day) <= date.fromisoformat(c["window_start"][:10]) - timedelta(days=7):
+                    day = None
+                rate = Decimal(1) if cur == "EUR" else fx.get((day, cur))
+                return {"quote_asset": quote, "quote_currency": cur, "rate_date": day, "eur_rate": None if rate is None else f"{rate:.10f}",
+                        **{f"{p}_eur": None if rate is None else exact(Decimal(c[p]), rate) for p in ("open", "high", "low", "close")},
+                        "rate_missing": rate is None}
+            return {k: want(c) for k, c in candles_.items()}
+
+        def since(held, candles_):  # the bound of a build's seven days, exclusive, as ohlcv_1d_eur.sql's recent: the older newest day less seven
+            top = max(k[2] for k in candles_)
+            return (datetime.fromisoformat(min(top, max((k[2] for k in held), default=top))) - timedelta(days=7)).isoformat(timespec="microseconds")
+
+        def differs(got, want):  # (key, {column: (got, want)}) of every key of want whose row in got differs in a column want names
+            return [(k, d) for k, w in want.items() if (d := {c: (got.get(k, {}).get(c), v) for c, v in w.items() if got.get(k, {}).get(c) != v})]
 
         trades_1 = fixture_trades("frames.jsonl")
         n1 = len(trades_1)
@@ -877,29 +904,18 @@ elif cmd == "claim":  # claim <name> [release ids]: one PASS or FAIL line; exit 
                 f"available at gold's 16:00 Frankfurt; gold pinned at its audited {st['gold']['refs'].get('audited')}")
         elif name == "eur":  # 20
             b, st, fx = chain("ce-1"), chain("ce-2"), fixings()
-            # the currency master's fiat rule, as security-master's asset model reads it: circulating, not a fund, with minor units
-            fiat = {e.findtext("Ccy") for e in ET.fromstring((RP / "iso.xml").read_bytes()).iter("CcyNtry")
-                    if e.findtext("Ccy") and (e.findtext("CcyMnrUnts") or "").isdigit() and e.find("CcyNm").get("IsFund") != "true"}
             newest = max(d for d, _ in fx)
-
-            def want(c):  # the candle valued by this probe's own arithmetic
-                quote = c["instrument_id"].rsplit("-", 1)[1]
-                cur = quote if quote in fiat else None
-                # each fixing is published at 16:00 Frankfurt on its day, before the next UTC midnight: the
-                # newest known at window_end (the candle's next midnight) is the newest of its day or before
-                day = max((d for d, x in fx if x == cur and d <= c["window_start"][:10]), default=None)
-                rate = Decimal(1) if cur == "EUR" else fx.get((day, cur))
-                return {"quote_asset": quote, "quote_currency": cur, "rate_date": day, "eur_rate": None if rate is None else f"{rate:.10f}",
-                        **{f"{p}_eur": None if rate is None else exact(Decimal(c[p]), rate) for p in ("open", "high", "low", "close")},
-                        "rate_missing": rate is None}
             got, candles_, older = keyed(st, "eur"), keyed(st, "ohlcv_1d"), keyed(b, "eur")
-            wants = {k: want(c) for k, c in candles_.items()}
-            bad = [(k, d) for k, w in wants.items() if (d := {c: (got.get(k, {}).get(c), v) for c, v in w.items() if got.get(k, {}).get(c) != v})]
-            cases = {"a fiat quote priced": [k for k, w in wants.items() if w["quote_currency"] not in (None, "EUR") and not w["rate_missing"]],
+            wants = in_euros(candles_, fx)
+            bad = differs(got, wants)
+            fixed = [k for k, w in wants.items() if w["quote_currency"] not in (None, "EUR")]  # a fiat quote other than the euro
+            cases = {"a fiat quote priced": [k for k in fixed if not wants[k]["rate_missing"]],
                      "a fixing older than the newest": [k for k, w in wants.items() if w["rate_date"] and w["rate_date"] < newest],
                      "a euro quote": [k for k, w in wants.items() if w["quote_currency"] == "EUR"],
                      "a stablecoin or crypto quote": [k for k, w in wants.items() if w["quote_currency"] is None],
-                     "no rate known at window_end": [k for k, w in wants.items() if w["quote_currency"] not in (None, "EUR") and w["rate_missing"]]}
+                     "a candle before any fixing": [k for k in fixed if k[2][:10] < min(d for d, _ in fx)],
+                     "a fixing seven days or more before the candle": [  # one at or before its day, too old
+                         k for k in fixed if wants[k]["rate_missing"] and any(x == wants[k]["quote_currency"] and d <= k[2][:10] for d, x in fx)]}
             fine = [v for w in wants.values() for p, v in w.items() if p.endswith("_eur") and v and Decimal(v) != Decimal(v).quantize(Decimal("1e-10"))]
             kinds = {r["asset_code"]: r["kind"] for r in rows(st, "asset")}
             runs, pins = started("candles_eur/ce-2")
@@ -933,27 +949,57 @@ elif cmd == "claim":  # claim <name> [release ids]: one PASS or FAIL line; exit 
         elif name == "eur-paused":  # 21
             b, a = chain("ce-2"), chain("ce-3")
             runs, inputs = started("candles_eur/ce-3")
-            before, after = keyed(b, "eur"), keyed(a, "eur")
-            since = (datetime.fromisoformat(max(k[2] for k in keyed(a, "ohlcv_1d"))) - timedelta(days=7)).isoformat(timespec="microseconds")
-            none = dict.fromkeys(("rate_date", "eur_rate", "open_eur", "high_eur", "low_eur", "close_eur"))
-
-            def want(k, r):  # I-4, whenAbsent empty: the seven days a build rewrites have no rate but a euro quote's; older rows kept
-                return r | none | {"rate_missing": True} if k[2] > since and r["quote_currency"] != "EUR" else r
-            moved = [k for k, r in before.items() if after.get(k) != want(k, r)]
-            lost = [k for k, r in before.items() if want(k, r) != r]
-            kept = [k for k, r in before.items() if k[2] <= since or r["quote_currency"] == "EUR"]
+            before, after, candles_ = keyed(b, "eur"), keyed(a, "eur"), keyed(a, "ohlcv_1d")
+            bound = since(before, candles_)
+            # I-4, whenAbsent empty: the build's seven days and a candle not held are valued with no rate, so only
+            # a euro quote's has a value; every row before the seven days is as it was (one held rate_missing with
+            # a currency is read again and stays so)
+            want = {k: before[k] if k in before and k[2] <= bound else w for k, w in in_euros(candles_, {}).items()}
+            moved = differs(after, want)
+            lost = [k for k, r in before.items() if not r["rate_missing"] and after.get(k, {}).get("rate_missing")]
+            # valued in a currency other than the euro before the seven days: the window regressed if one lost its rate
+            kept = [k for k, r in before.items() if k[2] <= bound and not r["rate_missing"] and r["quote_currency"] not in (None, "EUR")]
+            euro = [k for k, r in after.items() if k[2] > bound and r["quote_currency"] == "EUR" and not r["rate_missing"]]
             st = state_of(CE, "candles_eur/ce-3")
             verdict("candles-eur with ecb-fx-rates paused builds, its newest seven days rate_missing but a euro quote's, and is partial", [
                 built("ce-3"),
                 (bool(runs) and all(x["release"] == args[2] for x in runs), f"ce-3's started rows {runs}"),
                 (inputs.get(GOLD_ID, {}).get("state") == "paused" and inputs.get(GOLD_ID, {}).get("snapshot") is None and len(inputs) == 4
                  and all(i.get("snapshot") is not None for c, i in inputs.items() if c != GOLD_ID), f"its inputs {inputs}"),
-                (after.keys() == before.keys() and not moved, f"rows not as I-4 has them: {[(k, after.get(k)) for k in moved[:2]]}"),
-                (bool(lost) and any(before[k]["quote_currency"] == "EUR" for k in kept) and any(k[2] <= since for k in kept),
-                 f"not exercised: turned rate_missing {lost}, kept {kept}"),
+                (after.keys() == candles_.keys() and not moved,
+                 f"rows not as I-4 has them (after {bound}: no rate): {moved[:2]}; only here {sorted(after.keys() - candles_.keys())[:3]}"),
+                (bool(lost) and bool(kept) and bool(euro) and max(k[2] for k in candles_) > max(k[2] for k in before),
+                 f"not exercised: turned rate_missing {lost}, a valued row before the seven days kept {kept}, a euro quote in them {euro}, "
+                 f"a candle newer than ce-2's newest row {max(k[2] for k in candles_)}"),
                 (st == f"partial: {GOLD_ID}", f"k2runs.state {st!r}")],
-                f"exit 0 on release {args[2]}; the rates read as zero rows, snapshot null, state paused; {len(lost)} rows of the seven days "
-                f"rate_missing, {len(kept)} as before (a euro quote's, the older days'); k2runs.state {st!r}")
+                f"exit 0 on release {args[2]}; the rates read as zero rows, snapshot null, state paused; after {bound[:10]} "
+                f"{', '.join(f'{k[1]} {k[2][:10]}' for k in lost)} rate_missing, {', '.join(f'{k[1]} {k[2][:10]}' for k in euro)} still "
+                f"valued; before it {', '.join(f'{k[1]} {k[2][:10]}' for k in kept)} as they were; k2runs.state {st!r}")
+        elif name == "eur-resumed":  # 22
+            v, p, st = chain("ce-2"), chain("ce-3"), chain("ce-4")
+            runs, pins = started("candles_eur/ce-4")
+            valued, paused, got, candles_ = keyed(v, "eur"), keyed(p, "eur"), keyed(st, "eur"), keyed(st, "ohlcv_1d")
+            bound = since(paused, candles_)
+            bad = differs(got, in_euros(candles_, fixings()))
+            lost = [k for k, r in valued.items() if not r["rate_missing"] and paused.get(k, {}).get("rate_missing")]  # claim 21's
+            healed = [k for k in lost if got.get(k) == valued[k]]
+            slid = [k for k in healed if k[2] <= bound]  # before ce-4's seven days: only the rate_missing rule reads it
+            verdict("candles-eur with the rates back values every row the pause left rate_missing, one before its seven days too; complete", [
+                built("ce-4"),
+                (bool(runs) and all(x["release"] == args[1] for x in runs)
+                 and pins.get(GOLD_ID, {}).get("snapshot") == st["gold"]["refs"].get("audited") is not None,
+                 f"ce-4's started rows {runs}, gold's audited {st['gold']['refs'].get('audited')}"),
+                tagged_on(st, "eur"),
+                (got.keys() == candles_.keys() and not bad,
+                 f"(key, {{column: (got, want)}}) {bad[:2]}; only here {sorted(got.keys() - candles_.keys())[:3]}"),
+                (bool(lost) and healed == lost, f"turned rate_missing by ce-3 {lost}, valued again as at ce-2 {healed}"),
+                (bool(slid) and max(k[2] for k in candles_) > max(k[2] for k in paused),
+                 f"not exercised: none of {lost} is before ce-4's seven days (after {bound}), or the newest candle did not move past ce-3's"),
+                (state_of(CE, "candles_eur/ce-4") == "complete", f"k2runs.state through ce-4 {state_of(CE, 'candles_eur/ce-4')!r}")],
+                f"exit 0; {len(got)} rows, each as this probe's arithmetic has it; "
+                + "; ".join(f"{k[1]} {k[2][:10]} close {got[k]['close_eur']} EUR at {got[k]['eur_rate']} of {got[k]['rate_date']}" for k in healed)
+                + f", rate_missing at ce-3, valued again ({len(slid)} before the seven days after {bound[:10]}); gold pinned at its audited "
+                f"{st['gold']['refs'].get('audited')}; k2runs.state complete")
         elif name == "unknown":  # unknown-symbol.sh: claim 13's case with a listed symbol's trade in the same batch
             h, a, r = chain("kt-2"), chain("ca-2"), chain("kt-3")
             late, other = fixture_trades("unknown.jsonl")[0], fixture_trades("more.jsonl")[0]

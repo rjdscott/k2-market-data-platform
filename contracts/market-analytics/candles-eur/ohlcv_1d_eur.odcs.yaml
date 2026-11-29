@@ -80,8 +80,8 @@ schema:
         transformSourceObjects: [fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate_date, fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate, fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate_available_at, fx-reference.ecb-fx-rates.gold_eur_rates_daily.currency, market-analytics.candles-eur.ohlcv_1d_eur.quote_currency, market-analytics.candles.ohlcv_1d.window_end]
         description: >-
           The TARGET day of the fx-reference.ecb-fx-rates.gold_eur_rates_daily row eur_rate is,
-          the newest one known at window_end; null for a euro quote, which needs none, and where
-          rate_missing.
+          the newest one known at window_end and at most six days before window_start's day; null
+          for a euro quote, which needs none, and where rate_missing.
       - name: eur_rate
         physicalType: decimal(20,10)
         transformSourceObjects: [fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate, fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate_date, fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate_available_at, fx-reference.ecb-fx-rates.gold_eur_rates_daily.currency, market-analytics.candles-eur.ohlcv_1d_eur.quote_currency, market-analytics.candles.ohlcv_1d.window_end]
@@ -111,8 +111,9 @@ schema:
         required: true
         description: >-
           True where the candle has no euro value: a stablecoin or crypto quote, or a currency with
-          no rate known at window_end (the ECB input paused, the currency not fixed, or its rate
-          null in the ECB product after five TARGET days carried).
+          no rate known at window_end (the ECB input paused, the currency not fixed, its rate null
+          in the ECB product after five TARGET days carried, or its newest fixing seven days or more
+          before the candle's day). A later build with a rate values the row.
 roles:
   - role: full_reader
     access: read

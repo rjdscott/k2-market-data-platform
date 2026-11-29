@@ -16,16 +16,20 @@ description:
   purpose: >-
     One row per venue, instrument and UTC day holding a trade: the day's open, high, low and close
     in euros, each the candle's price in its quote currency divided by the ECB's reference rate of
-    that currency, the rate the platform knew at the end of the day.
+    that currency: the newest fixing published by the end of the day, publication taken as 16:00
+    Frankfurt time on the fixing's day (the ECB product's convention, not when the platform landed
+    the file), and six days old at most.
   limitations: >-
     A value in euros only where the quote asset is a currency the ECB fixes or the euro itself: a
     stablecoin or crypto quote has no currency, so its row is rate_missing rather than priced as
     if a stablecoin were a dollar. The rate is a reference fixing published once a TARGET day, not
     a market rate at the close: a candle uses the newest fixing published by its window_end, so a
-    weekend's candles use Friday's. A build rewrites only the newest day and the six before it: a
-    candle older than that keeps the instrument, rate or rate_missing it was built with, and a new
-    venue's older candles are not backfilled until make rebuild runs on the chain. Kraken only, as
-    candles is; its terms of reuse are not yet recorded, so the product stays owner-only. The rates
+    weekend's candles use Friday's. A build rewrites the seven days to the older of the candles'
+    newest day and this table's, every candle not yet here and every rate_missing row of a
+    currency: a valued candle before those days keeps the instrument and rate it was built with, so
+    one valued on an older fixing while newer ones were late keeps it (its rate_date says which)
+    until make rebuild runs on the chain. Kraken only, as candles is; its terms of reuse are not
+    yet recorded, so the product stays owner-only. The rates
     are the ECB's (Source: European Central Bank), used under their terms: the euro values are this
     product's computation from them, not ECB data.
   usage: >-
@@ -79,7 +83,8 @@ inputPorts:
       - property: whenAbsent
         # I-4: ohlcv_1d_eur is incremental, so zero rates rewrite the last seven days rate_missing
         # (a euro quote still valued) and keep the rest; the run records the input with a null
-        # snapshot and the product shows partial. A later build with the rates back rewrites them.
+        # snapshot and the product shows partial. The first build with the rates back values every
+        # row of a currency left rate_missing, however far the seven days have moved since.
         value: empty
       - property: maxLagMinutes
         # Five days: the ECB publishes nothing from Thursday's fixing to Tuesday's over Easter (Good

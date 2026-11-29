@@ -202,7 +202,7 @@ claimed() {  # claimed <name> <output> <exit>: the output's PASS, FAIL and INFO 
 # W2-12 to W2-17): the lake started with K2_THROWAWAY_REDPANDA=1.
 KI=market-capture.kraken-instruments SM=reference-data.security-master KT=market-capture.kraken-trades
 CT=market-analytics.canonical-trades CA=market-analytics.candles CM=reference-data.currency-master
-# phase 005's two products (run-path.sh claims 19 to 21)
+# phase 005's two products (run-path.sh claims 19 to 22)
 FX=fx-reference.fx-crosses CE=market-analytics.candles-eur
 kseed() {  # kseed <frames.jsonl>: frames onto Kraken's raw topic as capture frames them (throwaway-lake.sh seed)
   bash "$L" seed "$P" "$1" >> "$RP/seed.log" 2>&1 || die "the frames of $1 were not produced: $(tail -3 "$RP/seed.log")"
@@ -222,10 +222,14 @@ rp_chain_files() {  # the chain's frames and listings under $RP: the two synthet
   python3 - "$RP" <<'PY' || die "the chain's frames and listings could not be made"
 # Synthetic, made at run time from the two fixtures and never committed: the listing again with one
 # more invented pair, DELTA/USD; a trade frame of that symbol, which the first listing lacks; one
-# more BTC/USD trade frame; trades on two days of the ECB fixture (2026-03-03 and its newest,
-# 2026-03-04) of a dollar, a euro and a stablecoin quote, each pair in the first listing
-# (run-path.sh claim 20, pause-input.sh ecb-fx-rates). Each frame line is the fixture's,
-# {"recv_ts_ns", "payload"}, after the fixture's last frame.
+# more BTC/USD trade frame; the candles-eur frames (run-path.sh claims 20 to 22, pause-input.sh
+# ecb-fx-rates), each pair in the first listing: eur.jsonl, trades on two days of the ECB fixture
+# (2026-03-03 and its newest, 2026-03-04) of a dollar, a euro and a stablecoin quote, and dollar
+# trades two and eight days after its newest (one valued on 2026-03-04's fixing, one past six days
+# of it: rate_missing); eur-paused.jsonl and eur-resumed.jsonl, a euro trade a day each after
+# those, which move the newest candle on before the paused build and again before the resumed one,
+# so the 2026-03-06 candle the pause turns rate_missing is before the resumed build's seven days.
+# Each frame line is the fixture's, {"recv_ts_ns", "payload"}, after the fixture's last frame.
 import json, sys
 from pathlib import Path
 rp = Path(sys.argv[1])
@@ -247,8 +251,12 @@ eur = [trade("BTC/USD", "buy", 1000.1, 0.5, 7, "2026-03-03T10:00:00.000000Z"),
        trade("BTC/USD", "sell", 1000.1, 0.25, 8, "2026-03-04T10:00:00.000000Z"),
        trade("BTC/USD", "buy", 1002.3, 0.25, 9, "2026-03-04T11:00:00.000000Z"),
        trade("BRAV/EUR", "buy", 12.34, 1.0, 1, "2026-03-04T12:00:00.000000Z"),
-       trade("CHARLIE/USDT", "sell", 0.5, 100.0, 1, "2026-03-04T12:00:00.000000Z")]
+       trade("CHARLIE/USDT", "sell", 0.5, 100.0, 1, "2026-03-04T12:00:00.000000Z"),
+       trade("BTC/USD", "buy", 1003.7, 0.5, 10, "2026-03-06T09:00:00.000000Z"),
+       trade("BTC/USD", "sell", 1004.9, 0.5, 11, "2026-03-12T09:00:00.000000Z")]
 (rp / "eur.jsonl").write_text("".join(line(60 + i, t) for i, t in enumerate(eur)))
+frame("eur-paused.jsonl", 70, trade("BRAV/EUR", "buy", 12.5, 1.0, 2, "2026-03-13T12:00:00.000000Z"))
+frame("eur-resumed.jsonl", 71, trade("BRAV/EUR", "sell", 12.6, 1.0, 3, "2026-03-14T12:00:00.000000Z"))
 PY
 }
 rp_times() {  # INFO lines: each chain task's wall time, and one five-minute cycle's sum (kraken-trades' tasks, canonical-trades, candles)

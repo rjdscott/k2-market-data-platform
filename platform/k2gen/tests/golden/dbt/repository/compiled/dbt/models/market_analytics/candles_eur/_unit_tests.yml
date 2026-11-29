@@ -69,6 +69,8 @@ unit_tests:
       window_end, so it is known. DDD's 5 January row is null, its last fixing no longer carried:
       recorded at 15:00 UTC (16:00 Frankfurt), it is the rate known at 6 January 00:00, so that
       candle is rate_missing, while the 4 January candle, ended before it, keeps 2 January's.
+      FFF's one fixing, 2 January, is still the newest known for the 8 and 9 January candles: six
+      days before the first, it values it; seven before the second, it is too old, rate_missing.
     overrides:
       macros:
         is_incremental: false
@@ -80,18 +82,22 @@ unit_tests:
           union all select 'kraken', 'i-aaa', timestamp '2026-01-05 00:00:00 UTC', timestamp '2026-01-06 00:00:00 UTC', 12, 12, 12, 12
           union all select 'kraken', 'i-ddd', timestamp '2026-01-04 00:00:00 UTC', timestamp '2026-01-05 00:00:00 UTC', 12, 12, 12, 12
           union all select 'kraken', 'i-ddd', timestamp '2026-01-05 00:00:00 UTC', timestamp '2026-01-06 00:00:00 UTC', 12, 12, 12, 12
+          union all select 'kraken', 'i-fff', timestamp '2026-01-08 00:00:00 UTC', timestamp '2026-01-09 00:00:00 UTC', 12, 12, 12, 12
+          union all select 'kraken', 'i-fff', timestamp '2026-01-09 00:00:00 UTC', timestamp '2026-01-10 00:00:00 UTC', 12, 12, 12, 12
       - input: source('security_master', 'instrument')
         format: sql
         rows: |
           select cast('kraken' as varchar) as venue, cast('i-aaa' as varchar) as instrument_id, cast(timestamp '1970-01-01 00:00:00 UTC' as timestamp(6) with time zone) as valid_from, cast(timestamp '2026-01-06 00:00:00 UTC' as timestamp(6) with time zone) as valid_to, cast('AAA' as varchar) as quote_asset
           union all select 'kraken', 'i-aaa', timestamp '2026-01-06 00:00:00 UTC', timestamp '9999-12-31 23:59:59 UTC', 'BBB'
           union all select 'kraken', 'i-ddd', timestamp '1970-01-01 00:00:00 UTC', timestamp '9999-12-31 23:59:59 UTC', 'DDD'
+          union all select 'kraken', 'i-fff', timestamp '1970-01-01 00:00:00 UTC', timestamp '9999-12-31 23:59:59 UTC', 'FFF'
       - input: source('security_master', 'asset')
         format: sql
         rows: |
           select cast('AAA' as varchar) as asset_code, cast('fiat' as varchar) as kind
           union all select 'BBB', 'fiat'
           union all select 'DDD', 'fiat'
+          union all select 'FFF', 'fiat'
       - input: source('ecb_fx_rates', 'gold_eur_rates_daily')
         format: sql
         rows: |
@@ -100,20 +106,25 @@ unit_tests:
           union all select date '2026-01-06', 'BBB', 8, timestamp '2026-01-06 15:00:00 UTC'
           union all select date '2026-01-02', 'DDD', 3, timestamp '2026-01-02 15:00:00 UTC'
           union all select date '2026-01-05', 'DDD', null, null
+          union all select date '2026-01-02', 'FFF', 5, timestamp '2026-01-02 15:00:00 UTC'
     expect:
       rows:
         - {instrument_id: i-aaa, window_start: "2026-01-04 00:00:00 UTC", quote_asset: AAA, rate_date: "2026-01-02", eur_rate: 2, close_eur: 6, rate_missing: false}
         - {instrument_id: i-aaa, window_start: "2026-01-05 00:00:00 UTC", quote_asset: BBB, rate_date: "2026-01-05", eur_rate: 4, close_eur: 3, rate_missing: false}
         - {instrument_id: i-ddd, window_start: "2026-01-04 00:00:00 UTC", quote_asset: DDD, rate_date: "2026-01-02", eur_rate: 3, close_eur: 4, rate_missing: false}
         - {instrument_id: i-ddd, window_start: "2026-01-05 00:00:00 UTC", quote_asset: DDD, rate_date: null, eur_rate: null, close_eur: null, rate_missing: true}
+        - {instrument_id: i-fff, window_start: "2026-01-08 00:00:00 UTC", quote_asset: FFF, rate_date: "2026-01-02", eur_rate: 5, close_eur: "2.4", rate_missing: false}
+        - {instrument_id: i-fff, window_start: "2026-01-09 00:00:00 UTC", quote_asset: FFF, rate_date: null, eur_rate: null, close_eur: null, rate_missing: true}
 
   - name: ohlcv_1d_eur_rewrites_seven_days_and_absent_rates_are_missing
     model: candles_eur__ohlcv_1d_eur
     description: >-
-      An incremental run: the newest candle is 12 January, so the run rewrites 6 to 12 January,
-      and 5 January, exactly seven days before, is not touched: its row, built before, is not in
-      what the run hands the MERGE. The ECB input is absent (paused), read as zero rows: the euro
-      quote is still valued, AAA is rate_missing.
+      An incremental run with the ECB input absent (paused), read as zero rows. The newest candle
+      and this table's newest row are both 12 January, so the run rewrites 6 to 12 January: the
+      euro quote is still valued, AAA is rate_missing. 5 January, exactly seven days before, is
+      not touched: i-aaa's row there, valued by an earlier build, keeps its rate, and is not in
+      what the run hands the MERGE. i-aaa's 4 January row, held rate_missing with a currency, is
+      read again and stays rate_missing; the stablecoin's, with no currency, is not read.
     overrides:
       macros:
         is_incremental: true  # a later run: the table exists
@@ -122,23 +133,34 @@ unit_tests:
         format: sql
         rows: |
           select cast('kraken' as varchar) as venue, cast('i-eee' as varchar) as instrument_id, cast(timestamp '2026-01-05 00:00:00 UTC' as timestamp(6) with time zone) as window_start, cast(timestamp '2026-01-06 00:00:00 UTC' as timestamp(6) with time zone) as window_end, cast('EUR' as varchar) as quote_asset, cast('EUR' as varchar) as quote_currency, cast(null as date) as rate_date, cast(1 as decimal(20, 10)) as eur_rate, cast(5 as decimal(38, 18)) as open_eur, cast(5 as decimal(38, 18)) as high_eur, cast(5 as decimal(38, 18)) as low_eur, cast(5 as decimal(38, 18)) as close_eur, false as rate_missing
+          union all select 'kraken', 'i-eee', timestamp '2026-01-06 00:00:00 UTC', timestamp '2026-01-07 00:00:00 UTC', 'EUR', 'EUR', null, 1, 6, 6, 6, 6, false
+          union all select 'kraken', 'i-eee', timestamp '2026-01-12 00:00:00 UTC', timestamp '2026-01-13 00:00:00 UTC', 'EUR', 'EUR', null, 1, 7, 7, 7, 7, false
+          union all select 'kraken', 'i-aaa', timestamp '2026-01-04 00:00:00 UTC', timestamp '2026-01-05 00:00:00 UTC', 'AAA', 'AAA', null, null, null, null, null, null, true
+          union all select 'kraken', 'i-aaa', timestamp '2026-01-05 00:00:00 UTC', timestamp '2026-01-06 00:00:00 UTC', 'AAA', 'AAA', date '2026-01-05', 2, 4, 4, 4, 4, false
+          union all select 'kraken', 'i-aaa', timestamp '2026-01-12 00:00:00 UTC', timestamp '2026-01-13 00:00:00 UTC', 'AAA', 'AAA', date '2026-01-12', 2, 4, 4, 4, 4, false
+          union all select 'kraken', 'i-sss', timestamp '2026-01-04 00:00:00 UTC', timestamp '2026-01-05 00:00:00 UTC', 'SSS', null, null, null, null, null, null, null, true
       - input: source('candles', 'ohlcv_1d')
         format: sql
         rows: |
           select cast('kraken' as varchar) as venue, cast('i-eee' as varchar) as instrument_id, cast(timestamp '2026-01-05 00:00:00 UTC' as timestamp(6) with time zone) as window_start, cast(timestamp '2026-01-06 00:00:00 UTC' as timestamp(6) with time zone) as window_end, cast(5 as decimal(38, 18)) as open, cast(5 as decimal(38, 18)) as high, cast(5 as decimal(38, 18)) as low, cast(5 as decimal(38, 18)) as close
           union all select 'kraken', 'i-eee', timestamp '2026-01-06 00:00:00 UTC', timestamp '2026-01-07 00:00:00 UTC', 6, 6, 6, 6
           union all select 'kraken', 'i-eee', timestamp '2026-01-12 00:00:00 UTC', timestamp '2026-01-13 00:00:00 UTC', 7, 7, 7, 7
+          union all select 'kraken', 'i-aaa', timestamp '2026-01-04 00:00:00 UTC', timestamp '2026-01-05 00:00:00 UTC', 8, 8, 8, 8
+          union all select 'kraken', 'i-aaa', timestamp '2026-01-05 00:00:00 UTC', timestamp '2026-01-06 00:00:00 UTC', 8, 8, 8, 8
           union all select 'kraken', 'i-aaa', timestamp '2026-01-12 00:00:00 UTC', timestamp '2026-01-13 00:00:00 UTC', 8, 8, 8, 8
+          union all select 'kraken', 'i-sss', timestamp '2026-01-04 00:00:00 UTC', timestamp '2026-01-05 00:00:00 UTC', 1, 1, 1, 1
       - input: source('security_master', 'instrument')
         format: sql
         rows: |
           select cast('kraken' as varchar) as venue, cast('i-eee' as varchar) as instrument_id, cast(timestamp '1970-01-01 00:00:00 UTC' as timestamp(6) with time zone) as valid_from, cast(timestamp '9999-12-31 23:59:59 UTC' as timestamp(6) with time zone) as valid_to, cast('EUR' as varchar) as quote_asset
           union all select 'kraken', 'i-aaa', timestamp '1970-01-01 00:00:00 UTC', timestamp '9999-12-31 23:59:59 UTC', 'AAA'
+          union all select 'kraken', 'i-sss', timestamp '1970-01-01 00:00:00 UTC', timestamp '9999-12-31 23:59:59 UTC', 'SSS'
       - input: source('security_master', 'asset')
         format: sql
         rows: |
           select cast('EUR' as varchar) as asset_code, cast('fiat' as varchar) as kind
           union all select 'AAA', 'fiat'
+          union all select 'SSS', 'stablecoin'
       - input: source('ecb_fx_rates', 'gold_eur_rates_daily')
         # what k2_input renders for an absent input: zero rows of its columns, each typed
         format: sql
@@ -149,3 +171,60 @@ unit_tests:
         - {instrument_id: i-eee, window_start: "2026-01-06 00:00:00 UTC", eur_rate: 1, close_eur: 6, rate_missing: false}
         - {instrument_id: i-eee, window_start: "2026-01-12 00:00:00 UTC", eur_rate: 1, close_eur: 7, rate_missing: false}
         - {instrument_id: i-aaa, window_start: "2026-01-12 00:00:00 UTC", eur_rate: null, close_eur: null, rate_missing: true}
+        - {instrument_id: i-aaa, window_start: "2026-01-04 00:00:00 UTC", eur_rate: null, close_eur: null, rate_missing: true}
+
+  - name: ohlcv_1d_eur_values_held_rate_missing_rows_and_counts_back_from_the_older_newest_day
+    model: candles_eur__ohlcv_1d_eur
+    description: >-
+      An incremental run with the rates back, after builds that did not run: this table's newest
+      row is 12 January, the candles' 20 January. The seven days count back from 12 January, the
+      older, so 6 to 20 January are rewritten: i-eee's 12 January row, held with a value its
+      candle has since changed, takes the new one (counted from 20 January it would not be read),
+      and 5 January is not read. i-aaa's 2 January row, rate_missing from a paused build and long
+      out of the window, is read because it is rate_missing with a currency, and the rate now
+      there values it. The 1 January candle, never written here, is read because it is not held.
+      The stablecoin's rate_missing row (no currency) and i-eee's valued 2 January row are not.
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      - input: this
+        format: sql
+        rows: |
+          select cast('kraken' as varchar) as venue, cast('i-aaa' as varchar) as instrument_id, cast(timestamp '2026-01-02 00:00:00 UTC' as timestamp(6) with time zone) as window_start, cast(timestamp '2026-01-03 00:00:00 UTC' as timestamp(6) with time zone) as window_end, cast('AAA' as varchar) as quote_asset, cast('AAA' as varchar) as quote_currency, cast(null as date) as rate_date, cast(null as decimal(20, 10)) as eur_rate, cast(null as decimal(38, 18)) as open_eur, cast(null as decimal(38, 18)) as high_eur, cast(null as decimal(38, 18)) as low_eur, cast(null as decimal(38, 18)) as close_eur, true as rate_missing
+          union all select 'kraken', 'i-sss', timestamp '2026-01-02 00:00:00 UTC', timestamp '2026-01-03 00:00:00 UTC', 'SSS', null, null, null, null, null, null, null, true
+          union all select 'kraken', 'i-eee', timestamp '2026-01-02 00:00:00 UTC', timestamp '2026-01-03 00:00:00 UTC', 'EUR', 'EUR', null, 1, 2, 2, 2, 2, false
+          union all select 'kraken', 'i-eee', timestamp '2026-01-05 00:00:00 UTC', timestamp '2026-01-06 00:00:00 UTC', 'EUR', 'EUR', null, 1, 5, 5, 5, 5, false
+          union all select 'kraken', 'i-eee', timestamp '2026-01-12 00:00:00 UTC', timestamp '2026-01-13 00:00:00 UTC', 'EUR', 'EUR', null, 1, 5, 5, 5, 5, false
+      - input: source('candles', 'ohlcv_1d')
+        format: sql
+        rows: |
+          select cast('kraken' as varchar) as venue, cast('i-aaa' as varchar) as instrument_id, cast(timestamp '2026-01-02 00:00:00 UTC' as timestamp(6) with time zone) as window_start, cast(timestamp '2026-01-03 00:00:00 UTC' as timestamp(6) with time zone) as window_end, cast(12 as decimal(38, 18)) as open, cast(12 as decimal(38, 18)) as high, cast(12 as decimal(38, 18)) as low, cast(12 as decimal(38, 18)) as close
+          union all select 'kraken', 'i-sss', timestamp '2026-01-02 00:00:00 UTC', timestamp '2026-01-03 00:00:00 UTC', 1, 1, 1, 1
+          union all select 'kraken', 'i-eee', timestamp '2026-01-01 00:00:00 UTC', timestamp '2026-01-02 00:00:00 UTC', 1, 1, 1, 1
+          union all select 'kraken', 'i-eee', timestamp '2026-01-02 00:00:00 UTC', timestamp '2026-01-03 00:00:00 UTC', 2, 2, 2, 2
+          union all select 'kraken', 'i-eee', timestamp '2026-01-05 00:00:00 UTC', timestamp '2026-01-06 00:00:00 UTC', 5, 5, 5, 5
+          union all select 'kraken', 'i-eee', timestamp '2026-01-12 00:00:00 UTC', timestamp '2026-01-13 00:00:00 UTC', 6, 6, 6, 6
+          union all select 'kraken', 'i-eee', timestamp '2026-01-20 00:00:00 UTC', timestamp '2026-01-21 00:00:00 UTC', 7, 7, 7, 7
+      - input: source('security_master', 'instrument')
+        format: sql
+        rows: |
+          select cast('kraken' as varchar) as venue, cast('i-aaa' as varchar) as instrument_id, cast(timestamp '1970-01-01 00:00:00 UTC' as timestamp(6) with time zone) as valid_from, cast(timestamp '9999-12-31 23:59:59 UTC' as timestamp(6) with time zone) as valid_to, cast('AAA' as varchar) as quote_asset
+          union all select 'kraken', 'i-sss', timestamp '1970-01-01 00:00:00 UTC', timestamp '9999-12-31 23:59:59 UTC', 'SSS'
+          union all select 'kraken', 'i-eee', timestamp '1970-01-01 00:00:00 UTC', timestamp '9999-12-31 23:59:59 UTC', 'EUR'
+      - input: source('security_master', 'asset')
+        format: sql
+        rows: |
+          select cast('AAA' as varchar) as asset_code, cast('fiat' as varchar) as kind
+          union all select 'SSS', 'stablecoin'
+          union all select 'EUR', 'fiat'
+      - input: source('ecb_fx_rates', 'gold_eur_rates_daily')
+        format: sql
+        rows: |
+          select date '2026-01-02' as rate_date, cast('AAA' as varchar) as currency, cast(2 as decimal(20, 10)) as rate, cast(timestamp '2026-01-02 15:00:00 UTC' as timestamp(6) with time zone) as rate_available_at
+    expect:
+      rows:
+        - {instrument_id: i-aaa, window_start: "2026-01-02 00:00:00 UTC", rate_date: "2026-01-02", eur_rate: 2, close_eur: 6, rate_missing: false}
+        - {instrument_id: i-eee, window_start: "2026-01-01 00:00:00 UTC", rate_date: null, eur_rate: 1, close_eur: 1, rate_missing: false}
+        - {instrument_id: i-eee, window_start: "2026-01-12 00:00:00 UTC", rate_date: null, eur_rate: 1, close_eur: 6, rate_missing: false}
+        - {instrument_id: i-eee, window_start: "2026-01-20 00:00:00 UTC", rate_date: null, eur_rate: 1, close_eur: 7, rate_missing: false}
