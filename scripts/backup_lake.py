@@ -12,9 +12,11 @@ one writable mount. It copies what the release's compiled/lake/backup-set.json l
 - each `restore` table, the files of its snapshot at its ref: the current metadata file (from the
   catalog), the snapshot's manifest list, every manifest in it, every data and delete file those
   manifests hold (an entry marked deleted is not part of the snapshot), and the snapshot's
-  statistics files. The manifests are Avro, read by the small decoder below (the tools image has
-  no Avro library, and adding one for two schemas is not worth a dependency). A `rebuild` table is
-  listed in the manifest and not copied;
+  statistics files; and when that snapshot is not a Kafka resume point (a compaction's commit on a
+  Kafka landing), the same of each ancestor back to the newest that is (resume_chain), the
+  snapshots the next load's resume walk reads. The manifests are Avro, read by the small decoder
+  below (the tools image has no Avro library, and adding one for two schemas is not worth a
+  dependency). A `rebuild` table is listed in the manifest and not copied;
 - each landing prefix of k2-landing, every object under it;
 - the releases root (/k2/releases), as one tar that keeps its links and modes.
 
@@ -204,9 +206,35 @@ def snapshot_files(meta: dict[str, Any], ref: str, read: Callable[[str], bytes])
         sid = meta["current-snapshot-id"]  # format v1 metadata may carry no refs
     if sid is None:
         return None, []
-    snap = next((s for s in meta.get("snapshots", []) if s["snapshot-id"] == sid), None)
-    if snap is None:
+    if not any(s["snapshot-id"] == sid for s in meta.get("snapshots", [])):
         raise Failed(f"ref {ref} names snapshot {sid}, which the metadata does not hold")
+    return sid, files_of(meta, sid, read)
+
+
+# A Kafka product's resume point: docker/lake/offsets.KAFKA_OFFSETS and JOB, kafka.JOB_CONNECTOR
+# (tests/test_backup_lake.py holds them equal), the test kafka.newest applies walking main's lineage.
+RESUME, JOB, CONNECTOR = "k2.kafka-offsets", "k2.job", "connector"
+
+
+def resume_chain(meta: dict[str, Any], sid: int | None) -> list[int]:
+    """[sid] and, when its summary is not a resume point (a compaction's commit), each ancestor back to
+    and including the newest that is: kafka.newest walks main's lineage over them to resume, and
+    maintain.connector_depth keeps them for it. [sid] when none is: every table but a Kafka landing."""
+    by_id = {s["snapshot-id"]: s for s in meta.get("snapshots", [])}
+    chain, at = [], sid
+    while at in by_id and at not in chain:
+        chain.append(at)
+        summary = by_id[at].get("summary") or {}
+        if RESUME in summary and summary.get(JOB) == CONNECTOR:
+            return chain
+        at = by_id[at].get("parent-snapshot-id")
+    return chain[:1]
+
+
+def files_of(meta: dict[str, Any], sid: int, read: Callable[[str], bytes]) -> list[tuple[str, int | None]]:
+    """Every file reading the table at snapshot `sid` needs: its manifest list, each manifest, each
+    data and delete file they hold live, its statistics files."""
+    snap = next(s for s in meta.get("snapshots", []) if s["snapshot-id"] == sid)
     files: list[tuple[str, int | None]] = [(snap["manifest-list"], None)]
     for m in avro_records(read(snap["manifest-list"])):
         files.append((m["manifest_path"], m["manifest_length"]))
@@ -216,7 +244,7 @@ def snapshot_files(meta: dict[str, Any], ref: str, read: Callable[[str], bytes])
     for s in [*meta.get("statistics", []), *meta.get("partition-statistics", [])]:
         if s["snapshot-id"] == sid:
             files.append((s["statistics-path"], s.get("file-size-in-bytes")))
-    return sid, list(dict.fromkeys(files))
+    return list(dict.fromkeys(files))
 
 
 def plan(backup_set: dict[str, Any], locate: Callable[[str], tuple[str, str]], read: Callable[[str], bytes],
@@ -232,8 +260,11 @@ def plan(backup_set: dict[str, Any], locate: Callable[[str], tuple[str, str]], r
             loc, meta_uri = locate(e["table"])
             loc = loc.rstrip("/")
             split(loc + "/x")
-            sid, files = snapshot_files(json.loads(plain(read(meta_uri))), e["ref"], read)
-            files = [(meta_uri, None), *files]
+            meta = json.loads(plain(read(meta_uri)))
+            sid, files = snapshot_files(meta, e["ref"], read)
+            for older in resume_chain(meta, sid)[1:]:  # whole after a restore, so its history keeps them
+                files += files_of(meta, older, read)
+            files = [(meta_uri, None), *dict.fromkeys(files)]
             for uri, _ in files:
                 split(uri)
                 if not uri.startswith(loc + "/"):

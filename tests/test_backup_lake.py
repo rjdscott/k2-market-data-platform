@@ -158,6 +158,43 @@ def test_plan_refuses_a_path_outside_the_tables_location(lake, where):
         bl.plan(BACKUP_SET, locate, read, ls)
 
 
+def test_the_resume_point_is_the_kafka_connectors_own():
+    import kafka as K
+
+    import offsets as O
+    assert (bl.RESUME, bl.JOB, bl.CONNECTOR) == (O.KAFKA_OFFSETS, O.JOB, K.JOB_CONNECTOR)
+
+
+CONNECTOR = {"k2.job": "connector", "k2.kafka-offsets": "{}"}
+COMPACTION = {"k2.job": "maintenance"}
+
+
+@pytest.mark.parametrize("summaries, chain", [
+    ([CONNECTOR, CONNECTOR], [2]),                    # the head is the resume point: it alone
+    ([CONNECTOR, COMPACTION], [2, 1]),                # a compaction's head: back to the commit the next load resumes from
+    ([CONNECTOR, CONNECTOR, COMPACTION, COMPACTION], [4, 3, 2]),
+    ([{"k2.job": "connector"}, COMPACTION], [2]),     # a connector commit without offsets is no resume point; none is: the head
+    ([CONNECTOR, {**COMPACTION, "k2.kafka-offsets": "{}"}], [2, 1]),  # offsets another job wrote: kafka.newest skips them
+    ([{}, {}, {}], [3]),                              # every table but a Kafka landing
+])
+def test_the_resume_chain_is_kafka_newests_walk(summaries, chain):
+    meta = {"snapshots": [{"snapshot-id": i, "summary": s, **({"parent-snapshot-id": i - 1} if i > 1 else {})}
+                          for i, s in enumerate(summaries, 1)]}
+    assert bl.resume_chain(meta, len(summaries)) == chain
+
+
+def test_a_kafka_landing_at_a_compaction_is_copied_back_to_its_resume_point(lake):
+    """Restored at its head alone, its history cut to what is whole, the landing would lose the summary
+    the next load resumes from: it would land again from the log start."""
+    meta = json.loads(lake[f"{LOC}/metadata/00002-b.metadata.json"])
+    meta["snapshots"][0]["summary"] = CONNECTOR
+    meta["snapshots"][1] |= {"summary": COMPACTION, "parent-snapshot-id": 1}
+    lake[f"{LOC}/metadata/00002-b.metadata.json"] = json.dumps(meta).encode()
+    (t,) = bl.plan(BACKUP_SET, *fakes(lake)[:3])["tables"]
+    assert t["snapshot_id"] == 2 and [u.rsplit("/", 1)[1] for u, _ in t["files"]] == [
+        "00002-b.metadata.json", "snap-2.avro", "m2.avro", "a.parquet", "b.parquet", "stats-2.puffin", "snap-1.avro", "m1.avro", "old.parquet"]
+
+
 @pytest.fixture
 def releases(tmp_path):
     r = tmp_path / "releases"
