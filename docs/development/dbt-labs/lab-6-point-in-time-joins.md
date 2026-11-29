@@ -422,7 +422,8 @@ ports come from three domains, and through them the build reaches nine products 
 product prints a row per test, as lab 4, step 6, showed; in candles_eur's, look for the four unit
 tests of steps 6, 7 and 9 reading `pass` with no failing row. Then, on the same lake, the script
 runs `dbt/tests/k2_as_of/`'s unit tests, step 7's boundaries, and prints `ok k2_as_of unit: <n>
-unit test(s) passed on Trino as dbt_<selector>, ...`. Its last line is `dbt-test: PASS`.
+unit test(s) passed on Trino as dbt_<selector>, ...`. Its last line is `dbt-test: PASS`, as a run at
+`6764e53` printed on a throwaway lake on 2026-11-29.
 
 ## Exercise
 

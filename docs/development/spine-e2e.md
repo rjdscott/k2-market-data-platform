@@ -70,7 +70,11 @@ was added, then `run-path: 8 PASS, 0 FAIL in 227 s`, and inside `ONLY="run" make
 `run-path: 9 PASS, 0 FAIL in 263 s`. With phase 004's claims 10 to 18, the full run before tag `v3.0.0-alpha.6` (2026-11-28) printed
 `PASS run 1231s  run-path: 18 PASS, 0 FAIL in 1228 s` and `spine-e2e: PASS in 5177 s (full rehearsal)`;
 with phase 005's claims 19 to 21, a fast run of 2026-11-29 printed
-`PASS run 1375s  run-path: 21 PASS, 0 FAIL in 1374 s` and `spine-e2e: PASS in 3613 s`. Memory: each throwaway lake refuses
+`PASS run 1375s  run-path: 21 PASS, 0 FAIL in 1374 s` and `spine-e2e: PASS in 3613 s`; with claim 22
+and the phase's review fixes, a fast run at `35ded27` printed `PASS run 1765s  run-path: 22 PASS, 0 FAIL
+in 1762 s` and `spine-e2e: PASS in 3926 s (fast rehearsal; FULL=1 before a tag)`, and a full run at
+`ba876fb` `PASS run 1742s  run-path: 22 PASS, 0 FAIL in 1741 s` and `spine-e2e: PASS in 5799 s (full
+rehearsal)`. Memory: each throwaway lake refuses
 to start under 6 GiB available (`MIN_GIB` in `throwaway-lake.sh`), and the `run` stage and the
 rehearsal under 10 GiB (`run-path-lib.sh`, `deploy_rehearsal.py`).
 

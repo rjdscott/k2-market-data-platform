@@ -141,3 +141,71 @@ Appended after the audit; the findings above stand as written.
 - Pending lines of the tables above, run at `35ded27` on throwaway lakes, 2026-11-29: `make test-dbt SELECTOR=candles`
   printed `dbt-test: PASS`, exit 0 (candles 1.0.2 with the compiled never-earlier test, A-H1); then `make spine-e2e`:
   `PASS run 1765s  run-path: 22 PASS, 0 FAIL in 1762 s`, `spine-e2e: PASS in 3926 s (fast rehearsal; FULL=1 before a tag)`.
+
+### Live, release candidates 1 and 2, and a late finding (2026-11-29 UTC, appended)
+
+Run by the orchestrator after this audit, on throwaway lakes and then on the live stack:
+
+- A-M1 (the canary's denials decided by the catalog rule): resolved in `a442bc8`, the seven rows this
+  audit proposed, which the owner approved on 2026-11-29: `p.analyst-a` denied on
+  `fx_reference.fx_crosses.fx_rates_daily` and its `__base`; `dbt_candles` denied on
+  `market_analytics.candles_eur.ohlcv_1d_eur` and its `__base`; `dbt_candles_eur` `ok` on its input base
+  `market_analytics.candles__base.ohlcv_1d` and denied on `market_analytics.canonical_trades__base.trades`
+  and `reference_data.currency_master__base.currency` (`tests/access/expectations.yaml:230-238`), with
+  `dbt_candles_eur` declared in `contracts/access/principals.yaml`. At `560a71a`, `ONLY="access-verify
+  test-access" make spine-e2e` printed `PASS access-verify 77s`, `PASS test-access 248s  prove: PASS` and
+  `spine-e2e: PASS in 329 s`; the compiled Trino rules are byte-identical to the previous head's but for
+  the release id.
+- The proofs after the fixes, at `ba876fb` (the merge of E4's fix, below), throwaway: W3-16's scratch
+  release against real images exited 0, and `FULL=1 make spine-e2e` printed `PASS run 1742s  run-path: 22
+  PASS, 0 FAIL in 1741 s` and `spine-e2e: PASS in 5799 s (full rehearsal)`.
+- rc.1: tag `v3.0.0-alpha.7-rc.1` on `ede21f2`, release `v3.0.0-alpha.7-rc.1-5b38f8758230`, after `make
+  backup` (`backup-lake: OK in 7 s`). The first `make deploy` exited 2 before any change, `deploy:
+  REFUSED: secret files missing under <K2_SECRETS>: principals/dbt_candles_eur.password (make password
+  PRINCIPAL=dbt_candles_eur TO_FILE=1); ...`, naming the four new builder and publisher logins'
+  files (`dbt_candles_eur`, `dbt_fx_crosses`, `pub_candles_eur`, `pub_fx_crosses`). With them made by
+  `make password PRINCIPAL=<id> TO_FILE=1`, it exited 0 at 03:27 UTC, printing `views new in this
+  release: fx_reference.fx_crosses.fx_rates_daily, market_analytics.candles_eur.ohlcv_1d_eur (created
+  after its rules load, at its first tested publish)`, `drain: no Trino restart and no DAG's task list
+  changes; new in this release, with no run to drain, never paused or unpaused by deploy: candles_eur,
+  fx_crosses` and `deploy: v3.0.0-alpha.7-rc.1-5b38f8758230 is live and verified`. `make health`:
+  `health: PASS`. `make release-verify`: `release-verify: v3.0.0-alpha.7-rc.1-5b38f8758230 everywhere`,
+  its drift check printing four `PENDING ... its product has not published yet` lines, for the two new
+  views and their bases.
+- A-L4, seen live: Prometheus's `/api/v1/alerts` at 03:27:54 UTC listed `ProductStale_fx_crosses` firing,
+  `critical`, active since 03:25:26, and `ProductStale_candles_eur` firing, `critical`, active since
+  03:25:44; both DAGs were listed `is_paused True`. At 03:34:42, after each DAG's first success, neither
+  alert was listed. Resolved in the commit that appends this line: `airflow-scheduling.md` section 3
+  names the alert, when it fires for a DAG a release adds, and what to do; `deploy-a-release.md` section
+  4 names the two alerts beside the unpause step, with the trigger as run.
+- The first runs: `docker exec k2-airflow-scheduler airflow dags unpause fx_crosses -y`, then `docker exec
+  k2-airflow-scheduler airflow dags trigger fx_crosses`, and the same for `candles_eur`, triggered at
+  03:31:46 and 03:31:49 UTC; both runs `success` by 03:34:16, the build task 03:32:57 to 03:33:30 for
+  `fx_crosses` and 03:33:27 to 03:33:57 for `candles_eur`.
+- The plan's `curl` (Verification lines 72-73 and 79), on the host: `curl -s
+  127.0.0.1:8095/v1/products/market-analytics/candles-eur | python3 -c "import json,sys;
+  print(sorted({i['contractId'].split('.')[0] for i in json.load(sys.stdin)['inputs']}))"` printed
+  `['fx-reference', 'market-analytics', 'reference-data']` (HTTP 200), and the page
+  `/catalog/market-analytics/candles-eur/index.html` contains "Joinable to". The Exit clause "the
+  product's catalog document lists inputs from three domains" is proven live.
+- rc.2: tag `v3.0.0-alpha.7-rc.2` on `560a71a`, release `v3.0.0-alpha.7-rc.2-20fedb508bc5`, carrying E4's
+  fix and A-M1's rows. `make deploy RELEASE=v3.0.0-alpha.7-rc.2-20fedb508bc5 ALLOW_STATEFUL=lakekeeper`
+  exited 0 at 05:54 UTC: `recreate, one at a time: lakekeeper`, `lakekeeper recreated, healthy in 7.3 s`,
+  `deploy: v3.0.0-alpha.7-rc.2-20fedb508bc5 is live and verified`. `make health` PASS and `make
+  release-verify` everywhere; the container's memory limit 536870912 bytes, from compose.
+- Verification line 66, `make test-dbt SELECTOR=candles_eur`: no run after `6764e53` is recorded here.
+
+Found on the live stack between 00:37 and 03:20 UTC, before rc.1, a finding this audit did not have.
+Lines are at `ede21f2`:
+
+| # | Severity | File | Claim | Reality | Fix | Resolved in |
+|---|---|---|---|---|---|---|
+| E4 | HIGH | `docker/lake/maintain.py:138-146` (`tables`); `docs/development/phase-001-interfaces.md:519-520`; `docker-compose.yml:1091` | the run records are "in `retention.json` at the run records' 7 days of snapshots" (the interface note) | `tables` expires "the product's own, no other's", so nothing expired `governance_build.run_records.run_record`, to which every run appends its rows one commit each. At 5,812 snapshots (`dq_test_results` 967, `audit_checks` 224 then) Lakekeeper, which loads the whole list on each load and commit of the table, was killed at its 256M limit 8 times (`max_over_time(container_memory_working_set_bytes[6h])` equal to the limit), and five runs failed at `build` with `ICEBERG_CATALOG_ERROR: Failed to load table 'run_record'`: `kraken_trades` at 03:10, 03:15 and 03:20, `canonical_trades` at 03:07, `access_canary` at 03:20, each DAG's next run a success. Nothing alerted on a restart in place | `governance.quality-results`' pipeline lists the run record and the holds as `maintain.platform`, its maintain hourly; `retention.json` gives them 0 days and `maintain.IN_FLIGHT` keeps the last hour; no row expires. `lakekeeper` 512M (the ADR-010 Outcome of 2026-11-29), headroom, not the fix. `ContainerRestarted` on any restart in place of a `k2-*` container. `tests/test_lake_maintain.py`, the emitter tests, the rule's promtool test, and on a throwaway lake `bash scripts/verify/runrecord-expiry.sh <release dir>`: `rr-expiry: 4 PASS, 0 FAIL in 113 s`. On the live stack at 03:30 UTC, the stopgap by hand: `docker update --memory 512m --memory-swap 1g k2-lakekeeper`, with no restart after it | `ccfd710` (merge `ba876fb`); live in rc.2 |
+
+Open after E4:
+
+- Each dbt product's own test results, `<domain>_build.<fence>__base.dq_test_results`, are never expired:
+  no `retention.json` entry, and not a table of its `maintain`.
+- The run record's data files are never compacted, one small file per row written, and every read plans
+  over all of them.
+- The first hourly expiry pass on the live stack: not yet measured.
