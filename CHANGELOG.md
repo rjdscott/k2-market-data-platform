@@ -161,10 +161,13 @@ Found on the live stack (2026-11-29):
   throwaway lakes after the review fixes: `make test-dbt SELECTOR=candles` PASS at `35ded27`, `make
   spine-e2e` at `35ded27` (`spine-e2e: PASS in 3926 s`, fast) and `FULL=1` at `ba876fb` (`spine-e2e: PASS
   in 5799 s`), and at `ba876fb` W3-16's scratch release against real images, exit 0.
-- The first hourly expiry pass of the run records on the live stack is not yet measured.
-- `make restore-prune` has not run on the live stack, whose restore tables still list the snapshots the
-  drill of 2026-11-28 did not restore; until it runs, each daily `maintain` of a product with such a
-  table fails (`AirflowTaskFailed`).
+- Measured on the live stack, 2026-11-29 and 2026-11-30 (UTC): the hourly expiry cut `holds` from 39 snapshots to 1 at 06:51
+  and `run_record` from 6,969 to 399 at 07:51, each on a pass that then failed reading the manifest lists the <!-- counts-ok: platform tables' snapshot counts -->
+  drill had not restored; from 08:50 every pass succeeded. From 08:00 on the 29th to 22:00 no task failed, the
+  catalog service held under 40 MiB with no restart.
+- `make restore-prune CONFIRM=v3.0.0-alpha.7-rc.3-17bce1cb6732` ran on the live stack at 23:44 on 2026-11-29 after
+  `make backup`: 278 snapshot entries removed from 8 restore tables, from the metadata only, `restore-prune: done`; <!-- counts-ok: platform tables' snapshot counts -->
+  a second dry run found none, and no catalog snapshot's manifest list is missing from the store.
 - Each dbt product's own test results, `<domain>_build.<fence>__base.dq_test_results`, are never
   expired either (967 snapshots on 2026-11-29): no `retention.json` entry and not a table of its
   `maintain`. A five-minute product adds 288 a day. Fixing it needs the entry and the catalog drift check
