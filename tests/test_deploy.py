@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -1765,3 +1766,132 @@ sys.exit(f"fake docker: no answer for {A}")
         pulled = [x for x in dockerfile.splitlines() if x.startswith("FROM") or (x.startswith("COPY --from=") and ":" in x.split()[1])]
         assert len(pulled) == 3 and all("@sha256:" in x for x in pulled)  # COPY --from=venv is its own stage
         assert "COPY dbt/profiles.yml /opt/k2/dbt/profiles.yml" in dockerfile  # the --profiles-dir DBT_PARSE names
+
+    # --- the retirement rule at preflight (B1-R2) -------------------------------------------
+
+    RETIRE = GOOD.parent / "bad/versions/retired-while-queried"  # daily-load deprecated, then retired with no grant
+    DAY = 86400.0
+    DAILY_ID = "ops-insight.daily-load"
+
+    def retiring_releases(world: World) -> tuple[Any, Any, Any]:
+        """(active, deprecated, retired): the good set, then daily-load deprecated, then retired on its sunset."""
+        def over(side: str, *names: str) -> dict[str, bytes]:
+            return {f"{DAILY_LOAD}/{n}": (RETIRE / side / DAILY_LOAD / n).read_bytes() for n in names}
+        return world.release(), world.release(over=over("previous", "product.odps.yaml")), world.release(
+            over=over("next", "product.odps.yaml", "grants.yaml"))
+
+    class Usage:
+        """The usage view svc.platform reads: rows (product name, session user, created_at as epoch seconds);
+        `error` raised by each read. Every other statement goes to the World's Trino."""
+
+        def __init__(self, world: World, monkeypatch: pytest.MonkeyPatch, rows: list[tuple[str, str, float]],
+                     error: Exception | None = None):
+            self.world, self.rows, self.error = world, rows, error
+            self.calls: list[tuple[str, str]] = []
+            monkeypatch.setattr(deploy, "sql", self.sql)
+
+        def sql(self, ctx: Any, user: str, statement: str) -> dict[str, Any]:
+            if deploy.USAGE_VIEW not in statement:
+                return self.world.sql(ctx, user, statement)
+            self.calls.append((user, statement))
+            if self.error:
+                raise self.error
+            if "min(" in statement:
+                return {"columns": [["_col0", "double"]], "rows": [[min((t for _, _, t in self.rows), default=None)]]}
+            named = re.search(r"IN \((.*?)\)", statement)[1]  # type: ignore[index]
+            newest: dict[tuple[str, str], float] = {}
+            for p, u, t in self.rows:
+                if f"'{p}'" in named:
+                    newest[(p, u)] = max(newest.get((p, u), t), t)
+            return {"columns": [], "rows": [[p, u, t] for (p, u), t in sorted(newest.items())]}
+
+    def usage_written(world: World) -> dict[str, Any]:
+        return json.loads((world.ctx.tmp / "usage.json").read_text())
+
+    def test_a_deploy_that_retires_nothing_reads_no_usage(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        active, deprecated, retired = retiring_releases(world)
+        u = Usage(world, monkeypatch, [("daily-load", "p.analyst-full", time.time())])  # usage that would refuse a retirement
+        world.live(active)
+        assert world.deploy(deprecated) == 0  # a deprecation is no retirement
+        assert u.calls == [] and not (world.ctx.tmp / "usage.json").exists()
+        assert deploy.retirement(world.ctx, deprecated, None) == []  # nor is anything from no live release
+        assert deploy.retirement(world.ctx, retired, retired) == []  # nor a product retired already
+        assert u.calls == []
+
+    def test_a_retirement_queried_in_the_window_is_refused_at_preflight_before_anything_moves(
+            world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        _, deprecated, retired = retiring_releases(world)
+        world.live(deprecated)
+        t0 = time.time()
+        u = Usage(world, monkeypatch, [("daily-load", "p.analyst-full", t0 - 2 * DAY), ("daily-load", "dbt_daily_load", t0 - 1 * DAY),
+                                       ("station-readings", "p.analyst-full", t0 - 60 * DAY)])
+        before = len(records(world))
+        with pytest.raises(deploy.Refused, match=f"the release retires {DAILY_ID}, and usage read as svc.platform at .* refuses it: "
+                                                 "versions.retired-while-queried contracts/ops-insight/daily-load/product.odps.yaml"):
+            world.deploy(retired)
+        assert [r["step"] + " " + r["outcome"] for r in records(world)[before:]] == ["preflight failed"]
+        assert not [e for e in world.timeline() if e[0] in ("up", "tools", "view")]  # nothing moved: no swap, no recreate, no view
+        assert os.readlink(world.root / "pointers/trino") == f"../{deprecated.id}"
+        assert {user for user, _ in u.calls} == {"svc.platform"} and len(u.calls) == 2
+        file = usage_written(world)
+        assert deploy.k2versions.usage_problem(file) is None and file["windowDays"] == 30
+        assert abs(datetime.fromisoformat(file["historyStart"]).timestamp() - (t0 - 60 * DAY)) < 1e-3
+        assert abs(datetime.fromisoformat(file["readAt"]).timestamp() - time.time()) < 60
+        newest = datetime.fromisoformat(file["products"][DAILY_ID]["newestQuery"]).timestamp()
+        assert abs(newest - (t0 - 2 * DAY)) < 1e-3  # the analyst's, not the builder's newer one
+        assert list(file["products"]) == [DAILY_ID]
+        assert not list(world.root.rglob("usage.json"))  # deploy's own temporary directory, never the root
+
+    @pytest.mark.parametrize(("users", "counted"), [
+        (["dbt_daily_load", "pub_daily_load", "k2_release_0123456789ab", "svc.load-dashboard", "svc.platform", "svc.api"], False),
+        (["dbt_gone", "pub_gone"], False),  # a builder and publisher no principals.yaml declares: the platform's by name
+        (["p.analyst-full"], True), (["svc.partner-dashboard"], True),  # a person, and a principal no service declares
+        (["k2_release_0123"], True), (["k2_release_0123456789abcd"], True),  # not a canary's name
+    ])
+    def test_a_counted_principal_is_anyone_but_the_platforms_own(world: World, monkeypatch: pytest.MonkeyPatch,
+                                                                users: list[str], counted: bool) -> None:
+        _, deprecated, _ = retiring_releases(world)
+        t0 = time.time()
+        Usage(world, monkeypatch, [("daily-load", u, t0 - DAY) for u in users] + [("daily-load", "x", t0 - 99 * DAY)])
+        newest = deploy.usage(world.ctx, deprecated, [DAILY_ID])["products"][DAILY_ID]["newestQuery"]
+        assert (abs(datetime.fromisoformat(newest).timestamp() - (t0 - DAY)) < 1e-3) if counted else newest == deploy.utc(t0 - 99 * DAY)
+
+    @pytest.mark.parametrize(("rows", "error"), [
+        ([("daily-load", "x", -10 * DAY)], None),  # history ten days long
+        ([], None),  # the view empty: no history
+        ([], "TABLE_NOT_FOUND"), ([], "SCHEMA_NOT_FOUND"), ([], "CATALOG_NOT_FOUND"),  # not made yet
+    ])
+    def test_usage_shorter_than_the_window_refuses_failing_closed(world: World, monkeypatch: pytest.MonkeyPatch,
+                                                                 rows: list[tuple[str, str, float]], error: str | None) -> None:
+        _, deprecated, retired = retiring_releases(world)
+        world.live(deprecated)
+        Usage(world, monkeypatch, [(p, u, time.time() + t) for p, u, t in rows], deploy.k2tools.TrinoError(error, "x") if error else None)
+        with pytest.raises(deploy.Refused, match="versions.usage-history-short"):
+            world.deploy(retired)
+        assert (usage_written(world)["historyStart"] is None) == (not rows)
+
+    @pytest.mark.parametrize(("error", "says"), [
+        (deploy.k2tools.TrinoError("PERMISSION_DENIED", "Access Denied"), "could not be read as svc.platform: PERMISSION_DENIED"),
+        (deploy.k2tools.Unreachable("Connection refused"), "Trino gave no usage: Unreachable: Connection refused"),
+        (FileNotFoundError("svc.platform.password"), r"principals/svc.platform.password is missing under .* \(make password PRINCIPAL=svc.platform TO_FILE=1\)"),
+    ])
+    def test_usage_that_cannot_be_read_refuses_naming_why_and_writes_no_file(world: World, monkeypatch: pytest.MonkeyPatch,
+                                                                            error: Exception, says: str) -> None:
+        _, deprecated, retired = retiring_releases(world)
+        world.live(deprecated)
+        Usage(world, monkeypatch, [], error)
+        with pytest.raises(deploy.Refused, match=says):
+            world.deploy(retired)
+        assert not (world.ctx.tmp / "usage.json").exists()
+
+    def test_a_retirement_nobody_queried_for_the_window_passes_preflight(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        _, deprecated, retired = retiring_releases(world)
+        world.live(deprecated)
+        t0 = time.time()
+        Usage(world, monkeypatch, [("daily-load", "p.analyst-full", t0 - 31 * DAY), ("daily-load", "dbt_daily_load", t0 - 3600),
+                                   ("station-readings", "p.analyst-full", t0 - 90 * DAY)])
+        (line,) = deploy.retirement(world.ctx, retired, deprecated)
+        assert line.startswith(f"retirement of {DAILY_ID}: no counted query in the 30 days before ")
+        said: list[str] = []
+        world.ctx.say = said.append
+        assert world.deploy(retired) == 0 and any(x.startswith(f"  retirement of {DAILY_ID}: no counted query") for x in said)

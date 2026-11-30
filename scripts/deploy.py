@@ -20,7 +20,9 @@ first failure:
                  their sha256 goes into the log), a password file for each principal the live suite
                  logs in as among them (a partner's or a person's rows it skips, so never asked);
                  disk and memory floors; no dropped backup entry
-                 over data storage still holds; no stateful service changes unless ALLOW_STATEFUL
+                 over data storage still holds; no product it retires queried by a counted principal in
+                 30 days (I-7: the usage svc.platform reads, only when it retires one: retirement);
+                 no stateful service changes unless ALLOW_STATEFUL
                  names it; no other deploy holds the lock (taken before anything); then, on a
                  throwaway lake from the release, S20's access rows and the tested-data marker (a
                  sealed release's pass is kept by its id)
@@ -117,8 +119,10 @@ from typing import Any
 import bcrypt
 import yaml
 from k2gen import diff as k2diff
+from k2gen import docset as k2docset
 from k2gen import model
 from k2gen import release as k2release
+from k2gen.checks import versions as k2versions
 from k2gen.emit.trino_etc import CATALOG_URI, S3_ENDPOINT
 from k2gen.model import Release, View
 
@@ -968,6 +972,76 @@ def new_warehouses(p: Plan) -> list[str]:
     return [f"lake-init at ddl, its per-domain part: the release adds warehouse(s) {', '.join(added)}"]
 
 
+# --- the retirement rule at preflight (B1-R2; I-7, docs/development/phase-001-interfaces.md) -----------------
+
+RETIREMENT_WINDOW_DAYS = 30  # no query of a retiring product by a counted principal in this many days (I-7)
+USAGE_VIEW = "governance.query_usage.query_usage"  # I-2's reader relation, one row per query and input table
+USAGE_READER = "svc.platform"  # I-7's reader: SELECT on USAGE_VIEW and nothing else of the product (I-2)
+NOT_MADE = ("CATALOG_NOT_FOUND", "SCHEMA_NOT_FOUND", "TABLE_NOT_FOUND")  # the view not made yet: no history
+PLATFORM_OWN = re.compile(r"(dbt_|pub_).*|k2_release_[0-9a-f]{12}")  # I-2: the platform's own by name
+
+
+def retiring(target: Release, live: Release | None) -> list[str]:
+    """The products `target` retires against the live release: deprecated there, retired here, the one
+    transition into retired (k2gen.checks.versions); none from no live release."""
+    was = {x.id for x in live.manifest.products if x.status == "deprecated"} if live else set()
+    return sorted(x.id for x in target.manifest.products if x.status == "retired" and x.id in was)
+
+
+def utc(epoch: Any) -> str | None:
+    return None if epoch is None else datetime.fromtimestamp(float(epoch), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def usage(ctx: Ctx, live: Release, products: list[str]) -> dict[str, Any]:
+    """I-7's usage file for `products`, read from USAGE_VIEW as USAGE_READER over TLS, readAt taken before the
+    read: historyStart the oldest created_at of every row (null while the view is empty or not made); each
+    product's newestQuery its newest created_at by a counted principal (I-2: a session user not the platform's
+    own, by name or by kind service in the live release's principals). Unreadable usage refuses: no file."""
+    declared = yaml.safe_load((live.root / model.DOCUMENTS_DIR / model.PRINCIPALS).read_bytes()) or {}
+    service = {x["id"] for x in declared.get("principals") or [] if x.get("kind") == "service"}
+    names = {pid.split(".", 1)[1]: pid for pid in products}
+    read_at = now()
+    try:
+        ((start,),) = sql(ctx, USAGE_READER, f'SELECT to_unixtime(min("created_at")) FROM {USAGE_VIEW}')["rows"]
+        rows = sql(ctx, USAGE_READER, f'SELECT "product", "session_user", to_unixtime(max("created_at")) FROM {USAGE_VIEW} '
+                                      f'WHERE "product" IN ({", ".join(map(model.sql_literal, sorted(names)))}) '
+                                      'GROUP BY "product", "session_user"')["rows"]
+    except k2tools.TrinoError as e:
+        if e.name not in NOT_MADE:
+            raise Refused(f"the release retires {', '.join(products)}, but {USAGE_VIEW} could not be read as {USAGE_READER}: {e}") from None
+        start, rows = None, []
+    except FileNotFoundError:
+        missing = model.password_file(USAGE_READER)
+        raise Refused(f"the release retires {', '.join(products)}, whose usage {USAGE_READER} reads, and {missing} is missing "
+                      f"under {ctx.secrets} ({make_for(missing)})") from None
+    except (k2tools.Unreachable, TimeoutError) as e:
+        raise Refused(f"the release retires {', '.join(products)}, but Trino gave no usage: {type(e).__name__}: {e}") from None
+    newest: dict[str, float] = {}
+    for name, user, at in rows:
+        if at is not None and user not in service and not PLATFORM_OWN.fullmatch(user):
+            newest[name] = max(newest.get(name, at), at)
+    return {"windowDays": RETIREMENT_WINDOW_DAYS, "readAt": read_at, "historyStart": utc(start),
+            "products": {pid: {"newestQuery": utc(newest.get(name))} for name, pid in names.items()}}
+
+
+def retirement(ctx: Ctx, target: Release, live: Release | None) -> list[str]:
+    """Each product the target retires held to I-7's usage rule (k2gen.checks.versions.retirement) over the
+    usage file written to deploy's own temporary directory, never a release or the root; an error finding
+    refuses before anything moves. A target that retires nothing reads nothing. Lines for the preflight."""
+    products = retiring(target, live)
+    if not products or live is None:
+        return []
+    path = ctx.tmp / "usage.json"
+    path.write_text(json.dumps(usage(ctx, live, products), indent=2) + "\n")
+    file = json.loads(path.read_text())
+    found = k2versions.retirement(k2docset.read(target.root / model.DOCUMENTS_DIR), k2docset.read(live.root / model.DOCUMENTS_DIR), file)
+    if errors := [f for f in found if f.severity == "error"]:
+        raise Refused(f"the release retires {', '.join(products)}, and usage read as {USAGE_READER} at {file['readAt']} refuses it: "
+                      + "; ".join(f"{f.code} {f.path}: {f.message}" for f in errors))
+    return [f"retirement of {pid}: no counted query in the {RETIREMENT_WINDOW_DAYS} days before {file['readAt']} "
+            f"(usage from {file['historyStart']})" for pid in products]
+
+
 def secrets_health(ctx: Ctx) -> None:
     """Before anything touches the stack: the .env file's mode (scripts/check-env.py --mode-only) and every
     password.db line well formed and known (`make principals-status`, exit 1 on a malformed or stale one)."""
@@ -996,6 +1070,8 @@ def preflight(ctx: Ctx, p: Plan) -> None:
     if held := dropped_storage(ctx, p.sources[0], p.target):
         raise Refused(f"the release's backup set drops {'; '.join(held)}, which storage still holds; "
                       "copy and drop it first with `make drop TARGET=...` (docs/runbooks/drop-and-rebuild.md)")
+    for line in retirement(ctx, p.target, p.sources[0]):
+        ctx.say(f"  {line}")
     for line in new_warehouses(p):
         ctx.say(f"  {line}")
     run(*compose(ctx, p.target, "config", "-q"), env=compose_env(ctx))
