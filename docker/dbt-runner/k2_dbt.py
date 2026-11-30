@@ -941,6 +941,20 @@ def compact(io: Any, o: Output, tested: int, client: str) -> tuple[int, dict[str
     return main, {"compacted": done}
 
 
+def view_steps(view: k2.View, old: dict[str, str] | None, new: dict[str, str], deliberate: list[str]) -> tuple[str | None, str | None]:
+    """A view's two statements around the tag commit (lake.view_update), `old` the columns of the
+    snapshot its tag held (None: none, the view made after the commit), `new` the tested one's."""
+    if old == new:
+        return None, None  # the view reads its tag by name: moving the tag is the publish
+    try:
+        return lake.view_update(view, old, new)
+    except lake.NoCommonColumns:
+        # The deliberate path (lake.NoCommonColumns): no view is valid on both snapshots, so
+        # readers' view fails from the commit to the widen, closed, and the run pages.
+        deliberate.append(view.relation)
+        return None, lake.create_view(view, list(new))
+
+
 def publish(ctx: Ctx, io: Any, before: dict[str, dict[str, Any]], invocation: str | None,
             queries: set[str], window: tuple[datetime, datetime], warns: list[str] | None = None,
             xcom: dict[str, Any] | None = None, client: str | None = None) -> int:
@@ -958,7 +972,9 @@ def publish(ctx: Ctx, io: Any, before: dict[str, dict[str, Any]], invocation: st
     (b): before the commit each view is narrowed to C and old and new (valid on both snapshots),
     and widened to C and new only after it. A crash between any two statements leaves narrowed
     views over the old tag, or narrowed or widened views over the new tested one; the next
-    reconcile finishes from what the tag holds. Never widen before the commit."""
+    reconcile finishes from what the tag holds. Never widen before the commit. An output with day
+    slots holds the same for the day's slot view over its slot's tag (I-9), which moves in the
+    same commit."""
     tested: dict[str, int] = {}
     steps: dict[str, tuple[str | None, str | None]] = {}
     deliberate = []
@@ -980,16 +996,11 @@ def publish(ctx: Ctx, io: Any, before: dict[str, dict[str, Any]], invocation: st
         tag = before[o.relation]["tag"]
         old = io.columns(o.relation, tag) if tag is not None else None
         new = io.columns(o.relation, tested[o.relation])  # a compaction changes no column: the tested snapshot's
-        if old == new:
-            steps[o.relation] = (None, None)  # the view reads the tag by name: moving it is the publish
-            continue
-        try:
-            steps[o.relation] = lake.view_update(o.view, old, new)
-        except lake.NoCommonColumns:
-            # The deliberate path (lake.NoCommonColumns): no view is valid on both snapshots, so
-            # readers' view fails from the commit to the widen, closed, and the run pages.
-            deliberate.append(o.view.relation)
-            steps[o.relation] = (None, lake.create_view(o.view, list(new)))
+        steps[o.relation] = view_steps(o.view, old, new, deliberate)
+        if o.relation in slots:  # the day's slot view, as the reader view (I-9, ADR-061 part 5); the other seven untouched
+            i, _, found = slots[o.relation]
+            held = found.get(k2.slot_tag(i))
+            steps[o.slots[i].relation] = view_steps(o.slots[i], io.columns(o.relation, held) if held is not None else None, new, deliberate)
     for narrow, _ in steps.values():
         if narrow:
             io.sql("publisher", narrow)

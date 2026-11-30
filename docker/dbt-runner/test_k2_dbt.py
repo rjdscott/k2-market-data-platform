@@ -129,11 +129,14 @@ class Fake:
 
     def check(self):
         for vrel, vcols in self.views.items():
-            t = self.tables.get(build_rel(vrel, "__base"))
-            if t is None or t["tag"] is None:
-                self.violations.append(("broken", vrel, "no tag"))
-                continue
-            cols, passed = t["snaps"][t["tag"]]
+            reader, _, slot = vrel.partition("__asof_")  # a day slot's view reads asof_<i> (I-9)
+            t = self.tables.get(build_rel(reader, "__base"))
+            sid = None if t is None else t["asof"].get(f"asof_{slot}") if slot else t["tag"]
+            if sid is None:
+                if not slot:
+                    self.violations.append(("broken", vrel, "no tag"))
+                continue  # a slot's view with no tag fails closed at its guard: no row, never a wrong one
+            cols, passed = t["snaps"][sid]
             if not passed:
                 self.violations.append(("leak", vrel, t["tag"]))
             self.violations += [("broken", vrel, c) for c, ty in vcols.items() if cols.get(c) != ty]
@@ -209,13 +212,14 @@ class Fake:
         if self.fail_on and self.fail_on in stmt:
             raise RuntimeError("Trino refused the statement")
         q = r'"(\w+)"\."(\w+)"\."(\w+)"'
-        if m := re.fullmatch(rf"CREATE OR REPLACE VIEW {q} SECURITY DEFINER AS SELECT (.+?) FROM {q} FOR VERSION AS OF 'audited' WHERE EXISTS .+", stmt):
+        if m := re.fullmatch(rf"CREATE OR REPLACE VIEW {q} SECURITY DEFINER AS SELECT (.+?) FROM {q} FOR VERSION AS OF '(audited|asof_\d)' WHERE EXISTS .+", stmt):
             if role != "publisher":
                 raise RuntimeError("Access Denied: Cannot create view")
             t = self.tables.get(f"{m[5]}_build.{m[6]}.{m[7]}")
-            if t is None or t["tag"] is None:
-                raise RuntimeError("Cannot find snapshot with reference name: audited")
-            tagged = t["snaps"][t["tag"]][0]
+            sid = None if t is None else t["tag"] if m[8] == "audited" else t["asof"].get(m[8])
+            if sid is None:  # Trino resolves the version as it creates the view
+                raise RuntimeError(f"Cannot find snapshot with reference name: {m[8]}")
+            tagged = t["snaps"][sid][0]
             cols = re.findall(r'"(\w+)"', m[4])
             if missing := [c for c in cols if c not in tagged]:
                 raise RuntimeError(f"Column '{missing[0]}' cannot be resolved")
@@ -2108,3 +2112,97 @@ def test_the_slots_are_read_from_views_json_strictly():
                    [{**e, "columns": ["id"]} if e["slot"] == 7 else e for e in entries]):
         with pytest.raises(w.Refused):
             w.ctx_from(RELEASE, Path("/r"), "governance.access-canary", "access_canary/r1", PIPELINE, VIEWS, {}, SCHEMAS, frozenset(), False, broken)
+
+
+def slot_view(i=SLOT, view=VIEW):
+    return slot_views(view)[i]
+
+
+def slotted(cols=V1, held=True):
+    """A published output whose day slot SLOT holds its tagged snapshot under a marker eight days old,
+    with that slot's view standing; the other slots empty."""
+    fake = Fake()
+    s0 = fake.seed(cols=cols)
+    if held:
+        fake.tables[OUT]["asof"] = {TAG_I: s0, k2.slot_marker(SLOT, DAY - timedelta(days=k2.ASOF_SLOTS)): s0}
+        fake.sql("publisher", lake.create_view(slot_view(), list(cols)))
+    return fake, s0
+
+
+def statements_of(fake, view):
+    return [stmt for _, stmt in fake.statements if k2.quote_relation(f"{k2.build_catalog(view.relation.split('.')[0])}."
+                                                                      f"{'.'.join(view.relation.split('.')[1:])}") in stmt]
+
+
+def test_the_days_slot_view_is_narrowed_before_the_commit_and_widened_after_it(monkeypatch):
+    at_day(monkeypatch, noon())
+    fake, _ = slotted()
+    fake.build[OUT] = V2  # note dropped, amount added
+    narrowed_at = []
+    real = fake.commit
+    fake.commit = lambda wh, ch: (narrowed_at.append(dict(fake.views)), real(wh, ch))[1]
+    n = len(fake.statements)
+    assert w.run(ctx(slots=True), fake)[0] == 0
+    sv = slot_view()
+    assert narrowed_at[0][sv.relation] == {"id": "bigint", "region": "varchar"}  # C and old and new, before the commit
+    assert fake.views[sv.relation] == {"id": "bigint", "region": "varchar", "amount": "decimal(18,8)"}  # C and new, after it
+    assert statements_of(fake, sv)[-2:] == [lake.view_update(sv, V1, V2)[0], lake.view_update(sv, V1, V2)[1]]
+    assert len([s for _, s in fake.statements[n:] if "__asof_" in s]) == 2  # the day's slot view alone of the eight
+    assert fake.violations == [] and fake.tables[OUT]["asof"][TAG_I] == fake.tables[OUT]["tag"]
+
+
+def test_a_slot_held_by_no_snapshot_gets_its_view_after_the_commit(monkeypatch):
+    at_day(monkeypatch, noon())
+    fake, _ = slotted(held=False)
+    created = []
+    real = fake.commit
+    fake.commit = lambda wh, ch: (created.append(slot_view().relation in fake.views), real(wh, ch))[1]
+    assert w.run(ctx(slots=True), fake)[0] == 0
+    assert created == [False] and fake.views[slot_view().relation] == {"id": "bigint", "region": "varchar", "note": "varchar"}
+    assert statements_of(fake, slot_view()) == [lake.create_view(slot_view(), list(V1))] and fake.violations == []
+
+
+def test_a_slot_view_whose_columns_hold_is_moved_by_its_tag_alone(monkeypatch):
+    at_day(monkeypatch, noon())
+    fake, _ = slotted()
+    n = len(fake.statements)
+    assert w.run(ctx(slots=True), fake)[0] == 0
+    assert [s for _, s in fake.statements[n:] if "VIEW" in s] == [] and fake.violations == []
+
+
+def test_a_slot_view_with_no_column_in_common_takes_the_deliberate_path_and_pages(monkeypatch):
+    at_day(monkeypatch, noon())
+    fake = Fake()
+    s0 = fake.seed()
+    held = fake._snap(OUT, {"note": "varchar"}, True)  # the slot's day held a snapshot of note alone
+    fake.tables[OUT].update(main=s0, schema=dict(V1))
+    fake.tables[OUT]["asof"] = {TAG_I: held}
+    fake.sql("publisher", lake.create_view(slot_view(), ["note"]))
+    fake.build[OUT] = {"id": "bigint", "amount": "decimal(18,8)"}  # id in common with audited's, nothing with the slot's
+    assert w.run(ctx(slots=True), fake)[0] == 3  # published, and paged
+    t = fake.tables[OUT]
+    assert t["tag"] == t["asof"][TAG_I] == t["main"] != s0
+    assert fake.views[slot_view().relation] == {"id": "bigint", "amount": "decimal(18,8)"} and fake.leaks() == []
+    assert len(statements_of(fake, slot_view())) == 2  # its own create above, and the one after the commit: no narrow of it
+
+
+@pytest.mark.parametrize("crash", ["narrow", "tag", "widen"])
+def test_a_crash_at_each_point_of_a_slotted_publish_never_exposes_untested_data(monkeypatch, crash):
+    at_day(monkeypatch, noon())
+    fake, _ = slotted()
+    fake.build[OUT] = V2
+    fake.crash = crash
+    with pytest.raises(Crash):
+        w.run(ctx(slots=True), fake)
+    assert fake.leaks() == [] and [v for v in fake.violations if v[1] == slot_view().relation] == []
+
+
+def test_across_midnight_the_slot_view_moved_is_the_days_of_the_tag(monkeypatch):
+    late, early = datetime(2026, 11, 30, 23, 59, 59, 999999, timezone.utc), datetime(2026, 12, 1, 0, 0, 0, 1, timezone.utc)
+    at_day(monkeypatch, late, early)
+    fake, _ = slotted()
+    fake.build[OUT] = V2
+    n = len(fake.statements)
+    assert w.run(ctx(slots=True), fake)[0] == 0
+    touched = {re.search(r"__asof_(\d)", s)[1] for _, s in fake.statements[n:] if "__asof_" in s}
+    assert touched == {str(k2.slot_of(late.date()))} and fake.violations == []
