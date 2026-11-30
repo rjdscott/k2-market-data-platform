@@ -1,7 +1,14 @@
 """k2-dbt, the dbt wrapper: what guarantees readers see only tested data (ADR-061 parts 4 and 5).
 
     k2-dbt build --release <id> --product <domain>.<product> --run-id <dag_id>/<run_id> [--full-refresh]
+                 [--openlineage-parent k2/<dag_id>.build/<uuid>]
     k2-dbt docs --release <id> --out <dir>    # the release's dbt docs site, no warehouse (docs())
+
+--openlineage-parent (the build task's own OpenLineage run, I-4 of
+docs/development/phase-001-interfaces.md) adds step 4's lineage: after dbt returns, openlineage-dbt's
+artifact processor reads what dbt wrote (processed()), in a forked child the wrapper kills at
+OPENLINEAGE_S (lineage()); its events go to no file and no network. Without the option nothing of
+it runs, and every output, row and line is what it was before it.
 
 --full-refresh (make rebuild, scripts/rebuild.py) adds dbt's own --full-refresh to step 4's one
 invocation, and lets reconcile build a lost output again (no tag, and its newest audited snapshot
@@ -62,7 +69,8 @@ calls to Trino's own REST API, as the builder.
 Imports beyond the standard library: trino, k2gen (platform/k2gen), and catalog_drift
 (scripts/verify/catalog_drift.py), which docker/dbt-runner/Dockerfile puts beside this file, so
 `k2-dbt --help` fails the image's build on a missing one; k2runs is loaded from the release itself
-(<release>/platform/platform/runs/k2runs.py).
+(<release>/platform/platform/runs/k2runs.py). openlineage-dbt (dbt/uv.lock) is imported by
+processed() alone, in the child, so a missing or broken one costs the events and nothing else.
 """
 
 from __future__ import annotations
@@ -74,7 +82,9 @@ import json
 import os
 import re
 import secrets
+import select
 import shutil
+import signal
 import ssl
 import subprocess
 import sys
@@ -82,7 +92,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -125,6 +135,12 @@ SMALL_FILE_BYTES = 64 * 1024 * 1024
 # files and delete files per build and the optimize's time in the chain (W0-12).
 COMPACT_SMALL_FILES, COMPACT_DELETE_FILES = 48, 12
 COMPACTION_WHY_CHARS = 80  # a skip's reason, cut: with WARNED_MAX names beside it the detail stays under 1000
+OPENLINEAGE = "k2"  # the one OpenLineage job namespace (I-4)
+OPENLINEAGE_PARENT = re.compile(rf"{OPENLINEAGE}/([a-z][a-z0-9_]*)\.build/({INVOCATION.pattern})")  # the build task's run
+OPENLINEAGE_BYTES = 524288  # the most the events' compact JSON may take in the result line; over it, a count (I-4)
+# ponytail: 10 s, against 0.2 s measured for the import and the processing of candles-eur's build over the
+# 236-node manifest of contracts/ at full CPU; tighten from W0-3b's measure in the 0.5-CPU one-shot.
+OPENLINEAGE_S = 10
 
 
 class Refused(Exception):
@@ -224,6 +240,7 @@ class Ctx:
     inputs: tuple[Input, ...]
     started_at: datetime
     full_refresh: bool = False  # k2-dbt build --full-refresh: dbt_argv's one difference
+    openlineage_parent: str | None = None  # --openlineage-parent, held to parent_of()
 
 
 def ctx_from(release: str, release_path: Path, product: str, run_id: str, pipeline: dict[str, Any],
@@ -570,6 +587,107 @@ def dbt_env(environ: dict[str, str], builder_password: str, tag: str) -> dict[st
             CLIENT_TAG: tag, "DBT_SEND_ANONYMOUS_USAGE_STATS": "false", "DBT_USE_COLORS": "false"}
 
 
+def parent_of(ctx: Ctx, value: str) -> str:
+    """--openlineage-parent: the build task's own OpenLineage run, k2/<dag_id>.build/<uuid>, of this
+    run's own DAG; anything else refuses, exit 3 as any usage is."""
+    m = OPENLINEAGE_PARENT.fullmatch(value)
+    dag = ctx.run_id.split("/")[0]
+    if not m or m[1] != dag:
+        raise Refused(f"--openlineage-parent {value!r} is not {OPENLINEAGE}/{dag}.build/<lower-case uuid>")
+    return value
+
+
+def processed(ctx: Ctx, window: tuple[datetime, datetime], code: int) -> list[dict[str, Any]]:
+    """Step 4's OpenLineage events, by openlineage-dbt's own artifact processor (C2: dbt-ol's local
+    artifact mode, called here instead of its command line, which would run dbt itself and whose
+    setup runs before dbt starts) over what dbt left in its target path, manifest.json and
+    run_results.json (Live.dbt removed any older run_results.json first), with the release's dbt_project.yml and the image's profiles.yml: of the profile
+    it renders the type, host and port alone (datasets are trino://<host>:<port>), never the password,
+    whose variable is not in the wrapper's environment anyway (dbt_env). The events dbt-ol emits, in
+    its order: the dbt command's START, each node's, the command's COMPLETE (dbt exited 0) or FAIL.
+    The command's job is <dag_id>.build.dbt (dbt-ol's dbt-run-k2 would be every product's) under the
+    build task's run (ctx.openlineage_parent, also each event's root), each node's under the
+    command's run; START is dated when dbt started, COMPLETE or FAIL when it returned."""
+    from openlineage.client.event_v2 import RunState
+    from openlineage.client.serde import Serde
+    from openlineage.common.provider.dbt import DbtLocalArtifactProcessor, ParentRunMetadata
+    from openlineage.common.provider.dbt.utils import PRODUCER
+    from openlineage.dbt import dbt_run_event
+
+    _, job, run = ctx.openlineage_parent.split("/")
+    root = {"root_parent_run_id": run, "root_parent_job_name": job, "root_parent_job_namespace": OPENLINEAGE}
+    parent = ParentRunMetadata(run_id=run, job_name=job, job_namespace=OPENLINEAGE, **root)
+    processor = DbtLocalArtifactProcessor(producer=PRODUCER, job_namespace=OPENLINEAGE, openlineage_job_name=f"{job}.dbt",
+                                          project_dir=str(ctx.release_path / "compiled" / "dbt"), target_path=str(WORK / "target"))
+    start = dbt_run_event(RunState.START, processor.job_name, OPENLINEAGE, parent=parent)
+    processor.dbt_run_metadata = ParentRunMetadata(run_id=start.run.runId, job_name=start.job.name, job_namespace=OPENLINEAGE, **root)
+    nodes = processor.parse().events()
+    end = dbt_run_event(RunState.COMPLETE if code == 0 else RunState.FAIL, processor.job_name, OPENLINEAGE,
+                        run_id=start.run.runId, parent=parent)
+    start.eventTime, end.eventTime = window[0].isoformat(), window[1].isoformat()
+    for facet in ("dbt_version", "processing_engine", "dbt_run"):  # as dbt-ol copies them from the first node's run
+        if nodes and facet in nodes[0].run.facets:
+            start.run.facets[facet] = end.run.facets[facet] = nodes[0].run.facets[facet]
+    return [json.loads(Serde.to_json(e)) for e in (start, *nodes, end)]
+
+
+def lineage(io: Any, window: tuple[datetime, datetime], code: int) -> list[dict[str, Any]]:
+    """io.lineage() (processed(), on Live) in a child forked for it, so nothing the processor does
+    reaches the build: not its exception, a hang or a native call that never returns (a thread could
+    not be stopped, and one in a call that holds the GIL, as openlineage-sql's Rust parser's do, would
+    hold the publish with it), its memory, or anything it prints (the child's stdout is the
+    wrapper's stderr: the result line is the parent's alone). The child is killed at OPENLINEAGE_S,
+    so a build waits at most that long, and whatever fails is logged and gives no events. Called
+    after dbt returned and before anything else is decided; it changes no exit, row or statement,
+    and it never raises."""
+    try:
+        read, write = os.pipe()
+        try:
+            pid = os.fork()
+        except OSError:
+            os.close(read)
+            os.close(write)
+            raise
+        if pid == 0:  # the child: os._exit, never a return into the wrapper's own paths
+            status = 1
+            try:
+                os.close(read)
+                os.dup2(2, 1)
+                sys.stdout = sys.stderr
+                payload = json.dumps(io.lineage(window, code), separators=(",", ":")).encode()
+                with os.fdopen(write, "wb") as out:  # the pipe stays open until then: a failure is logged before the parent reads its end
+                    out.write(payload)
+                status = 0
+            except BaseException as e:
+                log(f"openlineage: {type(e).__name__}: {e}")
+            finally:
+                os._exit(status)
+        os.close(write)
+        try:
+            data, deadline = b"", time.monotonic() + OPENLINEAGE_S
+            while len(data) <= OPENLINEAGE_BYTES:
+                if not select.select([read], [], [], max(0.0, deadline - time.monotonic()))[0]:
+                    raise TimeoutError(f"no events {OPENLINEAGE_S} s after dbt returned; the processor is stopped")
+                if not (chunk := os.read(read, 1 << 16)):
+                    break
+                data += chunk
+            else:
+                raise ValueError(f"the events are over {OPENLINEAGE_BYTES} bytes")
+        finally:
+            os.close(read)
+            os.kill(pid, signal.SIGKILL)  # done or not; unreaped until the wait below, so the id is still its
+            os.waitpid(pid, 0)
+        if not data:
+            raise RuntimeError("the processor gave no events")  # the child's own line says why
+        events = json.loads(data)
+        if not isinstance(events, list) or not all(isinstance(e, dict) for e in events):
+            raise ValueError("the processor gave no list of events")
+        return events
+    except Exception as e:
+        log(f"openlineage: {type(e).__name__}: {e}; the build goes on without its events")
+        return []
+
+
 def verdict(code: int, results: dict[str, Any] | None) -> int:
     """0 passed, 1 tests failed, 2 build error. Any non-zero dbt exit fails the build; the results
     only tell a failed test (status fail) from everything else."""
@@ -848,6 +966,8 @@ def run(ctx: Ctx, io: Any, xcom: dict[str, Any] | None = None) -> tuple[int, lis
     invocation = ((results or {}).get("metadata") or {}).get("invocation_id")
     invocation = invocation if isinstance(invocation, str) and INVOCATION.fullmatch(invocation) else None
     outcome = verdict(code, results)
+    if ctx.openlineage_parent:
+        log(f"openlineage: {len(lineage(io, window, code))} event(s) of the dbt build")
     try:
         if outcome:
             log(f"dbt build {'failed its tests' if outcome == 1 else 'failed'} (exit {code}); restoring the outputs")
@@ -1033,6 +1153,9 @@ class Live:
                               stdout=sys.stderr, stderr=sys.stderr, check=False)
         return done.returncode, json.loads(results.read_text()) if results.exists() else None
 
+    def lineage(self, window: tuple[datetime, datetime], code: int) -> list[dict[str, Any]]:
+        return processed(self.ctx, window, code)
+
     def cat(self, warehouse: str | None = None) -> Any:
         warehouse = warehouse or self.ctx.warehouse
         if warehouse not in self.catalogs:
@@ -1144,6 +1267,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--product", required=True)
     b.add_argument("--run-id", required=True)
     b.add_argument("--full-refresh", action="store_true")
+    b.add_argument("--openlineage-parent")
     d = sub.add_parser("docs")
     d.add_argument("--release", required=True)
     d.add_argument("--out", required=True, type=Path)
@@ -1166,8 +1290,10 @@ def main(argv: list[str] | None = None) -> int:
             a = ap.parse_args(argv)
         except SystemExit:
             raise Refused("usage: k2-dbt build --release <id> --product <domain>.<product> --run-id <dag_id>/<run_id> "
-                          "[--full-refresh]") from None
+                          "[--full-refresh] [--openlineage-parent k2/<dag_id>.build/<uuid>]") from None
         ctx = load(a.release, a.product, a.run_id, a.full_refresh)
+        if a.openlineage_parent is not None:
+            ctx = replace(ctx, openlineage_parent=parent_of(ctx, a.openlineage_parent))
         code, expire = run(ctx, Live(ctx, dict(os.environ)), xcom)
     except Exception as e:
         log(f"{type(e).__name__}: {e}")
