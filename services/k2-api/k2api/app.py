@@ -14,6 +14,7 @@ import os
 import re
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
+from email.utils import format_datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -122,8 +123,14 @@ class Refused(Exception):
 
 @app.exception_handler(Refused)
 def _refused(request: Request, e: Refused) -> JSONResponse:
-    headers = {"WWW-Authenticate": "Bearer"} if e.status == 401 else None  # RFC 6750
+    headers = {"WWW-Authenticate": "Bearer"} if e.status == 401 else {}  # RFC 6750
+    headers |= stated(request)  # a refusal once the product is known says its state too, a 410 among them
     return JSONResponse({"error": e.error, "message": e.message}, e.status, headers)
+
+
+def stated(request: Request) -> dict[str, str]:
+    """The state headers product_doc set for this request's product, or none before it is known."""
+    return getattr(request.state, "product_headers", {})
 
 
 @app.exception_handler(HTTPException)
@@ -179,14 +186,32 @@ def caller(request: Request, rel: Path, required: bool) -> str | None:
     return principal
 
 
-def product_doc(rel: Path, domain: str, product: str) -> dict[str, Any]:
+def state_headers(doc: dict[str, Any]) -> dict[str, str]:
+    """I-5's headers from the document's status and lifecycleChange: the state; for a deprecated
+    product its Deprecation date (RFC 9745) and, when it states one, its Sunset (RFC 8594), each
+    that day at 00:00 UTC. Every state but active carries a lifecycleChange (k2-v2.schema.json)."""
+    headers = {"K2-Product-State": doc["status"]}
+    if doc["status"] == "deprecated":
+        change = doc["lifecycleChange"]
+        headers["Deprecation"] = f"@{int(datetime.combine(date.fromisoformat(change['since']), time(), UTC).timestamp())}"
+        if "sunset" in change:
+            headers["Sunset"] = format_datetime(datetime.combine(date.fromisoformat(change["sunset"]), time(), UTC), usegmt=True)
+    return headers
+
+
+def product_doc(rel: Path, domain: str, product: str, request: Request) -> dict[str, Any]:
     """The product's catalog document, found through the release's index: the path is built only
-    from an id the index lists, never from the request."""
+    from an id the index lists, never from the request. Every answer from here on carries its
+    state headers, and a retired product is 410 on every route that finds it."""
     pid = f"{domain}.{product}"
     if SLUG.fullmatch(domain) and SLUG.fullmatch(product):
         for entry in read(rel, INDEX)["products"]:
             if entry["id"] == pid:
-                return read(rel, f"compiled/catalog/products/{entry['id']}.json")  # k2gen.model.catalog_path
+                doc = read(rel, f"compiled/catalog/products/{entry['id']}.json")  # k2gen.model.catalog_path
+                request.state.product_headers = state_headers(doc)
+                if doc["status"] == "retired":
+                    raise Refused(410, "retired", f"{pid} is retired since {doc['lifecycleChange']['since']}")
+                return doc
     raise Refused(404, "not_found", "no such product in the release")
 
 
@@ -271,21 +296,21 @@ def list_products() -> list[dict[str, Any]]:
 
 
 @app.get("/v1/products/{domain}/{product}")
-def get_product(domain: str, product: str, request: Request) -> dict[str, Any]:
+def get_product(domain: str, product: str, request: Request) -> JSONResponse:
     rel = release()
     principal = caller(request, rel, required=False)
-    doc = product_doc(rel, domain, product)
-    return doc if principal is None else doc | {"access": access(principal, doc)}
+    doc = product_doc(rel, domain, product, request)
+    return JSONResponse(doc if principal is None else doc | {"access": access(principal, doc)}, headers=stated(request))
 
 
 @app.get("/v1/products/{domain}/{product}/contracts/{table}.odcs.yaml")
-def get_contract(domain: str, product: str, table: str) -> Response:
+def get_contract(domain: str, product: str, table: str, request: Request) -> Response:
     rel = release()
-    out = output(product_doc(rel, domain, product), table)
+    out = output(product_doc(rel, domain, product, request), table)
     path = (rel / out["contractFile"]).resolve()
     if not path.is_relative_to(rel / "documents" / "contracts") or not path.is_file():
         raise Refused(404, "not_found", "the release holds no such contract")
-    return Response(path.read_bytes(), media_type="application/yaml")
+    return Response(path.read_bytes(), media_type="application/yaml", headers=stated(request))
 
 
 def run_facts(products: set[str]) -> dict[str, Any] | None:
@@ -307,27 +332,27 @@ def run_facts(products: set[str]) -> dict[str, Any] | None:
 
 
 @app.get("/v1/lineage/{product}")
-def get_lineage(product: str, request: Request) -> dict[str, Any]:
+def get_lineage(product: str, request: Request) -> JSONResponse:
     """The product's lineage closure as its catalog document holds it, found by the product's
     name alone (names are unique platform-wide), with the run facts the catalog site last read."""
     rel = release()
+    entry = next((e for e in read(rel, INDEX)["products"] if e["name"] == product), None)
+    if entry is None:
+        raise Refused(404, "not_found", "no such product in the release")
+    doc = product_doc(rel, entry["domain"], entry["name"], request)
     items = request.query_params.multi_items()
     if unknown := [name for name, _ in items if name != "direction"]:
         raise Refused(400, "unknown_parameter", f"{unknown[0][:64]!r} is not a parameter of this route")
     if len(items) != 1 or items[0][1] not in ("up", "down"):
         raise Refused(400, "bad_direction", "direction is up or down, given once")
     direction = items[0][1]
-    entry = next((e for e in read(rel, INDEX)["products"] if e["name"] == product), None)
-    if entry is None:
-        raise Refused(404, "not_found", "no such product in the release")
-    doc = product_doc(rel, entry["domain"], entry["name"])
     lineage = doc.get("lineage", {})
     if direction not in lineage:
         raise Refused(404, "not_found", f"the release compiled no lineage closure for {doc['id']}")
     closure = lineage[direction]
-    return {"release": rel.name, "product": doc["id"], "direction": direction, "modelEdges": lineage["modelEdges"],
-            "nodes": closure["nodes"], "edges": closure["edges"],
-            "facts": run_facts({node["product"] for node in closure["nodes"]})}
+    return JSONResponse({"release": rel.name, "product": doc["id"], "direction": direction, "modelEdges": lineage["modelEdges"],
+                         "nodes": closure["nodes"], "edges": closure["edges"],
+                         "facts": run_facts({node["product"] for node in closure["nodes"]})}, headers=stated(request))
 
 
 def typed(value: str, type_: str) -> Any:
@@ -447,7 +472,7 @@ def _json(value: Any) -> Any:
 def get_data(domain: str, product: str, table: str, request: Request) -> Response:
     rel = release()
     principal = caller(request, rel, required=True)
-    out = output(product_doc(rel, domain, product), table)
+    out = output(product_doc(rel, domain, product, request), table)
     if out["relation"] is None:
         raise Refused(404, "not_found", f"{out['contractId']} has no reader relation: only its serving copy holds it")
     fields, limit, filters = parameters(request, out)
@@ -482,4 +507,4 @@ def get_data(domain: str, product: str, table: str, request: Request) -> Respons
         raise Refused(422, "result_too_large", f"more than {limit} rows match; narrow the filters (cursors arrive in phase 007)")
     log.info("%s read %s at snapshot %s: %d rows", principal, out["contractId"], snapshot, len(rows))
     page = {"release": rel.name, "snapshot": str(snapshot), "rows": [dict(zip(fields, row, strict=True)) for row in rows], "next": None}
-    return Response(json.dumps(page, default=_json), media_type="application/json")
+    return Response(json.dumps(page, default=_json), media_type="application/json", headers=stated(request))

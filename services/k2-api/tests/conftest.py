@@ -55,6 +55,20 @@ def client(releases: Path, keys_file: Path) -> TestClient:
     return TestClient(api.app)
 
 
+def set_state(releases: Path, product: str, status: str, change: dict[str, str] | None = None) -> None:
+    """The product's lifecycle state in the release copy, in its catalog document and the index, as
+    k2gen writes them (status; lifecycleChange for every state but active)."""
+    path = releases / RELEASE_ID / f"compiled/catalog/products/{product}.json"
+    doc = json.loads(path.read_text()) | {"status": status}
+    doc.pop("lifecycleChange", None)
+    path.write_text(json.dumps(doc | ({"lifecycleChange": change} if change else {})))
+    index = releases / RELEASE_ID / "compiled/catalog/index.json"
+    entries = json.loads(index.read_text())
+    for entry in entries["products"]:
+        entry["status"] = status if entry["id"] == product else entry["status"]
+    index.write_text(json.dumps(entries))
+
+
 @pytest.fixture
 def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "k2-site"

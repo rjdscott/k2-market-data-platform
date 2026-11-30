@@ -8,7 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from conftest import DELAYED, FULL, KEYS, RELEASE_ID, bearer
+from conftest import DELAYED, FULL, KEYS, RELEASE_ID, bearer, set_state
 from fastapi.testclient import TestClient
 
 SILVER = "/v1/data/sensor-net/station-readings/silver_readings"
@@ -258,3 +258,24 @@ def test_a_table_with_no_declared_key_has_no_order_by(client: TestClient, releas
     path.write_text(json.dumps(doc))
     assert client.get(SILVER, headers=bearer(FULL)).status_code == 200
     assert lake.calls[2] == data("p.analyst-full", ALL, order="")
+
+
+def test_every_data_answer_once_the_product_is_found_carries_its_state(client: TestClient, releases: Path, lake) -> None:
+    set_state(releases, "sensor-net.station-readings", "deprecated", {
+        "since": "2026-06-01", "reason": "Replaced.", "decision": "ADR-001", "successor": "ops-insight.daily-load",
+        "sunset": "2027-08-01"})
+    for path, status in ((SILVER, 200), (BRONZE, 403), (f"{SILVER}?limit=0", 400), ("/v1/data/sensor-net/station-readings/nothing", 404)):
+        r = client.get(path, headers=bearer(FULL))
+        assert r.status_code == status, path
+        assert (r.headers["k2-product-state"], r.headers["deprecation"], r.headers["sunset"]) == (
+            "deprecated", "@1780272000", "Sun, 01 Aug 2027 00:00:00 GMT"), path
+    assert "k2-product-state" not in client.get(SILVER).headers  # 401 comes before the product is read
+
+
+def test_a_retired_product_is_410_before_any_query(client: TestClient, releases: Path, lake) -> None:
+    set_state(releases, "sensor-net.station-readings", "retired", {"since": "2026-06-01", "reason": "Gone.", "decision": "ADR-001"})
+    for path in (SILVER, f"{SILVER}?as_of=2026-01-01", "/v1/data/sensor-net/station-readings/nothing"):
+        r = client.get(path, headers=bearer(FULL))
+        assert (r.status_code, r.json()["error"], r.headers["k2-product-state"]) == (410, "retired", "retired"), path
+    assert lake.calls == []
+    assert client.get(SILVER).status_code == 401  # no key: 401, whatever the state
