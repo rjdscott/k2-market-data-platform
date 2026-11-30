@@ -247,7 +247,50 @@
         "from": "market-capture.kraken-instruments.bronze_pairs",
         "to": "market-capture.kraken-instruments.silver_listing"
       }
-    ]
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "market-capture.kraken-instruments.bronze_pairs",
+          "product": "market-capture.kraken-instruments",
+          "domain": "market-capture",
+          "relation": "lake.kraken_instruments.bronze_pairs",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "market-capture.kraken-instruments.silver_listing",
+          "product": "market-capture.kraken-instruments",
+          "domain": "market-capture",
+          "relation": "market_capture.kraken_instruments.silver_listing",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "market-capture.kraken-instruments.bronze_pairs",
+          "product": "market-capture.kraken-instruments",
+          "domain": "market-capture",
+          "relation": "lake.kraken_instruments.bronze_pairs",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "market-capture.kraken-instruments.silver_listing",
+          "product": "market-capture.kraken-instruments",
+          "domain": "market-capture",
+          "relation": "market_capture.kraken_instruments.silver_listing",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }

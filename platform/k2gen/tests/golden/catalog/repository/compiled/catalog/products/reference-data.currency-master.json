@@ -153,7 +153,50 @@
         "from": "reference-data.currency-master.bronze_currencies",
         "to": "reference-data.currency-master.currency"
       }
-    ]
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "reference-data.currency-master.bronze_currencies",
+          "product": "reference-data.currency-master",
+          "domain": "reference-data",
+          "relation": "lake.currency_master.bronze_currencies",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "reference-data.currency-master.currency",
+          "product": "reference-data.currency-master",
+          "domain": "reference-data",
+          "relation": "reference_data.currency_master.currency",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "reference-data.currency-master.bronze_currencies",
+          "product": "reference-data.currency-master",
+          "domain": "reference-data",
+          "relation": "lake.currency_master.bronze_currencies",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "reference-data.currency-master.currency",
+          "product": "reference-data.currency-master",
+          "domain": "reference-data",
+          "relation": "reference_data.currency_master.currency",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }

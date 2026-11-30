@@ -541,7 +541,82 @@
         "from": "market-capture.kraken-trades.silver_trade",
         "to": "market-capture.kraken-trades.silver_trade_rejected"
       }
-    ]
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "market-capture.kraken-trades.bronze_trade",
+          "product": "market-capture.kraken-trades",
+          "domain": "market-capture",
+          "relation": "lake.kraken_trades.bronze_trade",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "market-capture.kraken-trades.silver_trade",
+          "product": "market-capture.kraken-trades",
+          "domain": "market-capture",
+          "relation": "market_capture.kraken_trades.silver_trade",
+          "layer": "silver",
+          "build": "dbt"
+        },
+        {
+          "id": "market-capture.kraken-trades.silver_trade_rejected",
+          "product": "market-capture.kraken-trades",
+          "domain": "market-capture",
+          "relation": "market_capture.kraken_trades.silver_trade_rejected",
+          "layer": "silver",
+          "build": "dbt"
+        },
+        {
+          "id": "market-capture.kraken-trades.silver_trade_unresolved",
+          "product": "market-capture.kraken-trades",
+          "domain": "market-capture",
+          "relation": "market_capture.kraken_trades.silver_trade_unresolved",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "market-capture.kraken-trades.bronze_trade",
+          "product": "market-capture.kraken-trades",
+          "domain": "market-capture",
+          "relation": "lake.kraken_trades.bronze_trade",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "market-capture.kraken-trades.silver_trade",
+          "product": "market-capture.kraken-trades",
+          "domain": "market-capture",
+          "relation": "market_capture.kraken_trades.silver_trade",
+          "layer": "silver",
+          "build": "dbt"
+        },
+        {
+          "id": "market-capture.kraken-trades.silver_trade_rejected",
+          "product": "market-capture.kraken-trades",
+          "domain": "market-capture",
+          "relation": "market_capture.kraken_trades.silver_trade_rejected",
+          "layer": "silver",
+          "build": "dbt"
+        },
+        {
+          "id": "market-capture.kraken-trades.silver_trade_unresolved",
+          "product": "market-capture.kraken-trades",
+          "domain": "market-capture",
+          "relation": "market_capture.kraken_trades.silver_trade_unresolved",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }

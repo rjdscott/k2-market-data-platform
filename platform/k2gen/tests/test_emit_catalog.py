@@ -239,6 +239,74 @@ def test_an_input_no_contract_declares_is_refused() -> None:
         catalog.emit(loaded(edited({f"{DAILY}/product.odps.yaml": stray})))
 
 
+# --- The dbt manifest's model edges (I-4, B1-C1) ---------------------------------------------
+
+SILVER_NODE, GOLD_NODE = "model.k2.station_readings__silver_readings", "model.k2.daily_load__gold_daily_load"
+SILVER_ID, GOLD_ID = "sensor-net.station-readings.silver_readings", "ops-insight.daily-load.gold_daily_load"
+
+
+def manifest(m: Model, parents: dict[str, list[str]]) -> dict[str, Any]:
+    """A manifest in dbt parse's shape (checked on dbt 1.12.7: raw_code is the file stripped): a
+    node per dbt model of `m` and the nodes dbt adds beside them, and `parents` as its parent_map."""
+    nodes: dict[str, Any] = {f"model.k2.{model.dbt_model(p.name, t.name)}": {"resource_type": "model", "raw_code": p.models[f"{t.name}.sql"].strip()}
+                             for p in m.products for t in p.tables if t.build.kind == "dbt"}
+    nodes |= {"seed.k2.daily_load__stations": {"resource_type": "seed"}, "test.k2.not_null_x.1": {"resource_type": "test"}}
+    return {"metadata": {"project_name": "k2"}, "nodes": nodes, "sources": {}, "macros": {}, "parent_map": parents}
+
+
+def model_kinds(doc: Any) -> list[tuple[str, str]]:
+    return [(e["from"], e["to"]) for side in ("up", "down") for e in doc["lineage"][side]["edges"] if e["kind"] == "model"]
+
+
+def test_without_a_manifest_no_model_edge_is_compiled() -> None:
+    for path, text in catalog.emit(loaded(good())).items():
+        if path != model.CATALOG_INDEX:
+            doc = json.loads(text)
+            assert doc["lineage"]["modelEdges"] == "notCompiled" and model_kinds(doc) == [], path
+
+
+def test_the_manifest_s_edges_between_two_contract_models_only_sorted() -> None:
+    m = loaded(good())
+    # every kind of parent dbt lists: a source, a seed, a test, a macro, and another model of the set
+    parents = {GOLD_NODE: ["source.k2.station_readings.silver_readings", "seed.k2.daily_load__stations", SILVER_NODE,
+                           "macro.k2.k2_input", "test.k2.not_null_x.1"],
+               SILVER_NODE: ["source.k2.station_readings.bronze_readings"], "test.k2.not_null_x.1": [GOLD_NODE]}
+    assert catalog.model_edges(m, manifest(m, parents)) == [(SILVER_ID, GOLD_ID)]
+    both = {SILVER_NODE: [GOLD_NODE], GOLD_NODE: [SILVER_NODE]}  # listed child-first, in the wrong order
+    assert catalog.model_edges(m, manifest(m, both)) == [(GOLD_ID, SILVER_ID), (SILVER_ID, GOLD_ID)]
+
+    docs = catalog.with_manifest(m, manifest(m, parents))
+    daily, station = (json.loads(docs[model.catalog_path(p)]) for p in ("ops-insight.daily-load", "sensor-net.station-readings"))
+    assert daily["lineage"]["modelEdges"] == station["lineage"]["modelEdges"] == "compiled"
+    assert model_kinds(daily) == [(SILVER_ID, GOLD_ID)]  # into its table: up
+    assert model_kinds(station) == [(SILVER_ID, GOLD_ID)]  # from its table: down
+    assert all(model.schema_errors(kind(p), json.loads(t)) == [] for p, t in docs.items())
+    assert {p: t for p, t in docs.items() if "modelEdges" not in t} == {model.CATALOG_INDEX: catalog.emit(m)[model.CATALOG_INDEX]}
+
+
+def test_the_manifest_s_edges_come_out_in_one_order_whatever_dbt_lists() -> None:
+    m = loaded(repository())
+    chain = [(f"model.k2.{model.dbt_model(p.name, t.name)}", t.contract_id) for p in m.products for t in p.tables if t.build.kind == "dbt"]
+    assert len(chain) >= 3, "the repository's dbt tables, so the order is tested over more than two edges"
+    parents = {child: [parent] for (parent, _), (child, _) in zip(chain[1:], chain[:-1], strict=True)}  # each table's parent the next
+    want = [(parent, child) for (_, parent), (_, child) in zip(chain[1:], chain[:-1], strict=True)]
+    assert catalog.model_edges(m, manifest(m, parents)) == sorted(want) != want
+
+
+@pytest.mark.parametrize(("change", "says"), [
+    (lambda d: d["nodes"].pop(SILVER_NODE), r"only in the set: \['model.k2.station_readings__silver_readings'\]"),
+    (lambda d: d["nodes"].update({"model.k2.daily_load__gone": {"raw_code": "select 1"}}), r"only in the manifest: \['model.k2.daily_load__gone'\]"),
+    (lambda d: d["nodes"][GOLD_NODE].update(raw_code="select 1"), "model.k2.daily_load__gold_daily_load parsed from other SQL"),
+    (lambda d: d.pop("parent_map"), "not a dbt manifest"),
+])
+def test_a_manifest_of_another_tree_is_refused(change: Callable[[Any], object], says: str) -> None:
+    m = loaded(good())
+    other = manifest(m, {})
+    change(other)
+    with pytest.raises(ValueError, match=says):
+        catalog.with_manifest(m, other)
+
+
 def regenerate(root: Path) -> None:
     for out, documents in ((GOLDEN, good()), (REPOSITORY, repository(root))):
         if out == REPOSITORY and not any(model.document_kind(p) == "product" for p in documents):

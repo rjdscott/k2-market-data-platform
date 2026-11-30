@@ -180,7 +180,34 @@
         "relation": null
       }
     ],
-    "edges": []
+    "edges": [],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "market-analytics.hot-gold.trades",
+          "product": "market-analytics.hot-gold",
+          "domain": "market-analytics",
+          "relation": null,
+          "layer": "gold",
+          "build": "serving"
+        }
+      ],
+      "edges": []
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "market-analytics.hot-gold.trades",
+          "product": "market-analytics.hot-gold",
+          "domain": "market-analytics",
+          "relation": null,
+          "layer": "gold",
+          "build": "serving"
+        }
+      ],
+      "edges": []
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }

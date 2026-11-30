@@ -67,7 +67,34 @@
         "relation": "reference_data.calendars.target_days"
       }
     ],
-    "edges": []
+    "edges": [],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "reference-data.calendars.target_days",
+          "product": "reference-data.calendars",
+          "domain": "reference-data",
+          "relation": "reference_data.calendars.target_days",
+          "layer": "gold",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "reference-data.calendars.target_days",
+          "product": "reference-data.calendars",
+          "domain": "reference-data",
+          "relation": "reference_data.calendars.target_days",
+          "layer": "gold",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }

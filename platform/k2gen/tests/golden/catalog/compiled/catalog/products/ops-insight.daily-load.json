@@ -119,7 +119,34 @@
         "from": "sensor-net.station-readings.silver_readings",
         "to": "ops-insight.daily-load.gold_daily_load"
       }
-    ]
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "ops-insight.daily-load.gold_daily_load",
+          "product": "ops-insight.daily-load",
+          "domain": "ops-insight",
+          "relation": "ops_insight.daily_load.gold_daily_load",
+          "layer": "gold",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "ops-insight.daily-load.gold_daily_load",
+          "product": "ops-insight.daily-load",
+          "domain": "ops-insight",
+          "relation": "ops_insight.daily_load.gold_daily_load",
+          "layer": "gold",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }

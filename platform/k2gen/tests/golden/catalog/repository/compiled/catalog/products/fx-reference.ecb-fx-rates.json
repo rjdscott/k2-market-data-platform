@@ -260,7 +260,66 @@
         "from": "reference-data.calendars.target_days",
         "to": "fx-reference.ecb-fx-rates.gold_eur_rates_daily"
       }
-    ]
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "fx-reference.ecb-fx-rates.bronze_daily",
+          "product": "fx-reference.ecb-fx-rates",
+          "domain": "fx-reference",
+          "relation": "lake.ecb_fx_rates.bronze_daily",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "product": "fx-reference.ecb-fx-rates",
+          "domain": "fx-reference",
+          "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "fx-reference.ecb-fx-rates.silver_rates",
+          "product": "fx-reference.ecb-fx-rates",
+          "domain": "fx-reference",
+          "relation": "fx_reference.ecb_fx_rates.silver_rates",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "fx-reference.ecb-fx-rates.bronze_daily",
+          "product": "fx-reference.ecb-fx-rates",
+          "domain": "fx-reference",
+          "relation": "lake.ecb_fx_rates.bronze_daily",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "product": "fx-reference.ecb-fx-rates",
+          "domain": "fx-reference",
+          "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "fx-reference.ecb-fx-rates.silver_rates",
+          "product": "fx-reference.ecb-fx-rates",
+          "domain": "fx-reference",
+          "relation": "fx_reference.ecb_fx_rates.silver_rates",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }

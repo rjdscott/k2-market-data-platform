@@ -120,7 +120,34 @@
         "relation": "governance.access_canary.events"
       }
     ],
-    "edges": []
+    "edges": [],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "governance.access-canary.events",
+          "product": "governance.access-canary",
+          "domain": "governance",
+          "relation": "governance.access_canary.events",
+          "layer": "mart",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "governance.access-canary.events",
+          "product": "governance.access-canary",
+          "domain": "governance",
+          "relation": "governance.access_canary.events",
+          "layer": "mart",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }

@@ -258,7 +258,34 @@
         "from": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
         "to": "market-analytics.candles-eur.ohlcv_1d_eur"
       }
-    ]
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "market-analytics.candles-eur.ohlcv_1d_eur",
+          "product": "market-analytics.candles-eur",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles_eur.ohlcv_1d_eur",
+          "layer": "gold",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "market-analytics.candles-eur.ohlcv_1d_eur",
+          "product": "market-analytics.candles-eur",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles_eur.ohlcv_1d_eur",
+          "layer": "gold",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }

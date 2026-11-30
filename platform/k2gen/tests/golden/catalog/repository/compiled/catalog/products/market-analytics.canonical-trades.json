@@ -177,7 +177,34 @@
         "from": "market-capture.kraken-trades.silver_trade",
         "to": "market-analytics.canonical-trades.trades"
       }
-    ]
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "market-analytics.canonical-trades.trades",
+          "product": "market-analytics.canonical-trades",
+          "domain": "market-analytics",
+          "relation": "market_analytics.canonical_trades.trades",
+          "layer": "gold",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "market-analytics.canonical-trades.trades",
+          "product": "market-analytics.canonical-trades",
+          "domain": "market-analytics",
+          "relation": "market_analytics.canonical_trades.trades",
+          "layer": "gold",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }

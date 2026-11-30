@@ -603,7 +603,98 @@
         "from": "reference-data.currency-master.currency",
         "to": "reference-data.security-master.asset"
       }
-    ]
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "reference-data.security-master.asset",
+          "product": "reference-data.security-master",
+          "domain": "reference-data",
+          "relation": "reference_data.security_master.asset",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "reference-data.security-master.instrument",
+          "product": "reference-data.security-master",
+          "domain": "reference-data",
+          "relation": "reference_data.security_master.instrument",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "reference-data.security-master.venue_symbol",
+          "product": "reference-data.security-master",
+          "domain": "reference-data",
+          "relation": "reference_data.security_master.venue_symbol",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "reference-data.security-master.venue_symbol_claim",
+          "product": "reference-data.security-master",
+          "domain": "reference-data",
+          "relation": "reference_data.security_master.venue_symbol_claim",
+          "layer": "silver",
+          "build": "dbt"
+        },
+        {
+          "id": "reference-data.security-master.venue_symbol_held",
+          "product": "reference-data.security-master",
+          "domain": "reference-data",
+          "relation": "reference_data.security_master.venue_symbol_held",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "reference-data.security-master.asset",
+          "product": "reference-data.security-master",
+          "domain": "reference-data",
+          "relation": "reference_data.security_master.asset",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "reference-data.security-master.instrument",
+          "product": "reference-data.security-master",
+          "domain": "reference-data",
+          "relation": "reference_data.security_master.instrument",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "reference-data.security-master.venue_symbol",
+          "product": "reference-data.security-master",
+          "domain": "reference-data",
+          "relation": "reference_data.security_master.venue_symbol",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "reference-data.security-master.venue_symbol_claim",
+          "product": "reference-data.security-master",
+          "domain": "reference-data",
+          "relation": "reference_data.security_master.venue_symbol_claim",
+          "layer": "silver",
+          "build": "dbt"
+        },
+        {
+          "id": "reference-data.security-master.venue_symbol_held",
+          "product": "reference-data.security-master",
+          "domain": "reference-data",
+          "relation": "reference_data.security_master.venue_symbol_held",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }

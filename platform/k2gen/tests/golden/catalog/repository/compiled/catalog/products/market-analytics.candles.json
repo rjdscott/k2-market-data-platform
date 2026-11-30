@@ -657,7 +657,82 @@
         "from": "market-analytics.canonical-trades.trades",
         "to": "market-analytics.candles.ohlcv_1d"
       }
-    ]
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "market-analytics.candles.ohlcv_1d",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_1d",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles.ohlcv_1h",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_1h",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles.ohlcv_1m",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_1m",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles.ohlcv_5m",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_5m",
+          "layer": "gold",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "market-analytics.candles.ohlcv_1d",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_1d",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles.ohlcv_1h",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_1h",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles.ohlcv_1m",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_1m",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles.ohlcv_5m",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_5m",
+          "layer": "gold",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }

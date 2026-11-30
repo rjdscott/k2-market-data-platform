@@ -255,7 +255,50 @@
         "from": "sensor-net.station-readings.bronze_readings",
         "to": "sensor-net.station-readings.silver_readings"
       }
-    ]
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "sensor-net.station-readings.bronze_readings",
+          "product": "sensor-net.station-readings",
+          "domain": "sensor-net",
+          "relation": "lake.station_readings.bronze_readings",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "sensor-net.station-readings.silver_readings",
+          "product": "sensor-net.station-readings",
+          "domain": "sensor-net",
+          "relation": "sensor_net.station_readings.silver_readings",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "sensor-net.station-readings.bronze_readings",
+          "product": "sensor-net.station-readings",
+          "domain": "sensor-net",
+          "relation": "lake.station_readings.bronze_readings",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "sensor-net.station-readings.silver_readings",
+          "product": "sensor-net.station-readings",
+          "domain": "sensor-net",
+          "relation": "sensor_net.station_readings.silver_readings",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": []
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }
