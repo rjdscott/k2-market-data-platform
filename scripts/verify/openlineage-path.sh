@@ -359,7 +359,113 @@ try:
     except TimeoutError:
         print(api("GET", "importErrors")[1])
         raise
-    check(0, True, "the throwaway Airflow and Redpanda up, the five test DAGs parsed")
+    clean, facet = f"{TAG}_clean", f"{TAG}_facet"
+
+    # 1, 2, 3: one clean run and one with raising facets; then a sweep for their lagging events
+    c_rid, c_state, c_tasks, _ = run("clean")
+    names = sorted(p.split("/", 1)[1] for p in spool() if p.startswith("events/"))
+    print(f"  spool events/ after the clean run: {names}")
+    f_rid, f_state, f_tasks, _ = run("facet")
+    sweep()
+    events = topic()
+    mine = of(events, clean)
+    want = {(f"{clean}.{t}", k) for t in ("resolve", "fetch", "load", "build", "record") for k in ("START", "COMPLETE")}
+    want |= {(clean, "START"), (clean, "COMPLETE"), ("dbt-run-k2", "START"), ("dbt-run-k2", "COMPLETE")}
+    got = {(e["job"]["name"], e.get("eventType")) for e in mine}
+    bad = invalid(mine)
+    fetch_in = [(d["namespace"], d["name"]) for e in of(mine, clean, "fetch") if e.get("eventType") == "COMPLETE" for d in e["inputs"]]
+    load_out = [(d["namespace"], d["name"]) for e in of(mine, clean, "load") if e.get("eventType") == "COMPLETE" for d in e["outputs"]]
+    build_out = [(d["namespace"], d["name"]) for e in of(mine, clean, "build") if e.get("eventType") == "COMPLETE" for d in e["outputs"]]
+    check(1, want <= got and not bad and names and all(NAME.fullmatch(n) for n in names if not n.startswith("dbt-"))
+          and len(fetch_in) == 1 and fetch_in[0][0] == "https://data.example.org"
+          and re.fullmatch(r"/readings/\d{4}-\d\d-\d\d\.csv", fetch_in[0][1])
+          and load_out == [("trino://trino:8443", "lake.olpath.bronze_rows")]
+          and build_out == [("trino://trino:8443", "olpath_build.fixture__base.silver_rows")],
+          "every task and the DAG run wrote START and COMPLETE, one file each, all valid against the 2-0-2 schema, with I-4's datasets",
+          f"missing {sorted(want - got)}, invalid {bad[:3]}, fetch {fetch_in}, load {load_out}, build {build_out}")
+    f_events = of(events, facet)
+    completes = {e["job"]["name"]: e for e in f_events if e.get("eventType") == "COMPLETE"}
+    check(2, f_state == "success" and f_tasks.get("load") == f_tasks.get("audit") == "success"
+          and f_tasks.get("record") == "success"
+          and all(not completes.get(f"{facet}.{t}", {"outputs": [1]})["outputs"] for t in ("load", "audit")),
+          "a facet raising inside or past the factory's method leaves its task and the run green, its COMPLETE written",
+          f"run {f_state}, tasks {f_tasks}, COMPLETE of {sorted(completes)}")
+    counts = {}
+    for e in events:
+        counts[ident(e)] = counts.get(ident(e), 0) + 1
+    twice = [i for i in map(ident, mine) if counts[i] > 1]
+    run_rows = {r["task"]: r for r in rows() if r["run_id"] == f"{clean}/{c_rid}"}
+    ids = {t: {e["run"]["runId"] for e in of(mine, clean, t)} for t in ("fetch", "load", "build")}
+    build_result = json.loads(run_rows.get("build", {}).get("detail") or "{}")
+    build_id = next(iter(ids["build"]), None)
+    dbt_parents = {((e["run"].get("facets") or {}).get("parent") or {}).get("run", {}).get("runId") for e in mine
+                   if e["job"]["name"] == "dbt-run-k2"}
+    left = [p for p in spool() if p.startswith("claimed/")]
+    check(3, c_state == "success" and c_tasks.get("record") == "success" and not twice and not left
+          and all(len(ids[t]) == 1 and run_rows.get(t, {}).get("openlineage_run_id") in ids[t] for t in ids)
+          and build_result.get("parent") == ["--openlineage-parent", f"k2/{clean}.build/{build_id}"] and dbt_parents == {build_id},
+          "record posts each event of the run once, each row carries its task's run id, build's parent is its own run",
+          f"run {c_state}, record {c_tasks.get('record')}, twice {twice[:2]}, claimed left {left[:3]}, "
+          f"rows {[(t, r.get('openlineage_run_id')) for t, r in run_rows.items()]}, events {ids}, parent {build_result.get('parent')}")
+
+    # 4: Redpanda frozen under a record, then a later record
+    sh("docker", "pause", RP)
+    try:
+        d_rid, d_state, d_tasks, _ = run("dead")
+    finally:
+        sh("docker", "unpause", RP)
+    held = [p for p in spool() if p.startswith(f"claimed/{TAG}_dead__")]
+    d_rows = [r for r in rows() if r["run_id"] == f"{TAG}_dead/{d_rid}"]
+    sweep()
+    later = topic()
+    d_ids = [ident(e) for e in of(later, f"{TAG}_dead", "load")]
+    still = [p for p in spool() if p.startswith(f"claimed/{TAG}_dead__")]
+    check(4, d_state == "success" and d_tasks.get("load") == "success" and d_tasks.get("record") == "failed"
+          and [r["task"] for r in d_rows] == ["load"] and held and not still
+          and len(d_ids) == 2 and len(set(d_ids)) == 2,
+          "a frozen proxy fails record after its rows, the run green, the files kept claimed and later posted once each",
+          f"run {d_state}, tasks {d_tasks}, rows {[r['task'] for r in d_rows]}, held {len(held)}, still {still}, load events {len(d_ids)}")
+
+    # 5: an event posted, found in the spool again, posted again with the same identity
+    again = next(e for e in later if e["job"]["name"] == f"{clean}.build" and e.get("eventType") == "COMPLETE")
+    sh("docker", "exec", "-i", AF, "sh", "-c", f"cat > {SPOOL}/events/airflow-repost.json && "
+       f"touch -d @$(( $(date +%s) - 120 )) {SPOOL}/events/airflow-repost.json", stdin=json.dumps(again))
+    sweep(settle=0)
+    copies = [e for e in topic() if ident(e) == ident(again)]
+    check(5, len(copies) == 2 and copies[0] == copies[1],
+          "a repost carries the same identity (job namespace, job name, run id, event type, event time): silver keeps one row",
+          f"{len(copies)} copies")
+
+    # 6: an unwritable spool, then the provider off
+    sh("docker", "exec", "-u", "0", AF, "chmod", "555", f"{SPOOL}/events")
+    try:
+        u_rid, u_state, u_tasks, _ = run("clean")
+    finally:
+        sh("docker", "exec", "-u", "0", AF, "chmod", "775", f"{SPOOL}/events")
+    u_rows = [r for r in rows() if r["run_id"] == f"{clean}/{u_rid}"]
+    _, _, _, cost_on = run("cost")
+    on = durations(cost_on)
+    subprocess.run(["docker", "compose", "-p", P, "-f", f"{S}/compose.yml", "up", "-d", "--quiet-pull", "airflow"],
+                   env={**os.environ, "OL_DISABLED": "True"}, capture_output=True, check=True)
+    wait("the api-server, the provider off", lambda: api("GET", "monitor/health")[0] == 200, 300)
+    before_files, before_topic = set(spool()), len(topic())
+    _, _, _, cost_off = run("cost")
+    off = durations(cost_off)
+    o_rid, o_state, o_tasks, _ = run("clean")
+    o_rows = [r for r in rows() if r["run_id"] == f"{clean}/{o_rid}"]
+    new_files = sorted(set(spool()) - before_files)
+    check(6, u_state == "success" and all(u_tasks.get(t) == "success" for t in ("fetch", "load", "build"))
+          and u_tasks.get("record") == "failed" and [r.get("openlineage_run_id") for r in u_rows] == [None] * 3
+          and o_state == "success" and o_tasks.get("record") == "success" and len(o_rows) == 3
+          and not any("openlineage_run_id" in r for r in o_rows) and not new_files and len(topic()) == before_topic,
+          "an unwritable spool fails no data task and the run stays green; off, no run id, no spool file, no post",
+          f"unwritable: run {u_state}, tasks {u_tasks}, ids {[r.get('openlineage_run_id') for r in u_rows]}; "
+          f"off: run {o_state}, record {o_tasks.get('record')}, rows {len(o_rows)}, new files {new_files[:3]}")
+    if on and off:
+        print(f"openlineage-path: cost per task {statistics.median(on) - statistics.median(off):+.3f} s "
+              f"(median on {statistics.median(on):.3f} s, off {statistics.median(off):.3f} s, n={len(on)} and {len(off)})")
+    else:
+        check(7, False, "cost per task measured", f"on {on}, off {off}")
 except Exception as e:  # a timeout or a refusal is a failed claim, not a crash
     check("-", False, f"run stopped: {type(e).__name__}: {e}")
 if failed:
