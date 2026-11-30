@@ -593,3 +593,18 @@ def test_refuses_a_landing_bucket_that_holds_a_warehouse(stack):
     out = run(stack, LANDING)
     assert out.returncode == 1 and "bucket k2-landing holds a lake warehouse" in out.stderr
     assert deletes(stack) == [] and not any("mirror" in c for c in calls(stack))
+
+
+@pytest.mark.parametrize("env, minio", [({}, "k2-minio"), ({"K2_MINIO_CONTAINER": "k2-rehearsal-minio-1"}, "k2-rehearsal-minio-1")])
+def test_the_stack_is_the_one_whose_minio_it_is_given(stack, env, minio):
+    # make demo-reset PROJECT=k2-rehearsal names the rehearsal's MinIO: its networks and mounts, never the live one's.
+    out = run(stack, "k2.spike", DRY_RUN="1", **env)
+    assert out.returncode == 0, out.stderr
+    asked = [c[-1] for c in calls(stack) if c[0] == "inspect"]
+    assert asked == [minio, minio]
+
+
+def test_a_malformed_minio_container_is_refused_before_any_call(stack):
+    out = run(stack, "k2.spike", K2_MINIO_CONTAINER="--help")
+    assert out.returncode == 2 and "is not a container name" in out.stderr
+    assert calls(stack) == []

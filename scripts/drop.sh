@@ -29,7 +29,9 @@
 #      object is left.
 # Every call to the stack runs in one throwaway container on its network: curl
 # for the catalog, mc for MinIO. The MinIO credential reaches that container as
-# one environment variable, never as an argument, and is never printed.
+# one environment variable, never as an argument, and is never printed. The stack
+# is the one whose MinIO container is $K2_MINIO_CONTAINER (default k2-minio, the
+# live one): `make demo-reset PROJECT=` names a rehearsal's (scripts/demo.py).
 # Restore and failures: docs/runbooks/drop-and-rebuild.md.
 set -euo pipefail
 set +x   # never trace: the MinIO credential is in this script's environment
@@ -72,6 +74,8 @@ else
 fi
 [[ $FLOOR_GIB =~ ^[0-9]+$ ]] || die "K2_BACKUP_MIN_FREE_GIB must be a whole number"
 [[ $WAIT_S =~ ^[0-9]+$ ]] || die "K2_DROP_PURGE_WAIT_S must be a whole number of seconds"
+MINIO_CONTAINER=${K2_MINIO_CONTAINER:-k2-minio}
+[[ $MINIO_CONTAINER =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || refuse "K2_MINIO_CONTAINER=$MINIO_CONTAINER is not a container name"
 
 # .env, one variable at a time in a subshell, as scripts/backup-lake.sh reads it.
 [ -f "$ROOT/.env" ] || die "no .env in $ROOT"
@@ -96,8 +100,8 @@ export MINIO_ROOT_USER MINIO_ROOT_PASSWORD
 MC_HOST_k2=$(python3 -c 'import os, urllib.parse as u; e = os.environ; print("http://%s:%s@minio:9000" % (u.quote(e["MINIO_ROOT_USER"], safe=""), u.quote(e["MINIO_ROOT_PASSWORD"], safe="")))')
 export MC_HOST_k2
 
-net=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' k2-minio 2>/dev/null) ||
-  die "k2-minio is not running"
+net=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$MINIO_CONTAINER" 2>/dev/null) ||
+  die "$MINIO_CONTAINER is not running"
 # The catalog's network, where both Lakekeeper and MinIO are (ADR-059 part 7); before
 # the cutover to releases Lakekeeper is on MinIO's only network.
 cat_net=$(grep -o '[^ ]*_k2-catalog' <<<"$net" || true)
@@ -106,7 +110,7 @@ net=${cat_net:-${net%% *}}
 while IFS= read -r src; do
   [ -n "$src" ] || continue
   case "$DIR/" in "$(realpath -m "$src")"/*) die "K2_BACKUP_DIR $DIR is inside MinIO's storage $src" ;; esac
-done < <(docker inspect -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' k2-minio)
+done < <(docker inspect -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$MINIO_CONTAINER")
 
 # All of the logic that reads JSON, in one place: python3 -c "$PY" <command> ...
 PY=$(cat <<'PY'
