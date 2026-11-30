@@ -1,7 +1,9 @@
-"""scripts/api_verify.py (W3-6a) against a k2-api faked over HTTP.
+"""scripts/api_verify.py (W3-6a, W3-6b) against a k2-api faked over HTTP and a Trino faked in process.
 
-The route lines pass on an API that answers as the release says and fail on a wrong state header
-or a route that is not there. The checks need
+The plant puts a retired fixture in a scratch copy and leaves the release as it was; the route lines
+pass on an API that answers as the release says and fail on a retired product served 200, a wrong
+state header or a route that is not there; a cursor walk follows `next` to null and fails on a
+skipped row or a page short of its limit with a next. The checks need
 k2gen's model, so the module reruns itself in platform/k2gen's locked environment, as
 tests/test_deploy.py does.
 """
@@ -35,12 +37,16 @@ else:
     import urllib.parse
 
     sys.path.insert(0, str(ROOT / "scripts"))
+    import access_verify as av
     import api_verify as apv
 
     ID = "v3.0.0-test-0123456789ab"
     CANARY = "governance.access-canary"
     REL = "governance.access_canary.events"
+    PATH = "/v1/data/governance/access-canary/events"
     KEY = "k2_key-of-the-test-0123456789"
+    COLS = [("id", "bigint"), ("region", "varchar"), ("note", "varchar")]
+    SEED = [[1, "north", "n1"], [1, "south", "s1"], [2, "north", "n2"], [3, "north", "n3"], [4, "south", "s4"]]
 
     def release(root: Path) -> Path:
         """A release directory with what the checks read: its manifest and its catalog, read-only as a sealed one is."""
@@ -48,7 +54,7 @@ else:
         (r / "compiled/catalog/products").mkdir(parents=True)
         (r / "manifest.json").write_text(json.dumps({"release": ID}))
         cols = [{"name": n, "type": t, "required": True, "primaryKey": n != "note",
-                 **({"primaryKeyPosition": 1 + (n == "region")} if n != "note" else {})} for n, t in (("id", "bigint"), ("region", "varchar"), ("note", "varchar"))]
+                 **({"primaryKeyPosition": 1 + (n == "region")} if n != "note" else {})} for n, t in COLS]
         doc = {"id": CANARY, "name": "access-canary", "domain": "governance", "status": "active",
                "outputs": [{"contractId": f"{CANARY}.events", "relation": REL, "columns": cols}]}
         (r / f"compiled/catalog/products/{CANARY}.json").write_text(json.dumps(doc))
@@ -94,6 +100,33 @@ else:
         yield fake
         fake.server.shutdown()
 
+    class FakeTrino:
+        """Every statement answers `rows` in COLS; records (user, sql)."""
+
+        def __init__(self, rows: list[list[object]]) -> None:
+            self.rows, self.seen = rows, []
+
+        def run(self, user, sql, session=None, as_user=None, zone=None):
+            self.seen.append((user, sql))
+            return av.Answer(rows=self.rows, columns=COLS)
+
+    # ---- the plant --------------------------------------------------------------------------------
+
+    def test_the_plant_puts_a_retired_fixture_in_a_scratch_copy_and_leaves_the_release(tmp_path):
+        r = release(tmp_path / "releases")
+        before = {p: p.read_bytes() for p in r.rglob("*") if p.is_file()}
+        out = apv.plant(r, tmp_path / "scratch")
+        assert out == tmp_path / "scratch" / ID and {p: p.read_bytes() for p in r.rglob("*") if p.is_file()} == before
+        index = json.loads((out / apv.INDEX).read_text())["products"]
+        fixture = f"governance.{apv.FIXTURE}"
+        assert [e["id"] for e in index] == [CANARY, fixture] and index[1]["status"] == "retired"
+        doc = json.loads((out / f"compiled/catalog/products/{fixture}.json").read_text())
+        assert doc["id"] == fixture and doc["status"] == "retired" and doc["lifecycleChange"]["since"]
+        assert doc["outputs"][0]["contractId"] == f"{fixture}.events" and doc["outputs"][0]["relation"] is None
+        assert av.route(out, REL) == (PATH, ["id", "region"])  # a row's route stays the real product's
+        with pytest.raises(SystemExit, match="never be a real one"):
+            apv.plant(out, tmp_path / "again")
+
     # ---- routes -----------------------------------------------------------------------------------
 
     def k2api(rel: Path, wrong: str = ""):
@@ -132,20 +165,22 @@ else:
         return answer
 
     def test_the_routes_pass_on_an_api_that_answers_as_the_release_says(api, tmp_path):
-        rel = release(tmp_path / "releases")
+        rel = apv.plant(release(tmp_path / "releases"), tmp_path / "scratch")
         api.answer = k2api(rel)
         asked: set[str] = set()
         lines, served = apv.routes(rel, KEY, asked)
-        assert [v for _, v, _ in lines] == ["PASS"] * 7, lines
-        assert sorted(set(served) - asked) == [apv.DATA]  # the rows' REST legs ask that one
-        assert ("/v1/lineage/access-canary", {"direction": "down"}) in api.seen
+        assert [v for _, v, _ in lines] == ["PASS"] * 8, lines
+        assert sorted(served) == sorted(asked)  # the retired product's data route asked too
+        assert ("/v1/lineage/retired-fixture", {"direction": "down"}) in api.seen
 
     @pytest.mark.parametrize("wrong,line,says", [
+        ("retired-200", "GET /v1/products/{domain}/{product}", "expected 410"),
+        ("retired-error", "GET /v1/products/{domain}/{product}", "without error `retired`"),
         ("state", "GET /v1/products/{domain}/{product}", "K2-Product-State None"),
         ("lineage", "GET /v1/lineage/{product}", "expected 200"),
         ("unasked", None, None)])
     def test_a_route_answering_otherwise_fails_its_line(api, tmp_path, wrong, line, says):
-        rel = release(tmp_path / "releases")
+        rel = apv.plant(release(tmp_path / "releases"), tmp_path / "scratch")
         api.answer = k2api(rel, wrong)
         asked: set[str] = set()
         lines, served = apv.routes(rel, KEY, asked)
@@ -154,3 +189,35 @@ else:
             return
         (verdict, why), = [(v, w) for what, v, w in lines if what == line]
         assert verdict == "FAIL" and says in why, why
+
+    # ---- the cursor walk --------------------------------------------------------------------------
+
+    def pages(rows: list[list[object]], skip: int = 0, full_next: bool = False):
+        """The data route paging `rows` by an offset cursor; `skip` rows lost between pages, or a next on every page."""
+        def answer(path, query, auth):
+            if "as_of" in query:
+                return 400, {}, {"error": "bad_as_of", "message": "m"}
+            at, limit = int(query.get("cursor", 0)), int(query["limit"])
+            page = rows[at:at + limit]
+            more = at + limit < len(rows) or full_next
+            return 200, {}, {"rows": [dict(zip([c for c, _ in COLS], r)) for r in page],
+                             "next": str(at + limit + skip) if more else None}
+        return answer
+
+    def test_a_cursor_walk_follows_next_to_null_and_matches_sql_in_key_order(api):
+        api.answer = pages(SEED)
+        trino = FakeTrino(SEED)
+        ok, why = apv.walk(trino, "p.canary-full", REL, PATH, ["id", "region"], KEY)
+        assert ok and "3 page(s) of limit 2" in why, why
+        assert trino.seen == [("p.canary-full", 'SELECT * FROM "governance"."access_canary"."events" ORDER BY "id", "region"')]
+        assert [q.get("cursor") for _, q in api.seen] == [None, "2", "4"] and {q["limit"] for _, q in api.seen} == {"2"}
+
+    @pytest.mark.parametrize("answer,says", [
+        (pages(SEED, skip=1), "not SQL's 5 in key order"),
+        (pages(SEED[::-1]), "not SQL's 5 in key order"),  # every row, out of order
+        (pages(SEED, full_next=True), "with a next"),
+        (lambda p, q, a: (422, {}, {"error": "result_too_large", "message": "m"}), "result_too_large")])
+    def test_a_walk_that_loses_a_row_or_never_ends_fails(api, answer, says):
+        api.answer = answer
+        ok, why = apv.walk(FakeTrino(SEED), "p.canary-full", REL, PATH, ["id", "region"], KEY)
+        assert not ok and says in why, why

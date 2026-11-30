@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""api-verify (plan 007, step W3-6a): a RUNNING k2-api answers every route of its own
+"""api-verify (plan 007, steps W3-6a and W3-6b): a RUNNING k2-api answers every route of its own
 OpenAPI document, and its data route agrees with SQL, as I-5 (docs/development/phase-001-interfaces.md,
 "REST complete") freezes it.
 
     api_verify.py run   --release <dir> --scope release|live [--env <env.json>]
+    api_verify.py plant <release dir> <scratch dir>
 
 Each check prints `PASS|FAIL|SKIP <n> <what>: <evidence>`, and the last line is
 `api-verify: <p> PASS, <f> FAIL, <s> SKIP`. Exit 0 when none failed and one passed, 1 otherwise,
@@ -17,6 +18,11 @@ suite's (scripts/access_verify.py connect), whose REST leg this imports and neve
   too. Every path the served document lists must have been asked, the data route by the rows below.
 - Every `via: rest` row of the release's expectations: its REST leg, access_verify.rest, equal to
   SQL as the same principal, skipped live as the access suite skips it.
+- A retired product: in a release run there must be one, which `plant` puts in a scratch copy of
+  the release (a copy of the first product's catalog document named FIXTURE, never a real product).
+- A cursor walk, for each `via: rest` read row asserting rows whose output declares a key with
+  every column required: about three pages, each `next` taken until null, the rows in order equal
+  to SQL's `ORDER BY` the key, as the same principal.
 """
 
 from __future__ import annotations
@@ -25,6 +31,7 @@ import argparse
 import http.client
 import json
 import os
+import shutil
 import sys
 import urllib.error
 import urllib.parse
@@ -38,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import access_verify as av  # noqa: E402  (imports k2gen only inside its functions)
 
 INDEX = "compiled/catalog/index.json"  # k2gen.model.CATALOG_INDEX
+FIXTURE = "retired-fixture"  # the planted product's name: no contract may declare it
 STATE = "K2-Product-State"
 DATA = "/v1/data/{domain}/{product}/{table}"
 
@@ -70,6 +78,34 @@ def said(status: int, raw: bytes) -> str:
     doc = body(raw)
     doc = doc if isinstance(doc, dict) else {}
     return av.said(status, {"error": doc.get("error", ""), "message": doc.get("message", "")})
+
+
+# ---- the plant: a retired product in a scratch copy ----------------------------------------------
+
+def plant(release: Path, into: Path) -> Path:
+    """`release` copied to <into>/<its id> (k2-api serves a directory named as its manifest says),
+    its catalog holding one product more: the first product's document as FIXTURE, retired."""
+    out = into / release.name
+    shutil.copytree(release, out, symlinks=True)
+    index_file, products = out / INDEX, out / "compiled/catalog/products"
+    index = json.loads(index_file.read_text())
+    first = index["products"][0]
+    pid = f"{first['domain']}.{FIXTURE}"
+    if any(FIXTURE in (e["id"], e["name"]) or e["id"] == pid for e in index["products"]):
+        raise SystemExit(f"api-verify: {pid} is a product of the release; the fixture must never be a real one")
+    doc = json.loads((products / f"{first['id']}.json").read_text())
+    doc |= {"id": pid, "name": FIXTURE, "status": "retired",
+            "lifecycleChange": {"since": "2026-01-01", "reason": "api-verify's planted fixture, never a real product",
+                                "decision": "ADR-056"}}
+    for o in doc["outputs"]:  # no relation: no row's route (av.route) can be the fixture's
+        o["contractId"], o["relation"] = pid + o["contractId"].removeprefix(first["id"]), None
+    index["products"] = sorted([*index["products"], {**first, "id": pid, "name": FIXTURE, "status": "retired"}],
+                               key=lambda e: e["id"])
+    for f in (products, index_file):  # a sealed release is read-only
+        f.chmod(f.stat().st_mode | 0o200)
+    (products / f"{pid}.json").write_text(json.dumps(doc, indent=2) + "\n")
+    index_file.write_text(json.dumps(index, indent=2) + "\n")
+    return out
 
 
 # ---- routes (W3-6a) -------------------------------------------------------------------------------
@@ -155,9 +191,52 @@ def routes(release: Path, key: str | None, asked: set[str]) -> tuple[list[tuple[
     return out, served
 
 
+# ---- a cursor walk (W3-6b) ------------------------------------------------------------------------
+
+def rows_of(sql: Any) -> tuple[dict[str, str], list[tuple[Any, ...]]]:
+    """SQL's column types and its rows in one form (av.norm), in SQL's order."""
+    types = dict(sql.columns)
+    return types, [tuple(av.norm(types[c], v) for c, v in zip(types, r, strict=True)) for r in sql.rows]
+
+
+def rest_rows(types: dict[str, str], rows: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    """k2-api's rows in SQL's column order and form; a column it left out reads None."""
+    return [tuple(av.norm(t, r.get(c)) for c, t in types.items()) for r in rows]
+
+
+def walk(trino: Any, principal: str, relation: str, path: str, pk: list[str], key: str) -> tuple[bool, str]:
+    """Every page by `next` until null, against SQL's rows ordered by the key."""
+    from k2gen import model
+    sql = trino.run(principal, f"SELECT * FROM {model.quote_relation(relation)} ORDER BY "
+                    + ", ".join(model.quote_ident(k) for k in pk), zone="UTC")
+    if sql.error:
+        return False, f"the SQL read to compare with: {sql.says()}"
+    types, want = rows_of(sql)
+    if len(want) < 2:
+        return False, f"SQL reads {len(want)} row(s): too few to walk"
+    limit = -(-len(want) // 3)  # about three pages
+    got: list[tuple[Any, ...]] = []
+    cursor, pages = None, 0
+    while True:
+        st, _, raw = get(path, key, {"limit": str(limit)} | ({"cursor": cursor} if cursor else {}))
+        if st != 200:
+            return False, f"page {pages + 1}: expected 200, {said(st, raw)}"
+        doc, pages = body(raw), pages + 1
+        got += rest_rows(types, doc.get("rows", []))
+        cursor = doc.get("next")
+        if cursor is None:
+            break
+        if len(doc.get("rows", [])) != limit or pages > len(want):
+            return False, f"page {pages}: {len(doc.get('rows', []))} row(s) of limit {limit} with a next"
+    if got != want:
+        return False, f"{pages} page(s) of limit {limit}: {len(got)} row(s), not SQL's {len(want)} in key order"
+    return True, f"{pages} page(s) of limit {limit}, next null on the last: {len(got)} row(s), SQL's in key order"
+
+
 # ---- the run --------------------------------------------------------------------------------------
 
 def run(release: Path, scope: str, env_file: Path | None) -> int:
+    from k2gen import model
     m = av.load(release)
     trino, env = av.connect(env_file)
     st, _, raw = get("/healthz")
@@ -182,6 +261,16 @@ def run(release: Path, scope: str, env_file: Path | None) -> int:
     lines, served = routes(release, next(iter(keys.values()), None), asked)
     for line in lines:
         say(*line)
+    retired = [e["id"] for e, _ in products(release) if e["status"] == "retired"]
+    if retired:
+        say("a retired product answers 410", "PASS", f"{', '.join(retired)}: the route lines above hold it")
+    elif scope == "release":
+        say("a retired product answers 410", "FAIL", "no retired product in the release: make api-verify plants one in its scratch copy")
+    else:
+        say("a retired product answers 410", "SKIP", "the live release retires none; the release run plants one")
+
+    walks: list[tuple[int, Any, str, list[str], str]] = []
+    outputs = {o["relation"]: o for _, doc in products(release) for o in doc["outputs"]}
     for n, e in rest_expectations:
         plan = dict(av.legs(e, m, scope, env))
         if skip := plan.get("rest", plan.get("row")):
@@ -189,6 +278,17 @@ def run(release: Path, scope: str, env_file: Path | None) -> int:
             continue
         say(f"row {n:02d} {e.principal} {e.table} through REST", *av.rest(trino, env, release, e))
         asked.add(DATA)
+        found, out = av.route(release, e.table), outputs.get(e.table)
+        keyed = found and found[1] and all(c["required"] for c in out["columns"] if c["primaryKey"])
+        if isinstance(e, model.TableExpectation) and av.asserts_rows(e) and keyed and e.principal in keys:
+            walks.append((n, e, *found, keys[e.principal]))
+
+    if not walks:
+        say("a cursor walk", "FAIL" if scope == "release" else "SKIP",
+            "no `via: rest` read row asserting rows over an output with a declared key ran")
+    for n, e, path, pk, key in walks:
+        ok, why = walk(trino, e.principal, e.table, path, pk, key)
+        say(f"row {n:02d} {e.principal} walks {e.table} by cursor", "PASS" if ok else "FAIL", why)
 
     missing = [s for s in served if s not in asked]
     say("every path of the served document asked", "FAIL" if missing or not served else "PASS",
@@ -207,7 +307,13 @@ def main(argv: list[str]) -> int:
     r.add_argument("--release", required=True, type=Path)
     r.add_argument("--scope", required=True, choices=("release", "live"))
     r.add_argument("--env", type=Path, help="a throwaway lake's env.json (scope release)")
+    p = sub.add_parser("plant", help="a scratch copy of a release with a retired fixture product")
+    p.add_argument("release", type=Path)
+    p.add_argument("into", type=Path)
     a = ap.parse_args(argv)
+    if a.cmd == "plant":
+        print(f"api-verify: {plant(a.release.resolve(), a.into)}: a scratch copy holding the retired {FIXTURE}")
+        return 0
     if a.scope == "release" and not a.env:
         ap.error("scope release runs on a throwaway lake: --env <its env.json>")
     return run(a.release.resolve(), a.scope, a.env)
