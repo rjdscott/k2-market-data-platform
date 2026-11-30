@@ -82,23 +82,25 @@ expectations:
   # readers (h1.20, h1.23, h1.24).
   - {principal: p.canary-full, sql: "SELECT * FROM governance.access_canary.events FOR VERSION AS OF 1", expect: error}
   - {principal: p.canary-full, sql: "SELECT * FROM governance.access_canary.events FOR TIMESTAMP AS OF current_timestamp - INTERVAL '1' SECOND", expect: error}
-  - {principal: p.canary-full, sql: "SELECT * FROM governance.access_canary.events__asof_4 FOR VERSION AS OF 1", expect: error}
-  - {principal: p.canary-full, sql: "SELECT * FROM governance.access_canary.events__asof_4 FOR TIMESTAMP AS OF current_timestamp - INTERVAL '1' SECOND", expect: error}
-  # One day slot's view (I-9, slot 4: the slot of the UTC day the soak's deploy lands on, so live
-  # holds it from that day; any slot from the eighth day on), read by each reader under the reader
+  - {principal: p.canary-full, sql: "SELECT * FROM governance.access_canary.events__asof_newest FOR VERSION AS OF 1", expect: error}
+  - {principal: p.canary-full, sql: "SELECT * FROM governance.access_canary.events__asof_newest FOR TIMESTAMP AS OF current_timestamp - INTERVAL '1' SECOND", expect: error}
+  # The newest day slot's view (I-9): `__asof_newest` and `'asof_newest'` stand for the slot of the
+  # newest marker the canary's base holds within eight days, which access-verify resolves at each run
+  # (model.SLOT_NEWEST), so these rows hold on any day, on the stack from the canary's first publish
+  # after a deploy. Read by each reader under the reader
   # view's policy as it stands at the read: whatever day the slot holds, the full reader the seed's
   # five rows, the scoped reader the north ones, the delayed reader at least the three a build makes
   # twenty minutes old or more (the slot's other two are as old as the slot) with note masked and
   # none younger than the delay. Its base by the slot's tag is refused as by `audited`, and the
   # slot view as every view to the pipeline's operator.
   - principal: p.canary-full
-    table: governance.access_canary.events__asof_4
+    table: governance.access_canary.events__asof_newest
     via: [sql]
     visible: [id, region, note, event_ts]
     mustNotAppear: "id NOT IN (1, 2, 3, 4, 5)"
     mustAppear: {where: "id IN (1, 2, 3, 4, 5)", minRows: 5}
   - principal: p.canary-delayed
-    table: governance.access_canary.events__asof_4
+    table: governance.access_canary.events__asof_newest
     via: [sql]
     visible: [id, region, note, event_ts]
     masked: [note]
@@ -106,13 +108,13 @@ expectations:
     mustNotAppear: "id NOT IN (1, 2, 3, 4, 5)"
     mustAppear: {where: "id IN (1, 2, 4)", minRows: 3}
   - principal: p.canary-scoped
-    table: governance.access_canary.events__asof_4
+    table: governance.access_canary.events__asof_newest
     via: [sql]
     visible: [id, region, note, event_ts]
     mustNotAppear: "id NOT IN (1, 2, 3)"
     mustAppear: {where: "id IN (1, 2, 3)", minRows: 3}
-  - {principal: p.canary-full, sql: "SELECT * FROM governance.access_canary__base.events FOR VERSION AS OF 'asof_4'", expect: denied}
-  - {principal: svc.platform, table: governance.access_canary.events__asof_4, denied: true}
+  - {principal: p.canary-full, sql: "SELECT * FROM governance.access_canary__base.events FOR VERSION AS OF 'asof_newest'", expect: denied}
+  - {principal: svc.platform, table: governance.access_canary.events__asof_newest, denied: true}
   - {principal: p.canary-full, sql: "SHOW STATS FOR governance.access_canary.events", expect: noBounds}
   - {principal: p.canary-delayed, sql: "SET SESSION governance.statistics_enabled = true", expect: denied}
   - {principal: p.canary-delayed, sql: "SELECT count(*) FROM governance.access_canary.events", session: {governance.statistics_enabled: "true"}, expect: denied}
