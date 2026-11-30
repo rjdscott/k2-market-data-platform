@@ -1191,3 +1191,173 @@ B1-J1) compiles with the Avro goldens unchanged; `tests/test_lake_kafka.py` (B1-
 audits JSON values, a non-UTF-8 value, a JSON array, a scalar and a null value, each of the last four
 failing `parses`; `kafka-path.sh` group `j` (B1-J3, W0-2) lands, stages, audits and publishes once,
 killed before and after the landing commit.
+
+## Lineage, 2026-11-30 (phases 006 and 007, step I-4)
+
+Frozen for B1-C1 to B1-C3, B1-L1 to B1-L10, B1-O1 and B1-O2, W2-1, W2-2 and W2-5b, from D4 and the
+breakdown's defaults. This step also changed the two frozen files it names:
+`contracts/schema/catalog-product.schema.json` (the closures) and `services/k2-api/openapi.yaml`
+(the route), with `tests/test_frozen_interfaces.py` holding both and
+`services/k2-api/tests/test_skeleton.py` serving every route but one marked `x-k2-unbuilt`.
+
+**The catalog document's additions** (`lineage`, additive; the existing `nodes` and `edges` keep
+their meaning, this product's declared edges, `platform/k2gen/k2gen/emit/catalog.py:146-151`):
+
+- `modelEdges`: `compiled` when `k2gen release` was given `--dbt-manifest <manifest.json>`,
+  `notCompiled` when not (CI, the spine's `release` stage); then the closures hold no `model` edge.
+- `up`, `down`: each `{nodes, edges}` (`#/$defs/closure`). `modelEdges`, `up` and `down` are all
+  present or all absent (`dependentRequired`); a release compiled before B1-C1 has none.
+- A node (`#/$defs/lineageNode`), every field required: `id` (contract id), `product`, `domain`,
+  `relation` (reader name, null for a build serving table), `layer` (`bronze`, `silver`, `gold`,
+  `mart`), `build` (`connector`, `dbt`, `platform`, `code`, `serving`), each as `outputs[]` states it.
+- An edge (`#/$defs/lineageEdge`), every field required: `from`, `to` (contract ids), `kind`:
+  `declared`, an output port's `inputContracts` entry to the port's table (today's edges);
+  `read`, each `k2_input` target a table's model reads, from the input's contract id to the table, as
+  `k2gen.checks.sql.model_reads` gives them (`platform/k2gen/k2gen/checks/sql.py:276`; an opaque
+  model reads every input port, as `checks/access.py` reads it); `model`, an edge of the dbt
+  manifest's `parent_map` whose parent and child are both models of contract tables
+  (`model.k2.<fence>__<table>`, `model.dbt_model`), seeds, tests, sources and macros left out.
+- **The graph and the closures.** The release's lineage graph is every product's edges of all three
+  kinds. `up` of product P is every edge whose `to` is one of P's tables or upstream of one (reaches
+  one along edges); `down`, every edge whose `from` is one of P's tables or downstream of one. Its
+  nodes are those edges' endpoints and P's own tables. Nodes sorted by `id`; edges sorted by
+  (`from`, `to`, `kind`), each triple once, so a declared edge also read appears twice, once per kind.
+- The manifest's edges only are kept, never the manifest (B1-C3: `make release` runs `dbt parse` in
+  the tag's dbt-runner image with `--network none`, as deploy's docs step does,
+  `scripts/deploy.py:1620-1626`), so one tag and one image set still compile to one release.
+
+**The route** (`openapi.yaml`, operation `getLineage`, built by W2-1):
+
+```text
+GET /v1/lineage/{product}?direction=up|down
+```
+
+`{product}` is the product's name alone (names are unique platform-wide, `model.py:351`), the
+`Product` parameter's pattern. No key; a key changes nothing. `direction` is required.
+
+| Status | `error` | When |
+|---|---|---|
+| 200 | | the closure, `Lineage` below |
+| 400 | `bad_direction` | `direction` absent, given twice, or not `up` or `down` |
+| 400 | `unknown_parameter` | any other query parameter |
+| 404 | `not_found` | no product of that name in the release, or the release's document has no closure (compiled before B1-C1) |
+| 410 | `retired` | the product is retired in the release (I-5; W3-1) |
+
+The 200 body, `components.schemas.Lineage`: `release` (the release id), `product` (its id),
+`direction`, `modelEdges`, `nodes` and `edges` (the document's `lineage.up` or `lineage.down` as
+compiled), and `facts`: null when the run-facts file below is absent, unreadable, not of its shape
+or `available` false; else `{"release", "generatedAt", "products"}`, the file's release and time and
+its `products` entries for the products among the nodes, as the file holds them. Facts from an
+earlier release (the window between a deploy and the site's rerun) are served with that release
+named, never hidden. Header `K2-Product-State` (I-5).
+
+**The run-facts file,** written by the catalog site (`k2site.py`, as `svc.catalog`, W2-5b) into each
+generated tree beside the pages, so at `/site/catalog/<tree>/run-facts.json`, served at
+`/catalog/run-facts.json`, read by k2-api from `/srv/k2-site/catalog/current/run-facts.json` through
+the same resolution `Site.tree` uses (`services/k2-api/k2api/app.py:71-76`, a `current` outside the
+site refused):
+
+```json
+{"schema": 1, "release": "<release id>", "generatedAt": "<UTC, Z>", "available": true,
+ "products": {"<product id>": {
+   "lastRun": {"runId": "<dag_id>/<run_id>", "at": "<UTC>", "ok": true, "failedTasks": "", "lastOkAt": "<UTC>"},
+   "inputsRead": [{"contractId": "<id>", "snapshot": "<decimal>", "state": "<state>", "lagMinutes": 0.5}],
+   "jobs": [{"namespace": "k2", "name": "<job name>", "runId": "<uuid>", "eventType": "COMPLETE", "eventTime": "<UTC>"}]}}}
+```
+
+`lastRun` is `read_facts`' (`platform/catalog-site/k2site.py:134-145`), null for a product with no run
+in its window. `inputsRead` is the newest build run's `started` rows' `inputs` (`k2_dbt.py:833-837`),
+each snapshot a decimal string or null, `lagMinutes` a number or null; null for a product with no
+build. `jobs` is, for the run `lastRun` names, the newest event of each (namespace, name) among the
+`run_event` rows (below) whose `run_id` or `parent_run_id` is an `openlineage_run_id` of that run's
+run records; `[]` when none. With `--no-facts` or Trino unreachable the file says `"available":
+false` and `"products": {}`. Times are UTC with `Z`; no principal, query or base name is in it.
+
+**The OpenLineage path.** One job namespace, `k2`. An event's identity is (`job.namespace`,
+`job.name`, `run.runId`, `eventType`, `eventTime`). Datasets use Trino's naming: namespace
+`trino://trino:8443`, name `<catalog>.<schema>.<table>`; the fetch task's input is namespace
+`https://<host>`, name the URL's path without its query.
+
+- **Airflow** (B1-L1, B1-L2, B1-L3). `apache-airflow-providers-openlineage` in the Airflow image under
+  Airflow 3.3.2's constraints file. The four Airflow services get `AIRFLOW__OPENLINEAGE__NAMESPACE=k2`
+  and `AIRFLOW__OPENLINEAGE__TRANSPORT={"type": "file", "log_file_path":
+  "/var/lib/k2/openlineage/events/airflow", "append": false}`; only `airflow-scheduler` mounts the
+  volume `k2-openlineage` at `/var/lib/k2/openlineage`, read-write, since LocalExecutor runs every
+  task there. With `append` false the client writes each event to a file of its own beside that
+  path (W0-3a records the names); every regular file directly under `events/` whose name does not
+  start with `.` is an event. `SparkTask` and `PinnedOneShot` give `get_openlineage_facets_on_complete`
+  and `get_openlineage_facets_on_failure` an `OperatorLineage` built from the task's XCom `result`
+  (the tables it names, by the naming above); the method catches everything and returns an empty
+  one, so a facet never fails a task. `Refresh` keeps `openlineage_inject_parent_info=False`
+  (`docker/airflow/dags/factory.py:230`).
+- **dbt** (B1-L5, B1-L6a, B1-L6b, B1-L7). `openlineage-dbt` in `dbt/uv.lock`. The wrapper gains one
+  option:
+
+  ```text
+  k2-dbt build --release <id> --product <domain>.<product> --run-id <dag_id>/<run_id> [--full-refresh] [--openlineage-parent k2/<dag_id>.build/<uuid>]
+  ```
+
+  The value must match `^k2/[a-z][a-z0-9_]*\.build/<lower-case UUID>$` and name the run's own DAG,
+  else exit 3, the usage refusal. The build task passes the provider's run id of its own task
+  instance (`lineage_run_id`); when the provider does not import, the factory passes no option. The
+  wrapper runs `dbt-ol build` (C2: the same package's processor in process) instead of `dbt build`,
+  with the dbt subprocess's environment (`k2_dbt.py:564-570`) gaining exactly
+  `OPENLINEAGE_CONFIG=/tmp/k2-dbt/openlineage.yml`, `OPENLINEAGE_NAMESPACE=k2` and, with the option,
+  `OPENLINEAGE_PARENT_ID=<its value>`; none is a credential. `openlineage.yml` is `transport:
+  {type: file, log_file_path: /tmp/k2-dbt/openlineage/events, append: false}`. Exit codes are
+  unchanged by any emitter outcome (W0-3b).
+- **The wrapper's result line** gains one key, `openlineage`, on every run that reached step 4: the
+  JSON array of every event file dbt-ol wrote, each object as written, in file-name order, when that
+  array's compact JSON is at most 524288 bytes; otherwise `{"dropped": <events>, "bytes": <the
+  array's size>}`; `[]` when none was written. The run's own rows that dbt-ol's run precedes
+  (`audited`, `rolled_back` and every row after step 4) carry `openlineage_run_id`, the `run.runId`
+  of the event whose `run.facets.parent.run.runId` is the option's UUID (the dbt command's run);
+  `started` rows, and every row of a run with no option or no such event, carry null.
+- **`record`** (B1-L4a, B1-L4b), in this order (today it writes the rows alone,
+  `factory.py:402-426`):
+  1. it writes the run's rows as today, each task row carrying `openlineage_run_id`, the `run.runId`
+     of that task instance's events in the spool (job `<dag_id>.<task_id>`, their parent run the DAG
+     run's OpenLineage run id as the provider gives it; W0-3a names the call), null when none is
+     there;
+  2. each event of build's XCom `openlineage` array is written into `events/` as
+     `dbt-<sha256 of its compact JSON>.json`, so a retried `record` writes the same names;
+  3. it claims, by `os.rename` into `claimed/<dag_id>__<run_id>/`, every event file of `events/` whose
+     job name is the DAG's (`<dag_id>` or `<dag_id>.*`) or whose parent job's is, and every file of
+     `events/` or of another `claimed/*/` last modified more than an hour ago (a DAG that runs no
+     more, a `record` that died); a rename that finds no file lost to another `record` and moves on;
+  4. it posts each claimed file alone to Redpanda's HTTP proxy, `POST
+     http://redpanda:8082/topics/k2.governance.openlineage` (`docker-compose.yml:204-205`), with
+     `Content-Type: application/vnd.kafka.json.v2+json` and body `{"records": [{"value": <the event>}]}`,
+     standard library only, a 10 s timeout, and deletes the file on a 2xx;
+  5. it fails as a task, after the rows are written, when a post failed (the file stays claimed for
+     a later `record`), a task row of this run has a null `openlineage_run_id`, or build's
+     `openlineage` is `{"dropped": ...}`. `record` is a teardown, so the run's state is unchanged and
+     `AirflowTaskFailed` fires (`docker/prometheus/rules/airflow-alerts.yml:59`).
+
+**The product** `governance.lineage-events` (B1-L8, B1-L9; R1): topic `k2.governance.openlineage`,
+created and declared as I-2's topic is, with the same retention; DAG `lineage_events`, `cron: "43 * * *
+*"`; bronze `lake.lineage_events.bronze_run_event` in I-3's JSON shape, its `payload` one event;
+silver `run_event` (reader relation `governance.lineage_events.run_event`), a dbt `table` model over
+the bronze rows whose `eventTime` is within the 90 days before the build, one row per identity (the
+lowest `kafka_partition`, `kafka_offset` kept), so a repost adds nothing:
+
+| Column | Type | Null | From the event |
+|---|---|---|---|
+| `event_type` | varchar | no | `eventType` |
+| `event_time` | timestamp(6) with time zone | no | `eventTime` |
+| `job_namespace` | varchar | no | `job.namespace` |
+| `job_name` | varchar | no | `job.name` |
+| `run_id` | varchar | no | `run.runId` |
+| `parent_job_name` | varchar | yes | `run.facets.parent.job.name` |
+| `parent_run_id` | varchar | yes | `run.facets.parent.run.runId` |
+| `inputs` | array(varchar) | no | each `inputs[]` as `<namespace>/<name>`, in order; `[]` for none |
+| `outputs` | array(varchar) | no | each `outputs[]` likewise |
+| `producer` | varchar | no | `producer` |
+| `kafka_partition` | integer | no | bronze's |
+| `kafka_offset` | bigint | no | bronze's |
+
+The key is the identity's five columns. An event that does not validate against the vendored
+`contracts/schema/openlineage-2-0-2.json` (B1-L10) is not in silver. Readers (sitting item 3):
+`svc.catalog` alone SELECT on the reader view; everyone else, `svc.platform` included, is denied
+it, its base, bronze and the landing. Dataset names here may be base names (`<fence>__base`), which
+is why the product is platform-only and the route serves none of them.
