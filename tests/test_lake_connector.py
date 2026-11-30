@@ -1164,3 +1164,180 @@ NONE_PINNED = [  # none_transcript() on connector.py as it was before the paged 
 def test_the_none_path_is_pinned_call_for_call(pipeline, spool, api, capsys, monkeypatch):
     assert none_transcript(pipeline, spool, api, capsys, monkeypatch) == NONE_PINNED
 
+
+# --- The public-api kind, pagination page: each page its own file (B1-P3, I-10's note) -------
+# A synthetic paged product (an array page, records at /1, as the World Bank's), spooled by
+# fetch.py's own main() over a faked download, then landed, staged and audited.
+
+PAGED = copy.deepcopy(KRAKEN)
+PAGED["connector"] = {"kind": "public-api", "url": "https://api.example.org/v2/indicator", "allowHosts": ["api.example.org"],
+                      "params": {"format": "json"}, "pagination": "page", "maxPages": 5, "minIntervalS": 0,
+                      "records": "/1", "parser": "pages"}
+PAGED["bronze"][0].update(key=["id", "fetched_at", model.LINEAGE_COLUMN], values=[], patterns={}, audits=[])
+PAGED_PARSER = ("import json\ndef parse(data):\n    page = json.loads(data)\n"
+                "    return [{'id': r} for r in (page[1] if len(page) > 1 and page[1] else [])]\n")
+
+
+def body(n, ids):
+    return json.dumps([{"page": n, "pages": 2}, ids]).encode()
+
+
+class PagedLake(FakeLake):
+    """FakeLake with append_pages, one commit of every page's rows, and a row_count that counts a
+    page batch's rows by its pages' (sha256, fetched_at) pairs, as pages_sql selects them."""
+
+    def __init__(self):
+        super().__init__()
+        self.cols = list(PAGED["bronze"][0]["key"])
+        self.commits = 0
+
+    def append_pages(self, table, pages, props):
+        rows = [{**json.loads(line), model.LINEAGE_COLUMN: sha, "fetched_at": at} for lines, sha, at in pages for line in lines]
+        audit = self.refs_.get("audit")
+        self.refs_["audit"] = self._commit(self.rows.get(audit, []), rows, props["k2.batch-id"], audit)
+        self.commits += 1
+
+    def append_rows(self, table, lines, sha, props, fetched_at=None):
+        super().append_rows(table, lines, sha, props, fetched_at)
+        self.commits += 1
+
+    def count(self, check, text, args):
+        if check == "row_count" and "sha0" in args:
+            self.sql.append((check, text, args))
+            pairs = {(args[f"sha{i}"], args[f"fetched_at{i}"]) for i in range(len(args) // 2)}
+            snapshot = int(re.search(r"VERSION AS OF (\d+) ", text)[1])
+            return sum((r[model.LINEAGE_COLUMN], r.get("fetched_at")) in pairs for r in self.rows[snapshot])
+        return super().count(check, text, args)
+
+
+@pytest.fixture
+def paged(tmp_path, monkeypatch):
+    """`fetch(pages, hour, parser)`: fetch.py's main() for a run of PAGED at that hour, `pages`
+    {n: body} served for page=n, each page's fetchedAt a second after the last; its exit code."""
+    release = tmp_path / "releases" / RELEASE
+    (release / "compiled/products" / API_PRODUCT).mkdir(parents=True)
+    (release / "compiled/products" / API_PRODUCT / "pipeline.json").write_text(json.dumps(PAGED))
+    parsers = release / "platform/domains/market-capture/parsers"
+    parsers.mkdir(parents=True)
+    for var in [n for n in os.environ if n.lower() in FETCH.PROXY_VARS]:
+        monkeypatch.delenv(var)
+    monkeypatch.setattr(FETCH, "RELEASES", tmp_path / "releases")
+    monkeypatch.setattr(FETCH, "SPOOL", tmp_path / "spool")
+    monkeypatch.setattr(C, "SPOOL", tmp_path / "spool")
+    monkeypatch.setattr(FETCH, "sleep", lambda s: None)
+
+    def fetch(pages, hour, parser=PAGED_PARSER):
+        (parsers / "pages.py").write_text(parser)
+        second = iter(range(60))
+
+        def download(url, allow, cap, out):
+            data = pages[int(url.rsplit("page=", 1)[1])]
+            out.write_bytes(data)
+            return {"url": url, "finalUrl": url, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
+                    "fetchedAt": f"2026-11-28T{hour:02d}:17:{next(second):02d}.000001+00:00", "httpStatus": 200,
+                    "address": "93.184.215.14"}
+        monkeypatch.setattr(FETCH, "download", download)
+        return FETCH.main(["--release", RELEASE, "--product", API_PRODUCT, "--run-id", api_run(hour), "--ds", "2026-11-28"])
+    return fetch
+
+
+def pctx(hour, pipeline=PAGED):
+    return C.Run(release=RELEASE, product=API_PRODUCT, run_id=api_run(hour), pipeline=pipeline)
+
+
+PAGES = {1: body(1, ["A", "B"]), 2: body(2, ["C"]), 3: body(3, [])}  # page 3 the stop page
+
+
+def test_each_data_page_lands_as_its_own_file_and_its_rows_stage_at_its_own_sha_and_time(paged, capsys):
+    assert paged(PAGES, 10) == FETCH.EXIT_OK
+    listed = json.loads((C.SPOOL / api_run(10) / "fetch.json").read_text())["pages"]
+    store, lake = Store(), PagedLake()
+    code, result = C.load(pctx(10), store, lake)
+    sha = {n: hashlib.sha256(PAGES[n]).hexdigest() for n in PAGES}
+    at = {p["page"]: datetime.fromisoformat(p["fetchedAt"]) for p in listed}
+    keys = {n: model.landing_key("market-capture", "kraken-instruments", "2026-11-28", sha[n], "json") for n in (1, 2)}
+    assert code == C.EXIT_OK and (result["pages"], result["stopPage"], result["rows"]) == ([1, 2], 3, 3)
+    assert store.objects == {k.removeprefix("s3://k2-landing/"): PAGES[n] for n, k in keys.items()}  # the stop page: not
+    assert [(r["object_key"], r["sha256"], r["fetched_at"], r["parsed"]) for r in lake.tables[API_LOG]] == [
+        (keys[1], sha[1], at[1], True), (keys[2], sha[2], at[2], True)]
+    assert sorted((r["id"], r[model.LINEAGE_COLUMN], r["fetched_at"]) for r in staged(lake)) == [
+        ("A", sha[1], at[1]), ("B", sha[1], at[1]), ("C", sha[2], at[2])]
+    assert lake.commits == 1  # one commit: a killed load stages all of the batch or none of it
+    assert "the walk ended at page 3, which holds no records and is not landed" in capsys.readouterr().out
+    assert C.audit(pctx(10), store, lake)[0] == C.EXIT_OK
+    [(_, text, args)] = [s for s in lake.sql if s[0] == "row_count"]
+    assert text.endswith("WHERE ((`source_file_sha256` = :sha0 AND `fetched_at` = :fetched_at0) OR "
+                         "(`source_file_sha256` = :sha1 AND `fetched_at` = :fetched_at1))")
+    assert args == {"sha0": sha[1], "fetched_at0": at[1], "sha1": sha[2], "fetched_at1": at[2]}
+    assert [r["check_name"] for r in lake.tables[API_CHECKS]] == C.check_names(PAGED["bronze"][0])
+
+
+def test_a_rerun_lands_only_the_pages_that_changed_and_an_unchanged_one_lands_nothing(paged):
+    store, lake = Store(), PagedLake()
+    assert paged(PAGES, 10) == FETCH.EXIT_OK
+    assert C.load(pctx(10), store, lake)[0] == C.EXIT_OK and C.audit(pctx(10), store, lake)[0] == C.EXIT_OK
+    lake.refs_["main"] = lake.refs_["audit"]  # published
+    assert paged(PAGES, 11) == FETCH.EXIT_UNCHANGED  # every page as before: fetch decides it, nothing spooled
+    assert not (C.SPOOL / api_run(11)).exists()
+    changed = {**PAGES, 2: body(2, ["C", "D"])}
+    assert paged(changed, 12) == FETCH.EXIT_OK
+    code, result = C.load(pctx(12), store, lake)
+    assert code == C.EXIT_OK and result["pages"] == [2] and len(store.objects) == 3 and len(lake.tables[API_LOG]) == 3
+    new = [r for r in staged(lake) if r["fetched_at"].hour == 12]
+    assert sorted(r["id"] for r in new) == ["C", "D"] and {r[model.LINEAGE_COLUMN] for r in new} == {
+        hashlib.sha256(changed[2]).hexdigest()}
+    assert C.audit(pctx(12), store, lake)[0] == C.EXIT_OK  # row_count: page 2's rows of this run alone
+
+
+def test_a_page_runs_retry_stages_nothing_twice_and_after_its_publish_nothing_again(paged, capsys):
+    store, lake = Store(), PagedLake()
+    assert paged(PAGES, 10) == FETCH.EXIT_OK
+    C.load(pctx(10), store, lake)
+    head = lake.refs_["audit"]
+    assert C.load(pctx(10), store, lake)[0] == C.EXIT_OK and lake.refs_["audit"] == head  # a retry
+    lake.refs_["main"] = head
+    assert C.load(pctx(10), store, lake)[0] == C.EXIT_OK and lake.refs_["audit"] == head and lake.commits == 1
+    assert "is published in" in capsys.readouterr().out
+    assert len(lake.tables[API_LOG]) == 2  # each page logged once
+
+
+def test_a_page_run_whose_parse_failed_lands_its_pages_and_stages_nothing(paged):
+    assert paged(PAGES, 10, parser="def parse(data):\n    raise ValueError('bad page')\n") == FETCH.EXIT_PARSE_FAILED
+    store, lake = Store(), PagedLake()
+    code, result = C.load(pctx(10), store, lake)
+    assert code == C.EXIT_OK and len(store.objects) == 2 and [r["parsed"] for r in lake.tables[API_LOG]] == [False, False]
+    assert lake.rows == {} and C.audit(pctx(10), store, lake)[0] == C.EXIT_FAILED
+
+
+def test_a_stop_page_that_holds_rows_is_refused_and_nothing_lands(paged, capsys):
+    parser = PAGED_PARSER + "_parse = parse\ndef parse(data):\n    return _parse(data) or [{'id': 'none here'}]\n"
+    assert paged(PAGES, 10, parser=parser) == FETCH.EXIT_OK
+    store, lake = Store(), PagedLake()
+    assert C.load(pctx(10), store, lake)[0] == C.EXIT_REFUSED
+    assert store.puts == [] and lake.tables[API_LOG] == [] and "the stop page, page 3, holds rows" in capsys.readouterr().err
+
+
+def test_a_page_run_with_no_fetched_at_in_its_key_lands_but_stages_nothing(paged, capsys):
+    assert paged(PAGES, 10) == FETCH.EXIT_OK
+    pipeline = copy.deepcopy(PAGED)
+    pipeline["bronze"][0]["key"].remove("fetched_at")
+    store, lake = Store(), PagedLake()
+    assert C.load(pctx(10, pipeline), store, lake)[0] == C.EXIT_REFUSED
+    assert len(store.objects) == 2 and lake.rows == {} and "no fetched_at in its key" in capsys.readouterr().err
+
+
+def test_a_page_batchs_checks_bind_every_page_and_values_unchanged_looks_outside_it():
+    at = datetime.fromisoformat("2026-11-28T10:17:00+00:00")
+    bronze = {**PAGED["bronze"][0], "values": ["value"], "patterns": {"id": "[A-Z]"}}
+    pages = [("a" * 64, at), ("b" * 64, at)]
+    found = {c: (sql, args) for c, sql, args, _ in C.check_sql(bronze, 7, "ignored", 3, at, pages)}
+    scope = ("((`source_file_sha256` = :sha0 AND `fetched_at` = :fetched_at0) OR "
+             "(`source_file_sha256` = :sha1 AND `fetched_at` = :fetched_at1))")
+    assert all(scope in sql for c, (sql, _) in found.items() if c != "values_unchanged")
+    assert set(found) == {"row_count", "keys_unique", "in_domain:id", "values_unchanged"}
+    assert not any("a" * 64 in sql for sql, _ in found.values())  # values bound, never spliced
+    sql, args = found["values_unchanged"]
+    assert "WHERE ((b.`source_file_sha256` = :sha0 AND b.`fetched_at` = :fetched_at0) OR" in sql
+    assert "AND NOT ((o.`source_file_sha256` = :sha0 AND o.`fetched_at` = :fetched_at0) OR" in sql
+    assert args == {"sha0": "a" * 64, "fetched_at0": at, "sha1": "b" * 64, "fetched_at1": at}
+    assert C.pages_sql([]) == ("false", {})  # a batch of no page selects nothing
