@@ -112,3 +112,11 @@ models:
         columns:
         - query_id
         - input_ordinal
+  - k2_quality:
+      name: usage_events_recent
+      arguments:
+        query: select case when count(*) = 0 then 1 else count_if(created_at >= current_timestamp - interval '2' hour) end
+          from ${table}
+        holds: metric_value > 0
+      config:
+        severity: error

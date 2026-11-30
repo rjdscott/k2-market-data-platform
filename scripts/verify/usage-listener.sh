@@ -44,7 +44,13 @@
 #     outage counted delivered late or lost. INFO lines: bytes per event (n, median, mean, max) and
 #     the exception classes Trino logged for the producer, the mechanism of any loss. What it does
 #     not prove: that no event is lost (claim 3's stop loses them; the soak's landing measures it)
-# Then `usage-listener: <n> PASS, <m> FAIL in <s> s`; exit 0 only on 6 PASS. The run is a slot job
+#   7 the guard fires when the listener is off: the release's compiled usage_events_recent test
+#     (query_usage's contract, severity error), run on Trino as dbt_query_usage exactly as dbt's
+#     k2_quality wraps it, over a table of the createTimes on the topic: empty, it passes; the
+#     events as the listener delivered them pass; the same events 3 hours older (no event for 3
+#     hours, which claim 2 shows a start without the broker leaves) fail the build. That Trino
+#     starts after redpanda-init made the topic is tests/test_usage_guard.py's (compose)
+# Then `usage-listener: <n> PASS, <m> FAIL in <s> s`; exit 0 only on 7 PASS. The run is a slot job
 # (about 15 minutes): refused while another container job runs or under 10 GiB available (Trino,
 # k2-api and the broker beside the lake). A killed run leaves the lake to
 # `bash scripts/lib/throwaway-lake.sh down usage-listener`.
@@ -116,13 +122,14 @@ def statement(env, user, sql, extra):
     ctx = ssl.create_default_context(cafile=env["ca"])
     auth = base64.b64encode(f"{user}:{lake_env.password(env, user)}".encode()).decode()
     h = {"Authorization": f"Basic {auth}", "X-Trino-User": user, **extra}
-    out, t0 = {"queryId": None, "error": None, "start": time.time()}, time.monotonic()
+    out, t0 = {"queryId": None, "error": None, "start": time.time(), "rows": []}, time.monotonic()
     req = urllib.request.Request(f"{env['trino']}/v1/statement", sql.encode(), h)
     try:
         while req is not None:
             with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
                 doc = json.load(r)
             out["queryId"] = out["queryId"] or doc.get("id")
+            out["rows"] += doc.get("data", [])
             if "error" in doc:
                 out["error"] = doc["error"].get("errorName", "ERROR")
                 break
@@ -166,6 +173,38 @@ def probe(cmd, label, *args):
         status, body = av.api_get(av.API_URL + path, key, {"limit": str(av.REST_PAGE)})  # one page, the whole table
         rows = [{"principal": e.principal, "path": path, "status": status, "rows": len(body.get("rows", [])),
                  "error": body.get("error"), "seconds": round(time.monotonic() - t0, 3)}]
+    elif cmd == "guard":  # the release's usage_events_recent on Trino, as the builder, over the topic's createTimes
+        import re
+        import yaml
+        compiled = Path(env["release"]) / "compiled/dbt/models/governance/query_usage/_models.yml"
+        (rule,) = [t["k2_quality"] for m in yaml.safe_load(compiled.read_text())["models"] for t in m.get("data_tests") or []
+                   if isinstance(t, dict) and (t.get("k2_quality") or {}).get("name") == "usage_events_recent"]
+        times = [t for r in records("/work/usage/topic.bin")
+                 if isinstance(t := ((parse(r) or {}).get("eventPayload") or {}).get("createTime"), str) and re.fullmatch(r"[0-9TZ:.+-]+", t)]
+        table, errors = '"governance_build"."query_usage__base"."k2_guard_probe"', []
+        test = (f"SELECT count(*) FROM (SELECT metric_value FROM ({rule['arguments']['query'].replace('${table}', table)}) "
+                f"AS k2_quality (metric_value) WHERE NOT coalesce({rule['arguments']['holds']}, false))")
+
+        def sql(text):
+            r = statement(env, "dbt_query_usage", text, {"X-Trino-Source": SOURCE})
+            errors.extend([r["error"]] if r["error"] else [])
+            return r["rows"][0][0] if r["rows"] else None
+
+        def values(hours):
+            return ", ".join(f"(cast(from_iso8601_timestamp_nanos('{t}') - interval '{hours}' hour as timestamp(6) with time zone))" for t in times)
+
+        sql(f"CREATE TABLE {table} (created_at timestamp(6) with time zone)")
+        empty = sql(test)
+        if times:
+            sql(f"INSERT INTO {table} VALUES {values(0)}")
+        live = sql(test)
+        sql(f"DELETE FROM {table}")
+        if times:
+            sql(f"INSERT INTO {table} VALUES {values(3)}")
+        off = sql(test)
+        sql(f"DROP TABLE {table}")
+        rows = [{"severity": (rule.get("config") or {}).get("severity"), "events": len(times), "empty": empty, "live": live, "off": off,
+                 "error": ",".join(errors) or None, "seconds": 0}]
     else:
         raise SystemExit(f"probe: no command {cmd}")
     out.write_text(json.dumps(rows))
@@ -349,6 +388,16 @@ def judge(cmd, d, *args):
     print(f"INFO bytes per event: {size}")
     print(f"INFO the producer's exception classes in Trino's log (class:count): {f.get('producer_errors') or 'none'}")
 
+    g = (load(d, "guard") or [{}])[0]
+    verdict = lambda x: "passes" if x == 0 else "fails the build" if x == 1 else f"gave {x!r}"
+    claim(7, g.get("severity") == "error" and (g.get("empty"), g.get("live"), g.get("off")) == (0, 0, 1) and g.get("events", 0) > 0
+          and not g.get("error"),
+          f"the release's usage_events_recent (severity {g.get('severity')}) on Trino as dbt_query_usage, as dbt's k2_quality wraps it: "
+          f"over an empty table it {verdict(g.get('empty'))}; over the {g.get('events')} events the listener delivered it "
+          f"{verdict(g.get('live'))}; over the same events 3 hours older (no event for 3 hours, as claim 2's listener left off) it "
+          f"{verdict(g.get('off'))}"
+          + (f"; errors {g['error']}" if g.get("error") else ""))
+
 
 if __name__ == "__main__":
     (probe if sys.argv[1] == "probe" else judge)(*sys.argv[2:])
@@ -440,10 +489,11 @@ sleep 10; fact start_at "$(now)"; docker start "$RPC" >/dev/null; echo "$P: brok
 wait "$bg"
 rp_wait && sleep 30  # late deliveries
 consume || echo "$P: the topic could not be read: $(tail -2 "$U/consume.err")"
+probe guard guard                                                                 # 7
 fact producer_errors "$(docker logs "$TRINO" 2>&1 | grep -E 'WARN|ERROR' | grep -i kafka | grep -oE '[A-Za-z]+(Exception|Error)\b' \
   | sort | uniq -c | awk '{printf "%s%s:%s", NR > 1 ? "," : "", $2, $1}')"
 
 judge claims "$U" "$STATE/releases/$ID/compiled/trino/etc/event-listener.properties" | tee "$U/claims"
 pass=$(grep -c '^PASS' "$U/claims"); fail=$(grep -c '^FAIL' "$U/claims")
 echo "$P: $pass PASS, $fail FAIL in $((SECONDS - T0)) s"
-[ "$pass" = 6 ] && [ "$fail" = 0 ]
+[ "$pass" = 7 ] && [ "$fail" = 0 ]
