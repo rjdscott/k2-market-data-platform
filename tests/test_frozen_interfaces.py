@@ -43,9 +43,9 @@ def test_the_openapi_document_validates_as_3_1(tmp_path):
 def test_the_routes_are_the_frozen_set_and_only_data_needs_a_key():
     doc = yaml.safe_load(OPENAPI.read_text())
     assert sorted(doc["paths"]) == [
-        "/healthz", "/v1/data/{domain}/{product}/{table}", "/v1/openapi.json", "/v1/products",
-        "/v1/products/{domain}/{product}", "/v1/products/{domain}/{product}/contracts/{table}.odcs.yaml",
-        "/v1/release"]
+        "/healthz", "/v1/data/{domain}/{product}/{table}", "/v1/lineage/{product}", "/v1/openapi.json",
+        "/v1/products", "/v1/products/{domain}/{product}",
+        "/v1/products/{domain}/{product}/contracts/{table}.odcs.yaml", "/v1/release"]
     assert doc["security"] == []  # metadata is open by default
     data = doc["paths"]["/v1/data/{domain}/{product}/{table}"]["get"]
     assert data["security"] == [{"apiKey": []}]
@@ -53,15 +53,81 @@ def test_the_routes_are_the_frozen_set_and_only_data_needs_a_key():
     assert doc["components"]["schemas"]["DataPage"]["required"] == ["release", "snapshot", "rows", "next"]
 
 
-def test_as_of_is_declared_only_to_be_refused():
-    # Not offered until the owner decides in phase 007: a client sending it gets 422
-    # as_of_unavailable, never the current rows as if it had been honoured.
+def test_the_lineage_route_is_metadata_by_product_name_with_a_required_direction():
+    # I-4 (phase 006): GET /v1/lineage/{product}?direction=up|down, no key, the closure and the
+    # site's run facts; frozen before W2-1 serves it, so its get names that step as unbuilt.
+    doc = yaml.safe_load(OPENAPI.read_text())
+    item = doc["paths"]["/v1/lineage/{product}"]
+    assert item["parameters"] == [{"$ref": "#/components/parameters/Product"}]
+    get = item["get"]
+    assert "security" not in get  # the document's default: metadata needs no key
+    assert get["parameters"] == [{"name": "direction", "in": "query", "required": True,
+                                  "schema": {"type": "string", "enum": ["up", "down"]}}]
+    assert {"200", "400", "404", "410"} == get["responses"].keys()
+    lineage = doc["components"]["schemas"]["Lineage"]
+    assert lineage["required"] == ["release", "product", "direction", "modelEdges", "nodes", "edges", "facts"]
+    edge = lineage["properties"]["edges"]["items"]["properties"]["kind"]
+    assert edge["enum"] == ["declared", "read", "model"]
+
+
+def test_an_unbuilt_route_names_the_step_that_builds_it():
+    doc = yaml.safe_load(OPENAPI.read_text())
+    marks = {path: ops["get"]["x-k2-unbuilt"] for path, ops in doc["paths"].items() if "x-k2-unbuilt" in ops["get"]}
+    assert all(re.fullmatch(r"[A-Z][0-9A-Z]*-[0-9]+[a-z]?", step) for step in marks.values()), marks
+    assert set(marks) <= {"/v1/lineage/{product}"}  # a new unbuilt route is named here on purpose
+
+
+# I-4: the catalog document's lineage closures, held to its schema under k2gen's own jsonschema pin.
+JSONSCHEMA = "jsonschema==4.26.0"  # platform/k2gen/uv.lock's
+CLOSURES = """
+import json, sys
+from pathlib import Path
+import jsonschema
+from referencing import Registry, Resource
+schemas = Path(sys.argv[1])
+registry = Registry().with_resources(
+    (s["$id"], Resource.from_contents(s)) for s in (json.loads(p.read_text()) for p in schemas.glob("*.schema.json")) if "$id" in s)
+catalog = json.loads((schemas / "catalog-product.schema.json").read_text())
+jsonschema.Draft202012Validator.check_schema(catalog)
+check = jsonschema.Draft202012Validator(catalog, registry=registry)
+doc = json.loads(Path(sys.argv[2]).read_text())
+node = {"id": doc["outputs"][0]["contractId"], "product": doc["id"], "domain": doc["domain"],
+        "relation": doc["outputs"][0]["relation"], "layer": doc["outputs"][0]["layer"], "build": doc["outputs"][0]["build"]}
+closure = {"nodes": [node], "edges": [{"from": node["id"], "to": node["id"], "kind": "model"}]}
+cases = {
+    "as compiled before phase 006": doc,
+    "with both closures": {**doc, "lineage": {**doc["lineage"], "modelEdges": "notCompiled", "up": closure, "down": closure}},
+    "with up alone": {**doc, "lineage": {**doc["lineage"], "modelEdges": "compiled", "up": closure}},
+    "with an edge of no kind": {**doc, "lineage": {**doc["lineage"], "modelEdges": "compiled", "up": closure,
+                                                   "down": {**closure, "edges": [{"from": node["id"], "to": node["id"]}]}}},
+}
+print(json.dumps({name: check.is_valid(case) for name, case in cases.items()}))
+"""
+
+
+def test_the_catalog_lineage_closures_are_all_or_none_and_typed():
+    golden = ROOT / "platform/k2gen/tests/golden/catalog/repository/compiled/catalog/products/market-analytics.candles-eur.json"
+    out = uv(JSONSCHEMA, "python", "-I", "-c", CLOSURES, str(ROOT / "contracts/schema"), str(golden))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert json.loads(out.stdout) == {"as compiled before phase 006": True, "with both closures": True,
+                                      "with up alone": False, "with an edge of no kind": False}
+
+
+def test_as_of_is_a_day_slot_or_refused_and_a_moved_walk_is_refused():
+    # I-5, I-9 (phase 007): as_of is a past UTC day read through its slot view, else 422
+    # as_of_unavailable, never the current rows as if it had been honoured; a cursor across a
+    # publish is 422 snapshot_moved.
     doc = yaml.safe_load(OPENAPI.read_text())
     data = doc["paths"]["/v1/data/{domain}/{product}/{table}"]["get"]
-    assert "as_of" in {p["name"] for p in data["parameters"]}
+    as_of = next(p for p in data["parameters"] if p["name"] == "as_of")
+    assert as_of["schema"]["pattern"] == "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" and "as_of_unavailable" in as_of["description"]
     assert data["responses"]["422"] == {"$ref": "#/components/responses/Unprocessable"}
     answer = doc["components"]["responses"]["Unprocessable"]["content"]["application/json"]["schema"]
-    assert answer["allOf"][1]["properties"]["error"] == {"enum": ["as_of_unavailable", "result_too_large"]}
+    assert answer["allOf"][1]["properties"]["error"] == {"enum": ["as_of_unavailable", "result_too_large", "snapshot_moved"]}
+    page = doc["components"]["schemas"]["DataPage"]
+    assert page["required"] == ["release", "snapshot", "rows", "next"]  # asOf is there only with as_of
+    assert page["properties"]["asOf"]["required"] == ["requested", "published"]
+    assert "retired" in doc["components"]["responses"]["Gone"]["description"]
     assert "__base" not in OPENAPI.read_text()  # readers' names only (A11)
 
 

@@ -208,11 +208,15 @@
       }
     },
     "lineage": {
-      "description": "Product-level lineage from the ports: nodes are tables by contract id, edges run from an input or a sibling table to the table it feeds.",
+      "description": "Product-level lineage from the ports: nodes are tables by contract id, edges run from an input or a sibling table to the table it feeds. Added in phase 006 (I-4, docs/development/phase-001-interfaces.md): up and down, the closures over every product of the release, and modelEdges, all three present together or absent together (a release compiled before phase 006 has none).",
       "type": "object",
       "additionalProperties": false,
       "required": ["nodes", "edges"],
+      "dependentRequired": {"up": ["down", "modelEdges"], "down": ["up", "modelEdges"], "modelEdges": ["up", "down"]},
       "properties": {
+        "modelEdges": {"description": "compiled: the release was compiled with the dbt manifest (k2gen release --dbt-manifest), so the closures hold its model edges; notCompiled: without it (CI, the spine's release stage), so they hold none.", "enum": ["compiled", "notCompiled"]},
+        "up": {"description": "Every edge of the release's lineage graph that ends at one of this product's tables or at a table upstream of one, with its endpoints and this product's tables as nodes.", "$ref": "#/$defs/closure"},
+        "down": {"description": "Every edge of the release's lineage graph that starts at one of this product's tables or at a table downstream of one, with its endpoints and this product's tables as nodes.", "$ref": "#/$defs/closure"},
         "nodes": {
           "type": "array",
           "items": {
@@ -243,6 +247,41 @@
     "tag": {"description": "The release tag of the document set the page was compiled from.", "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$"}
   },
   "$defs": {
+    "closure": {
+      "description": "A lineage closure (I-4): nodes sorted by id, edges sorted by from, to and kind, each (from, to, kind) once.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nodes", "edges"],
+      "properties": {
+        "nodes": {"type": "array", "items": {"$ref": "#/$defs/lineageNode"}},
+        "edges": {"type": "array", "items": {"$ref": "#/$defs/lineageEdge"}}
+      }
+    },
+    "lineageNode": {
+      "description": "A table of the release, by contract id.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "product", "domain", "relation", "layer", "build"],
+      "properties": {
+        "id": {"description": "The table's contract id.", "$ref": "#/$defs/contractId"},
+        "product": {"description": "Its product.", "$ref": "#/$defs/productId"},
+        "domain": {"description": "Its product's domain.", "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"},
+        "relation": {"description": "Its reader name; null for a build serving table.", "oneOf": [{"$ref": "#/$defs/relation"}, {"type": "null"}]},
+        "layer": {"description": "The table's layer.", "enum": ["bronze", "silver", "gold", "mart"]},
+        "build": {"description": "What builds it, as outputs[].build.", "enum": ["connector", "dbt", "platform", "code", "serving"]}
+      }
+    },
+    "lineageEdge": {
+      "description": "declared: an output port's inputContracts entry, to the port's table; read: a k2_input target the table's model reads (k2gen.checks.sql.model_reads), to the table; model: a dbt manifest parent_map edge between two models that build contract tables.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "kind"],
+      "properties": {
+        "from": {"description": "The feeding table's contract id.", "$ref": "#/$defs/contractId"},
+        "to": {"description": "The fed table's contract id.", "$ref": "#/$defs/contractId"},
+        "kind": {"enum": ["declared", "read", "model"]}
+      }
+    },
     "semver": {"description": "major.minor.patch.", "type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"},
     "productId": {"description": "<domain>.<product>.", "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*\\.[a-z][a-z0-9]*(-[a-z0-9]+)*$"},
     "contractId": {"description": "<domain>.<product>.<table>.", "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*\\.[a-z][a-z0-9]*(-[a-z0-9]+)*\\.[a-z][a-z0-9_]*$"},

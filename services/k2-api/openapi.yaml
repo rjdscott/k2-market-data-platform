@@ -2,6 +2,8 @@ openapi: 3.1.0
 # Frozen in phase 001 (interface A12, docs/development/phase-001-interfaces.md): every /v1
 # route, so phase 003 builds them and phase 007 finishes them without reworking any.
 # Nothing serves it yet; tests/test_frozen_interfaces.py validates it with a pinned validator.
+# A route whose get carries `x-k2-unbuilt: <step>` is frozen and not served yet: that step builds
+# it and removes the mark (services/k2-api/tests/test_skeleton.py serves every other route).
 info:
   title: K2 data product API
   version: 1.0.0
@@ -17,10 +19,10 @@ info:
     of this document.
     Phase 003 builds every route here without cursors: a data request matching more rows than
     `limit` is refused with 422 `result_too_large`, so `next` is null exactly when no row
-    follows. Phase 007 adds cursors (a truncated page then carries a non-null `next`), the
-    product state headers and 410. `as_of` is not offered: the owner decides it in phase 007,
-    and until then any value is refused with 422 `as_of_unavailable`, so a client never
-    silently gets the current rows instead.
+    follows. Phase 007 (docs/development/phase-001-interfaces.md, I-5 and I-9) adds cursors (a
+    truncated page then carries a non-null `next`), the product state headers, 410 `retired`
+    and `as_of`: a past UTC day of the last seven, read through that day's guarded slot view,
+    never the current rows instead; any other `as_of` is 422 `as_of_unavailable`.
 servers:
   - url: http://127.0.0.1:8095
 security: []
@@ -153,12 +155,22 @@ paths:
           schema: {type: integer, minimum: 1, maximum: 10000, default: 10000}
         - name: cursor
           in: query
-          description: The `next` of a previous page (phase 007)
+          description: |
+            The `next` of the previous page, sent with that page's other parameters unchanged
+            (phase 007). Opaque. A cursor that does not decode, names another `as_of`, or is sent
+            for an output that offers none is 400 `bad_cursor`; one whose snapshot is no longer
+            the tested one (a publish since the walk began) is 422 `snapshot_moved`, and the walk
+            starts again from the first page.
           schema: {type: string}
         - name: as_of
           in: query
-          description: Not offered (owner decision in phase 007); any value is refused with 422 as_of_unavailable
-          schema: {type: string}
+          description: |
+            A UTC day, YYYY-MM-DD, from seven days before today to yesterday (phase 007): the rows
+            as the newest publish at or before that day's end left them, read through the
+            output's day slot view as the caller. Not a real day is 400 `bad_as_of`; outside the
+            window, before the output's slots hold that day, or on an output whose tested ref is
+            `main` is 422 `as_of_unavailable`.
+          schema: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
       responses:
         "200":
           description: One page of rows
@@ -175,6 +187,36 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "410": {$ref: "#/components/responses/Gone"}
         "422": {$ref: "#/components/responses/Unprocessable"}
+  /v1/lineage/{product}:
+    parameters:
+      - $ref: "#/components/parameters/Product"
+    get:
+      operationId: getLineage
+      tags: [metadata]
+      summary: One product's lineage closure, upstream or downstream, with the run facts the catalog site last read
+      description: |
+        `{product}` is the product's name alone: product names are unique across the platform
+        (phase 006, docs/development/phase-001-interfaces.md, I-4). The nodes and edges are the
+        release's catalog document's `lineage.up` or `lineage.down`; `facts` are the catalog
+        site's run-facts file, read as it is, with the time and release it was made at, or null
+        when there is none. Reader names only. No key is needed and none changes the answer.
+      x-k2-unbuilt: W2-1
+      parameters:
+        - name: direction
+          in: query
+          required: true
+          schema: {type: string, enum: [up, down]}
+      responses:
+        "200":
+          description: The closure
+          headers:
+            K2-Product-State: {$ref: "#/components/headers/ProductState"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Lineage"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "410": {$ref: "#/components/responses/Gone"}
 components:
   securitySchemes:
     apiKey:
@@ -199,13 +241,13 @@ components:
       schema: {type: string, pattern: "^[a-z][a-z0-9_]*$"}
   headers:
     ProductState:
-      description: The product's lifecycle state in the release (phase 007)
+      description: The product's lifecycle state in the release's catalog document (phase 007), on every answer of the product, contract, data and lineage routes, a 410 included
       schema: {type: string, enum: [active, paused, deprecated, retired]}
     Deprecation:
-      description: Set once the product is deprecated (RFC 9745; phase 007)
+      description: "On a deprecated product only: `@<seconds since the epoch>` of lifecycleChange.since at 00:00:00 UTC (RFC 9745's Date; phase 007)"
       schema: {type: string}
     Sunset:
-      description: When a deprecated product retires (RFC 8594; phase 007)
+      description: "On a deprecated product whose lifecycleChange states a sunset: that day at 00:00:00 GMT as an HTTP-date, `Sun, 01 Aug 2027 00:00:00 GMT` (RFC 8594; phase 007)"
       schema: {type: string}
   schemas:
     Release:
@@ -248,14 +290,63 @@ components:
       type: object
       required: [release, snapshot, rows, next]
       properties:
+        asOf:
+          description: "With as_of: the day asked for and the UTC day of the publish read (phase 007); absent without as_of"
+          type: object
+          required: [requested, published]
+          properties:
+            requested: {type: string, format: date}
+            published: {type: string, format: date}
         release: {type: string}
         snapshot: {type: string, pattern: "^-?[0-9]+$", description: "The tested snapshot id the rows were read at, as a decimal string: an Iceberg id is 64 bits, more than a JavaScript number holds exactly"}
         rows:
           type: array
           items: {type: object}
         next:
-          description: The cursor of the next page; null exactly when no row follows this page, never null on a truncated one (until phase 007 no page is truncated, see result_too_large)
+          description: The cursor of the next page; null exactly when no row follows this page, never null on a truncated one. An output whose key is not declared, not required on every column, or holds a column no filter takes offers no cursor, and answers result_too_large instead
           type: [string, "null"]
+    Lineage:
+      description: |
+        A closure of the catalog document (catalog-product.schema.json, `#/$defs/closure`): nodes
+        sorted by id, edges by from, to and kind. `facts.products` holds an entry for each product
+        among the nodes that the run-facts file holds, as the file holds it.
+      type: object
+      required: [release, product, direction, modelEdges, nodes, edges, facts]
+      properties:
+        release: {type: string, description: "The release whose catalog document this is"}
+        product: {type: string, description: "<domain>.<product>"}
+        direction: {type: string, enum: [up, down]}
+        modelEdges: {type: string, enum: [compiled, notCompiled]}
+        nodes:
+          type: array
+          items:
+            type: object
+            required: [id, product, domain, relation, layer, build]
+            properties:
+              id: {type: string}
+              product: {type: string}
+              domain: {type: string}
+              relation: {type: [string, "null"]}
+              layer: {type: string, enum: [bronze, silver, gold, mart]}
+              build: {type: string, enum: [connector, dbt, platform, code, serving]}
+        edges:
+          type: array
+          items:
+            type: object
+            required: [from, to, kind]
+            properties:
+              from: {type: string}
+              to: {type: string}
+              kind: {type: string, enum: [declared, read, model]}
+        facts:
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [release, generatedAt, products]
+              properties:
+                release: {type: string, description: "The release the catalog site read the facts under"}
+                generatedAt: {type: string, format: date-time}
+                products: {type: object, additionalProperties: {type: object}}
     Error:
       type: object
       required: [error, message]
@@ -284,16 +375,16 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
     Gone:
-      description: The product is retired (phase 007)
+      description: "retired: the product is retired in the release (phase 007); once it leaves the release, 404"
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
     Unprocessable:
-      description: "as_of_unavailable: `as_of` was given, and it is not offered (owner decision in phase 007); result_too_large: more rows match than `limit` (phase 003, until cursors in phase 007)"
+      description: "as_of_unavailable: no day slot answers `as_of` (outside the window, not yet held, or a main-ref output); result_too_large: more rows match than `limit` on an output that offers no cursor; snapshot_moved: a cursor's snapshot is no longer the tested one (phase 007)"
       content:
         application/json:
           schema:
             allOf:
               - $ref: "#/components/schemas/Error"
               - properties:
-                  error: {enum: [as_of_unavailable, result_too_large]}
+                  error: {enum: [as_of_unavailable, result_too_large, snapshot_moved]}

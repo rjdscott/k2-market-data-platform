@@ -12,7 +12,15 @@ site-relative URL becomes a link.
 
 Each page section is one function (`_sec_*`), so phase 006 adds search, lineage and quality
 history beside them. Rendering is pure (`render`): the same release, facts and generated-at time
-give the same bytes. `publish` writes a fresh tree under <out>, then renames a symlink
+give the same bytes.
+
+Phase 006 (docs/development/phase-001-interfaces.md, I-6, frozen before it is built): `render`
+also writes search.html (every product, table, column and join key, linked, whole without script),
+search.js (the one script, same origin, written from a string in search.py, no network), and
+run-facts.json (I-4's file, which k2-api's lineage route reads); each page gains a lineage diagram
+of its catalog document's closures (inline SVG, lineage_svg.py), each test's newest status and the
+last builds' outcomes, the snapshots the newest build read, and its query count over 30 days, a
+count and never an identity. `/catalog/` is then served with `script-src 'self'`. `publish` writes a fresh tree under <out>, then renames a symlink
 <out>/current onto it, so a reader sees the old site or the new one and never half of one; a
 mounted volume root cannot itself be renamed, which is why the swap is one level down. The
 server serves <out>/current/.
