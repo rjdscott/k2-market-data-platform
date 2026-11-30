@@ -63,7 +63,9 @@ first failure:
  9 rules-loaded  the release's canary runs SELECT 1 and the previous one is refused: its rules are
                  Trino's; then one more refresh period, for the groups' own timer
    ddl-late      the queued tables whose engine had to start or load the rules first (Trino's always)
-   views-widen   each view up to the new contract's columns the tag holds
+   views-widen   each view up to the new contract's columns the tag holds; each day slot's view (I-9) the
+                 same over its own tag, made where that tag holds an audited snapshot, and at both views
+                 steps every slot view the target does not declare dropped through the catalog (sync_slots)
    verify        every pointer (in the VM and in each container that mounts the root), the files under
                  it, each image digest and health check, every default-profile service running, the
                  drift check in tools (what a release attempted since the live one created, its ddl being
