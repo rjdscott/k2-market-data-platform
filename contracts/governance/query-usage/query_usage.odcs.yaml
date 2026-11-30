@@ -95,6 +95,30 @@ schema:
         physicalType: bigint
         required: true
         description: The bronze row's offset.
+    quality:
+      - name: usage_events_recent
+        type: custom
+        engine: dbt
+        implementation:
+          k2_quality:
+            arguments:
+              # the rows created in the 2 hours before the test; 1 for a table that never held one
+              query: >-
+                select case when count(*) = 0 then 1
+                else count_if(created_at >= current_timestamp - interval '2' hour) end
+                from ${table}
+              holds: "metric_value > 0"
+            config:
+              severity: error
+        description: >-
+          Trino's listener is live. It writes an event for every query, the platform's own included,
+          and this DAG's previous run queried Trino an hour before, so a table whose newest event is
+          over 2 hours old means no event has landed since: the listener is off (a Trino start that
+          could not reach Redpanda leaves it off until Trino's next start, W0-1) or the topic stopped
+          reaching bronze. The build fails, so ProductRunFailed_query_usage fires within 3 hours of
+          the last event; restart Trino with Redpanda up. An empty table passes (a throwaway lake, or a
+          stack before its first event, which usage-tick.sh checks at deploy); the first run after a
+          platform idle for 2 hours fails once.
 customProperties:
   - property: layer
     value: silver

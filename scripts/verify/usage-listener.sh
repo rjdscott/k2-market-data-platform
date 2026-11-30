@@ -31,12 +31,26 @@
 #     containers'), no k2-api user agent (python) or statement text (EXECUTE IMMEDIATE) anywhere in
 #     the topic's bytes; the walk covered a failed query and a read with inputs; the shapes of
 #     inputs[].columns and of the times printed (I-2 leaves both to this run)
-#   5 k2-api's read for the first `via: rest` row (200): an event with the caller as context.user
+#   5 k2-api's read for the first `via: rest` row, one page that holds the table (limit 10000, as
+#     access_verify reads a whole table: more rows than `limit` is 422 result_too_large until I-5's
+#     cursor, services/k2-api/k2api/app.py), answered 200: an event with the caller as context.user
 #     and svc.api as context.principal, source k2-api, and no k2-api event with another principal
-#   6 the broker killed (SIGKILL) during 40 queries and started again: every query answered, each
-#     under 2 s; events there before the kill; events of the queries answered in the outage counted
-#     delivered late or lost; bytes per event (n, median, mean, max) on an INFO line
-# Then `usage-listener: <n> PASS, <m> FAIL in <s> s`; exit 0 only on 6 PASS. The run is a slot job
+#   6 a down broker never fails or slows a query, and the producer delivers again once it is back:
+#     after claim 3's stop, a probe query every 10 s until one's event lands, within 300 s (more
+#     than the producer's default 120 s delivery timeout), the delay from the broker's answer
+#     printed and each earlier probe counted delivered late or lost; then the broker killed
+#     (SIGKILL) during 40 queries and started 10 s later: every query answered, each under 2 s,
+#     events there before the kill (the listener was live), events of the queries answered in the
+#     outage counted delivered late or lost. INFO lines: bytes per event (n, median, mean, max) and
+#     the exception classes Trino logged for the producer, the mechanism of any loss. What it does
+#     not prove: that no event is lost (claim 3's stop loses them; the soak's landing measures it)
+#   7 the guard fires when the listener is off: the release's compiled usage_events_recent test
+#     (query_usage's contract, severity error), run on Trino as dbt_query_usage exactly as dbt's
+#     k2_quality wraps it, over a table of the createTimes on the topic: empty, it passes; the
+#     events as the listener delivered them pass; the same events 3 hours older (no event for 3
+#     hours, which claim 2 shows a start without the broker leaves) fail the build. That Trino
+#     starts after redpanda-init made the topic is tests/test_usage_guard.py's (compose)
+# Then `usage-listener: <n> PASS, <m> FAIL in <s> s`; exit 0 only on 7 PASS. The run is a slot job
 # (about 15 minutes): refused while another container job runs or under 10 GiB available (Trino,
 # k2-api and the broker beside the lake). A killed run leaves the lake to
 # `bash scripts/lib/throwaway-lake.sh down usage-listener`.
@@ -108,13 +122,14 @@ def statement(env, user, sql, extra):
     ctx = ssl.create_default_context(cafile=env["ca"])
     auth = base64.b64encode(f"{user}:{lake_env.password(env, user)}".encode()).decode()
     h = {"Authorization": f"Basic {auth}", "X-Trino-User": user, **extra}
-    out, t0 = {"queryId": None, "error": None, "start": time.time()}, time.monotonic()
+    out, t0 = {"queryId": None, "error": None, "start": time.time(), "rows": []}, time.monotonic()
     req = urllib.request.Request(f"{env['trino']}/v1/statement", sql.encode(), h)
     try:
         while req is not None:
             with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
                 doc = json.load(r)
             out["queryId"] = out["queryId"] or doc.get("id")
+            out["rows"] += doc.get("data", [])
             if "error" in doc:
                 out["error"] = doc["error"].get("errorName", "ERROR")
                 break
@@ -154,9 +169,42 @@ def probe(cmd, label, *args):
         e = next(e for e in m.expectations if isinstance(e, model.TableExpectation) and "rest" in e.via)
         path, _ = av.route(Path(env["release"]), e.table)
         t0 = time.monotonic()
-        status, body = av.api_get(av.API_URL + path, av.api_key(av.connect(Path("/work/env.json"))[1], e.principal) or "", {"limit": "1"})
+        key = av.api_key(av.connect(Path("/work/env.json"))[1], e.principal) or ""
+        status, body = av.api_get(av.API_URL + path, key, {"limit": str(av.REST_PAGE)})  # one page, the whole table
         rows = [{"principal": e.principal, "path": path, "status": status, "rows": len(body.get("rows", [])),
                  "error": body.get("error"), "seconds": round(time.monotonic() - t0, 3)}]
+    elif cmd == "guard":  # the release's usage_events_recent on Trino, as the builder, over the topic's createTimes
+        import re
+        import yaml
+        compiled = Path(env["release"]) / "compiled/dbt/models/governance/query_usage/_models.yml"
+        (rule,) = [t["k2_quality"] for m in yaml.safe_load(compiled.read_text())["models"] for t in m.get("data_tests") or []
+                   if isinstance(t, dict) and (t.get("k2_quality") or {}).get("name") == "usage_events_recent"]
+        times = [t for r in records("/work/usage/topic.bin")
+                 if isinstance(t := ((parse(r) or {}).get("eventPayload") or {}).get("createTime"), str) and re.fullmatch(r"[0-9TZ:.+-]+", t)]
+        table, errors = '"governance_build"."query_usage__base"."k2_guard_probe"', []
+        test = (f"SELECT count(*) FROM (SELECT metric_value FROM ({rule['arguments']['query'].replace('${table}', table)}) "
+                f"AS k2_quality (metric_value) WHERE NOT coalesce({rule['arguments']['holds']}, false))")
+
+        def sql(text):
+            r = statement(env, "dbt_query_usage", text, {"X-Trino-Source": SOURCE})
+            errors.extend([r["error"]] if r["error"] else [])
+            return r["rows"][0][0] if r["rows"] else None
+
+        def values(hours):
+            return ", ".join(f"(cast(from_iso8601_timestamp_nanos('{t}') - interval '{hours}' hour as timestamp(6) with time zone))" for t in times)
+
+        sql(f"CREATE TABLE {table} (created_at timestamp(6) with time zone)")
+        empty = sql(test)
+        if times:
+            sql(f"INSERT INTO {table} VALUES {values(0)}")
+        live = sql(test)
+        sql(f"DELETE FROM {table}")
+        if times:
+            sql(f"INSERT INTO {table} VALUES {values(3)}")
+        off = sql(test)
+        sql(f"DROP TABLE {table}")
+        rows = [{"severity": (rule.get("config") or {}).get("severity"), "events": len(times), "empty": empty, "live": live, "off": off,
+                 "error": ",".join(errors) or None, "seconds": 0}]
     else:
         raise SystemExit(f"probe: no command {cmd}")
     out.write_text(json.dumps(rows))
@@ -223,6 +271,9 @@ def judge(cmd, d, *args):
     if cmd == "seen":  # every query of the label has its event on the topic
         rows = load(d, args[0])
         sys.exit(0 if rows and all(r["queryId"] in ids for r in rows) else 1)
+    if cmd == "seen-any":  # some query of the recovery probes r0, r1, ... has its event on the topic
+        rows = [r for x in sorted(d.glob("r[0-9]*.json")) for r in json.loads(x.read_text())]
+        sys.exit(0 if any(r["queryId"] in ids for r in rows) else 1)
     f = facts(d)
     num = lambda k, default=-1: int(f.get(k, default))
     answered = lambda rows: bool(rows) and all(r.get("error") is None for r in rows)
@@ -309,7 +360,7 @@ def judge(cmd, d, *args):
     mine = [e for e in api if ctx(e).get("user") == caller]
     claim(5, rest.get("status") == 200 and any(ctx(e).get("principal") == "svc.api" and meta(e).get("queryState") == "FINISHED" for e in mine)
           and all(ctx(e).get("principal") == "svc.api" for e in api),
-          f"GET {rest.get('path')} as {caller}: HTTP {rest.get('status')}; {len(mine)} event(s) with user {caller}: principal "
+          f"GET {rest.get('path')} as {caller}: HTTP {rest.get('status')} ({rest.get('rows')} rows); {len(mine)} event(s) with user {caller}: principal "
           f"{sorted({str(ctx(e).get('principal')) for e in mine})}, originalUser {sorted({str(ctx(e).get('originalUser')) for e in mine})}, "
           f"state {sorted({str(meta(e).get('queryState')) for e in mine})}; k2-api events' principals {sorted({str(ctx(e).get('principal')) for e in api})}; "
           f"inputs {sorted({'.'.join(str(i.get(k)) for k in ('catalogName', 'schema', 'table')) for e in mine for i in ins(e)})}")
@@ -322,12 +373,30 @@ def judge(cmd, d, *args):
     sizes = [len(r["value"]) for r in recs]
     size = (f"n {len(sizes)}, median {statistics.median(sizes):.0f}, mean {statistics.mean(sizes):.0f}, max {max(sizes)}"
             if sizes else "no record")
-    claim(6, f.get("live_c6pre") == "1" and answered(c6) and len(c6) == 40 and slowest(c6) < 2 and bool(got(before)) and bool(outage),
-          f"listener live after the stop's restart: {f.get('live_c6pre') == '1'}; killed during {len(c6)} queries {says(c6)}, slowest "
-          f"{slowest(c6)} s (bound 2 s); events before the kill {len(got(before))}/{len(before)}, of queries answered in the outage "
-          f"{len(got(outage))} delivered late and {len(outage) - len(got(outage))} lost of {len(outage)}, after the broker's start "
-          f"{len(got(after))}/{len(after)}; bytes per event {size}")
+    probes = [load(d, x.stem) for x in sorted(d.glob("r[0-9]*.json"), key=lambda x: int(x.stem[1:]))]
+    first = next((i for i, rows in enumerate(probes) if got(rows)), None)
+    earlier = probes[:first] if first is not None else probes
+    late = sum(bool(got(rows)) for rows in earlier)
+    stopped = float(f.get("back_at", "nan")) - float(f.get("stop_at", "nan"))
+    recovered = f.get("recovered_s", "none")
+    claim(6, recovered != "none" and answered(c6) and len(c6) == 40 and slowest(c6) < 2 and bool(got(before)) and bool(outage),
+          f"after a {stopped:.0f} s stop, the first probe event landed {recovered} s after the broker answered again (probe "
+          f"{'none' if first is None else first + 1} of {len(probes)}; the earlier probes' events: {late} delivered late, "
+          f"{len(earlier) - late} lost); then killed for 10 s during {len(c6)} queries {says(c6)}, slowest {slowest(c6)} s (bound 2 s); "
+          f"events before the kill {len(got(before))}/{len(before)}, of queries answered in the outage {len(got(outage))} delivered "
+          f"late and {len(outage) - len(got(outage))} lost of {len(outage)}, after the broker's start {len(got(after))}/{len(after)}")
     print(f"INFO bytes per event: {size}")
+    print(f"INFO the producer's exception classes in Trino's log (class:count): {f.get('producer_errors') or 'none'}")
+
+    g = (load(d, "guard") or [{}])[0]
+    verdict = lambda x: "passes" if x == 0 else "fails the build" if x == 1 else f"gave {x!r}"
+    claim(7, g.get("severity") == "error" and (g.get("empty"), g.get("live"), g.get("off")) == (0, 0, 1) and g.get("events", 0) > 0
+          and not g.get("error"),
+          f"the release's usage_events_recent (severity {g.get('severity')}) on Trino as dbt_query_usage, as dbt's k2_quality wraps it: "
+          f"over an empty table it {verdict(g.get('empty'))}; over the {g.get('events')} events the listener delivered it "
+          f"{verdict(g.get('live'))}; over the same events 3 hours older (no event for 3 hours, as claim 2's listener left off) it "
+          f"{verdict(g.get('off'))}"
+          + (f"; errors {g['error']}" if g.get("error") else ""))
 
 
 if __name__ == "__main__":
@@ -364,6 +433,17 @@ rp_up() {  # throwaway-lake.sh's broker (compose's image, dev-container, one sha
 consume() {  # the topic whole: rpk's header line, then the key and value bytes, per record
   timeout 60 docker exec "$RPC" rpk topic consume "$TOPIC" -o :end -f '%p %o %K %V\n%k%v\n' > "$U/topic.bin" 2> "$U/consume.err"
 }
+recover() {  # recover <seconds>: a probe query r0, r1, ... every 10 s until one's event is on the topic
+  local t0=$SECONDS i=0
+  while [ $((SECONDS - t0)) -lt "$1" ]; do
+    probe queries "r$i" 1 0 >> "$U/recover.log"
+    if consume && judge seen-any "$U"; then
+      fact recovered_s "$((SECONDS - t0))"; echo "$P: the producer delivered again, $((SECONDS - t0)) s after the broker answered"; return 0
+    fi
+    i=$((i + 1)); sleep 10
+  done
+  fact recovered_s none; echo "$P: no probe event in $1 s"
+}
 wait_events() {  # wait_events <label> <seconds>: until every query of <label> has its event on the topic
   local t0=$SECONDS
   while [ $((SECONDS - t0)) -lt "$2" ]; do
@@ -397,21 +477,23 @@ probe queries c1 3 0.2
 wait_events c1 60
 probe queries c4 2 0 fail                                                        # 4: a failed query
 probe rest c5                                                                    # 5
-docker stop -t 10 "$RPC" >/dev/null; echo "$P: broker stopped"                    # 3
+fact stop_at "$(now)"; docker stop -t 10 "$RPC" >/dev/null; echo "$P: broker stopped"  # 3
 probe queries c3 20 0.5
 fact maxblock "$(logged 'max\.block\.ms *[=:] *1000([^0-9]|$)')"
 fact maxblock_default "$(logged 'max\.block\.ms *[=:] *60000')"
-docker start "$RPC" >/dev/null; rp_wait                                          # 6
-probe queries c6pre 1 0
-wait_events c6pre 90
+docker start "$RPC" >/dev/null; rp_wait; fact back_at "$(now)"                    # 6
+recover 300
 probe queries c6 40 0.5 & bg=$!
 sleep 5; fact kill_at "$(now)"; docker kill "$RPC" >/dev/null; echo "$P: broker killed"
 sleep 10; fact start_at "$(now)"; docker start "$RPC" >/dev/null; echo "$P: broker started"
 wait "$bg"
 rp_wait && sleep 30  # late deliveries
 consume || echo "$P: the topic could not be read: $(tail -2 "$U/consume.err")"
+probe guard guard                                                                 # 7
+fact producer_errors "$(docker logs "$TRINO" 2>&1 | grep -E 'WARN|ERROR' | grep -i kafka | grep -oE '[A-Za-z]+(Exception|Error)\b' \
+  | sort | uniq -c | awk '{printf "%s%s:%s", NR > 1 ? "," : "", $2, $1}')"
 
 judge claims "$U" "$STATE/releases/$ID/compiled/trino/etc/event-listener.properties" | tee "$U/claims"
 pass=$(grep -c '^PASS' "$U/claims"); fail=$(grep -c '^FAIL' "$U/claims")
 echo "$P: $pass PASS, $fail FAIL in $((SECONDS - T0)) s"
-[ "$pass" = 6 ] && [ "$fail" = 0 ]
+[ "$pass" = 7 ] && [ "$fail" = 0 ]

@@ -242,6 +242,13 @@
         "day(created_at)"
       ],
       "retentionDays": null,
+      "quality": [
+        {
+          "name": "usage_events_recent",
+          "type": "custom",
+          "description": "Trino's listener is live. It writes an event for every query, the platform's own included, and this DAG's previous run queried Trino an hour before, so a table whose newest event is over 2 hours old means no event has landed since: the listener is off (a Trino start that could not reach Redpanda leaves it off until Trino's next start, W0-1) or the topic stopped reaching bronze. The build fails, so ProductRunFailed_query_usage fires within 3 hours of the last event; restart Trino with Redpanda up. An empty table passes (a throwaway lake, or a stack before its first event, which usage-tick.sh checks at deploy); the first run after a platform idle for 2 hours fails once."
+        }
+      ],
       "roles": [],
       "readers": [],
       "dbtDocs": "dbt-docs/#!/model/model.k2.query_usage__query_usage"

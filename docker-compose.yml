@@ -1234,6 +1234,12 @@ services:
         condition: service_healthy
       lake-init:   # creates the domain warehouses
         condition: service_completed_successfully
+      # creates k2.governance.query-usage (after Redpanda is healthy): Trino's usage listener checks
+      # the topic once, at start, and stays off until the next start if it cannot (W0-1). Compose
+      # alone honours this (`docker compose up`); deploy recreates Trino with --no-deps, and a
+      # daemon restart ignores it, so query_usage's usage_events_recent test catches the rest.
+      redpanda-init:
+        condition: service_completed_successfully
     deploy:
       resources:
         limits:

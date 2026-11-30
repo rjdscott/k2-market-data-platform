@@ -161,6 +161,7 @@ def test_the_usage_listener_sends_i2s_completed_events_to_the_usage_topic(name: 
     assert listener["kafka-event-listener.publish-created-event"] == "false" and "kafka-event-listener.created-event.topic" not in listener
     excluded = listener["kafka-event-listener.excluded-fields"].split(",")
     assert {"query", "preparedQuery", "remoteClientAddress", "userAgent"} <= set(excluded)  # D5's three
+    assert {"originalRoles", "timezone", "fatal"} <= set(excluded)  # what W0-1 saw Trino 484 send beyond I-2's paths
     assert len(excluded) == len(set(excluded)) and not set(excluded) & KEPT
     # nothing else that changes what leaves Trino: no env-var-prefix (eventMetadata is {}), no anonymization
     assert set(listener) == frozen.keys() | FAILURE_SETTINGS

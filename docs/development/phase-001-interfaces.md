@@ -1035,7 +1035,7 @@ kafka-event-listener.broker-endpoints=redpanda:9092
 kafka-event-listener.publish-created-event=false
 kafka-event-listener.publish-completed-event=true
 kafka-event-listener.completed-event.topic=k2.governance.query-usage
-kafka-event-listener.excluded-fields=query,preparedQuery,plan,jsonPlan,payload,tables,routines,uri,remoteClientAddress,userAgent,clientInfo,clientTags,traceToken,sessionProperties,serverAddress,failureMessage,failuresJson,failureHost,failureTask,warnings,statistics,selectColumnsLineageInfo,output,connectorInfo,connectorMetrics
+kafka-event-listener.excluded-fields=query,preparedQuery,plan,jsonPlan,payload,tables,routines,uri,remoteClientAddress,userAgent,clientInfo,clientTags,traceToken,sessionProperties,serverAddress,failureMessage,failuresJson,failureHost,failureTask,warnings,statistics,selectColumnsLineageInfo,output,connectorInfo,connectorMetrics,originalRoles,timezone,fatal
 ```
 
 Completed events only (one per query, finished or failed). No `env-var-prefix`, so `eventMetadata`
@@ -1129,6 +1129,16 @@ grant.
 **The DAG,** `query_usage`, `cron: "13 * * * *"`, the Kafka connector's tasks (I-1 of 2026-11-28),
 `maxOffsetsPerPartition` B1-U4's. Its builder and publisher are `dbt_query_usage` and
 `pub_query_usage` (`model.builder`, `model.publisher`).
+
+**Amended 2026-11-30, from W0-1's run** (`scripts/verify/usage-listener.sh` on a release of
+`phase/006-007-b1`, claims 1 to 4). Trino 484 sent three leaf paths the list above did not name
+and the paragraph above did not keep: `context.originalRoles` and `context.timezone` (about the
+user and the session) and `failureInfo.errorCode.fatal`. All three are now excluded at the
+listener (the block above), so less leaves Trino and silver, which reads none of them, is
+unchanged. The run also settled what this section left open: an excluded field is omitted, not
+written null; `inputs[].columns` are `{"name", "type"}` objects; the three times are ISO 8601 UTC
+text with nine fraction digits and `Z`; and after a start that could not reach the broker the
+listener stays off until Trino's next start, as the source reads.
 
 ## The Kafka JSON payload, 2026-11-30 (phases 006 and 007, step I-3)
 
