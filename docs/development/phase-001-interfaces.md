@@ -1655,3 +1655,100 @@ a product of a new domain onto the rehearsal project (the merge path) and record
 baseline; 7d deploys a second product of that domain from its own release, asserts the baseline's
 deploy refused while that product's storage is held, then runs `make demo-reset
 PROJECT=k2-rehearsal` and its verify; twice. The stand-in scheduler gains `dags delete`.
+
+## The day slots, data side, 2026-11-30 (phases 006 and 007, step I-9)
+
+Frozen for B1-S1 to B1-S8 and W0-6, from D1 and the breakdown's defaults; k2-api's read of them is
+I-5's. A reader still reaches a dbt or code output only through a guarded view over a tag
+(ADR-061): a past day is a view of its own over a tag of its own, never `FOR VERSION AS OF` on a
+view, which Trino 484 refuses and the access suite holds (`tests/access/expectations.yaml:80-82`).
+Two choices here depart from the breakdown, each to keep today's data path byte for byte until its
+step lands: the slot views sit under a new key of `views.json`, and the tag comes from the view.
+
+**Names** (`model.py`, B1-S1), every time a UTC date:
+
+| Name | Value |
+|---|---|
+| `ASOF_SLOTS` | 8: the publish day and the seven before it are held |
+| `slot_of(day)` | `(day - date(1970, 1, 1)).days % 8` |
+| `slot_tag(i)` | `asof_<i>`, a tag on the base |
+| `slot_marker(i, day)` | `asof_<i>_<yyyymmdd>`, a tag on the same snapshot, saying which day the slot holds |
+| `slot_view_relation(relation, i)` | `<reader relation>__asof_<i>`, in the reader namespace beside the reader view (a table name holds no `__`, so it is never a table's, `model.py:301`) |
+
+Every ref of a base whose name starts with `asof_` is one of these two forms or drift. The outputs
+with slots are exactly those with a reader view: every dbt or code output of a product not retired
+(`platform/k2gen/k2gen/emit/lake.py:298-299`). The lake emitter refuses an output whose slot view's
+name would pass `model.MAX_IDENTIFIER` (63): a table name of at most 55 characters (the repository's
+longest is well under).
+
+**`views.json` and the view files** (B1-S1): `{"views": [<unchanged>], "slots": [<entry>, ...]}`, the
+`slots` entries sorted by `relation`, eight per view: `{"relation": <slot view>, "base": <the view's
+base>, "columns": <the view's C>, "owner": <its publisher>, "slotOf": <the reader view>, "slot":
+<0 to 7>}`. A release without the key has no slots (`[]`). Every reader of `views` keeps reading
+it unchanged; that is why the slots are not in that list: the wrapper maps `views` by base
+(`docker/dbt-runner/k2_dbt.py:248`) and would find eight views per base, and the access suite's
+stage creates every entry of `views` as an `audited` view (`scripts/access_verify.py:908-910`). Each
+slot view's SQL file is emitted too, `compiled/trino/views/<slot view>.sql` (`model.view_sql_path`),
+so deploy's changed-view test covers slots as it covers views (`scripts/deploy.py:520-522`).
+
+**The SQL and its owner.** `model.View` gains `slot: int | None = None` and `slot_of: str | None =
+None`; `lake.view_sql(view, columns)` keeps its signature and writes `slot_tag(view.slot)` where it
+writes `'audited'` when `slot` is set, in both places: `SELECT <columns> FROM <base> FOR VERSION AS
+OF 'asof_<i>' WHERE EXISTS (SELECT 1 FROM "<base>$refs" WHERE "name" = 'asof_<i>' AND "type" =
+'TAG')`. `create_view` and `view_update` are unchanged, so a slot view is the publisher's definer
+view through the build catalog, as a reader view is. The breakdown's "`view_sql` takes the tag" is
+replaced: with the tag on the view, the drift check's signature branch
+(`scripts/verify/catalog_drift.py:243-252`) is never reached, and B1-S1 need not merge with B1-S6a.
+
+**The tag commit** (B1-S4a, in `publish`, `k2_dbt.py:723-809`, `tag_change` at `:633-641`). With `D`
+the UTC date of the wrapper's clock read once, just before the commit, and `i = slot_of(D)`, each
+output's table change in the one commit per warehouse gains, beside the `audited` move it has:
+
+- requirements: `assert-ref-snapshot-id` of `asof_<i>` at the snapshot this run found it on (null
+  for none), and of each marker `asof_<i>_*` the run found, at its snapshot;
+- updates: `set-snapshot-ref` `asof_<i>`, type tag, to the tested snapshot; `set-snapshot-ref`
+  `asof_<i>_<D>`, type tag, to it; `remove-snapshot-ref` of every other `asof_<i>_*` found.
+
+So `audited`, the day's slot and its marker move in one catalog commit or not at all; a 409 is
+today's exit 3, nothing moved. The refs are read with the heads before the build (`run`,
+`k2_dbt.py:829-832`). A second publish the same day moves the same slot again; a day with no publish
+leaves the slot of eight days before in place, under its old marker. Rollback and reconcile move no
+slot.
+
+**The day's slot view** (B1-S4b): narrowed before the commit and widened after it with the main
+view (ADR-061 part 5, `lake.view_update(slot view, old, new)`), `old` the columns of the snapshot
+the slot held before (None when it held none: created after the commit), `new` the tested one's.
+The other seven slot views are not touched.
+
+**Deploy's views step** (B1-S5): for each `slots` entry of the target release whose base holds the
+tag `asof_<i>`, `create_view(slot view, columns)` as the publisher, `columns` C's columns that the
+slot's snapshot holds by name; an entry whose tag is absent gets no view, since Trino resolves the
+version when it creates the view. As views are, only entries new or changed against the source
+release, or whose snapshot lacks a column the view selects.
+
+**The drift rules** (B1-S6a, B1-S6b), per output, beside today's view and tag rules:
+
+| Line | When |
+|---|---|
+| `DRIFT` | a slot view whose SQL is not `view_sql(slot view, C's columns its slot's snapshot holds)` or whose owner is not the publisher; a ref named `asof_*` of neither form; a slot tag on a snapshot no `audited` run record of the base names (`k2runs.audited_snapshots(conn, table) -> set[int]`, new, beside `newest_audited`, `platform/runs/k2runs.py:86`); a marker with no slot tag, or on another snapshot than its slot tag, or a second marker in one slot; a marker's date not a real day, not of its slot (`slot_of(date) != i`), or after today |
+| `PENDING` | a slot view whose slot tag is absent (it fails closed at its guard: a base recreated by a full refresh or a restore loses its slots, and `as_of` answers 422 for those days, I-5); a slot tag with no marker (k2-api never picks it) |
+| `SKIP` | the slot-against-record rule, when the check runs without run records (`newest_audited` None), as for the `audited` tag today |
+| `LEFT` | a slot view of a release in `--left-by`, as for a reader view (`left_by` reads `slots` too) |
+
+A PENDING line never fails the wrapper's reconcile, so a recreated base never blocks a build.
+
+**Maintain is unchanged:** Iceberg never expires a tagged snapshot, and `maintain` fails the run if
+any ref vanishes in expiry (`docker/lake/maintain.py:269-273`); W0-6 proves a slot survives a 1-day
+retention.
+
+**Rules and coverage** (B1-S2, B1-S3): each slot view gets a copy of every table rule its reader view
+gets (readers' privileges, row filter, column masks; the publisher's), adjacent after it, in slot
+order, so Trino's first match gives a slot view its main view's policy; the rules emitter's test
+compares the two for each policy kind (mask, row scope, delay). `access.expectation-missing` asks no
+row for a slot view: its main view's rows cover it. The canary's slot rows (B1-S8, sitting item 4)
+prove it live: each role's read of one slot view of `governance.access_canary.events` under the main
+view's policy, the slot's base denied, `FOR VERSION AS OF` on a slot view an error.
+
+**Not owned by any B1 row:** the access suite's stage (`scripts/access_verify.py:892-911`) commits
+only `audited` and creates only `views`; for B1-S8's rows to run on a throwaway it must also set each
+canary output's slot tag and marker in that commit and create its slot views. B1-S8 takes that file.
