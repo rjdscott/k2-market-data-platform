@@ -515,6 +515,9 @@ def reconcile(ctx: Ctx, io: Any) -> None:
         for v in o.slots:
             if (sid := found.get(k2.slot_tag(v.slot))) is None:
                 continue  # no tag: the view, if any, fails closed at its guard; the slot's next publish makes it
+            days = [d for n, s in found.items() if (d := k2.marker_day(n)) and d[0] == v.slot and s == sid]
+            if days and k2.slot_stale(max(days)[1], today()):
+                continue  # past its life (B1-S9): maintain drops the view and the refs; nothing makes the view again
             cols = io.columns(o.relation, sid)
             if not any(c in cols for c in v.columns):
                 continue  # no view of the contract can read that snapshot: the drift check's to judge
@@ -826,6 +829,12 @@ def clock() -> datetime:
     """The one read of the clock whose UTC date is the day a publish moves (I-9): every output's
     slot, marker and slot view of the build are that day's, a build across midnight included."""
     return datetime.now(timezone.utc)
+
+
+def today() -> date:
+    """The UTC day a day slot's age is counted to (model.slot_stale, B1-S9): its own read, never
+    clock()'s, which is the publish's one."""
+    return datetime.now(timezone.utc).date()
 
 
 def slot_refs(rel: str, refs: dict[str, tuple[str, int]] | None) -> dict[str, int]:
@@ -1339,7 +1348,8 @@ class Live:
         snapshots = getattr(self.k2runs, "audited_snapshots", None)
         found: dict[str, list[str]] = catalog_drift.drift(self.uri, catalog_drift.expected(self.ctx.release_path),
                                                           newest_audited=lambda t: self.k2runs.newest_audited(runs, t), only=own,
-                                                          **({"audited_snapshots": lambda t: snapshots(runs, t)} if snapshots else {}))
+                                                          **({"audited_snapshots": lambda t: snapshots(runs, t)} if snapshots else {}),
+                                                          today=today())  # the day the reconcile ages slots by (B1-S9)
         return found
 
 

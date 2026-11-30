@@ -352,3 +352,22 @@ else:
         monkeypatch.delenv("K2_RUNS_USER", raising=False)
         readers = cd.runs_readers("pw", "ca")
         assert readers["newest_audited"](RECORD) == 2 and readers["audited_snapshots"](RECORD) == {1, 2} and made == ["svc.runs"]
+
+    # --- a slot past its life (B1-S9) --------------------------------------------------------
+
+    SLOT2 = {"asof_2": 1, "asof_2_20261121": 1}  # slot 2's day, 2026-11-21: nine days before TODAY, eight before the 29th
+
+    def test_a_slot_past_eight_days_with_no_view_is_pending_and_at_eight_its_view_is_still_due(drift: Any) -> None:
+        stale = drift(lake_state(base(SLOT3 | SLOT2), at_rest()))
+        assert stale["differences"] == [], stale
+        assert f"PENDING view {RELATION}__asof_2: its day 2026-11-21 is more than 8 days before 2026-11-30; maintain drops the slot" \
+            in stale["pending"]
+        due = drift(lake_state(base(SLOT3 | SLOT2), at_rest()), today=date(2026, 11, 29))  # slot 3's marker is then a day ahead too
+        assert f"DRIFT view {RELATION}__asof_2 ({W}.{NS}.{T}__asof_2): missing; its base holds its slot's tag asof_2" in due["differences"]
+        assert not any("__asof_2: its day" in p for p in due["pending"])
+
+    def test_a_slot_view_standing_past_its_life_is_pending_until_maintain_and_still_held_to_its_sql(drift: Any) -> None:
+        standing = drift(lake_state(base(SLOT3 | SLOT2), at_rest(**{f"{T}__asof_2": stored(view(2))})))
+        assert standing["differences"] == [] and any("__asof_2: its day 2026-11-21" in p for p in standing["pending"])
+        tampered = drift(lake_state(base(SLOT3 | SLOT2), at_rest(**{f"{T}__asof_2": stored(view(2), owner="pub_x")})))
+        assert any(f"DRIFT view {RELATION}__asof_2: trino.run-as-owner 'pub_x'" in d for d in tampered["differences"]), tampered

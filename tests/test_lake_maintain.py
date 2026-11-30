@@ -520,3 +520,165 @@ def test_compact_is_refused_for_a_file_product(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         M.main(["--release", "r1", "--product", PIPELINE["product"], "--run-id", f"{PIPELINE['dagId']}/manual__1",
                 "--compact"])
+
+
+# --- the day slots' life (I-9, B1-S9) -------------------------------------------------------------
+
+import ast  # noqa: E402
+from datetime import date, timedelta  # noqa: E402
+
+VIEWS_JSON = json.loads((ROOT / "platform/k2gen/tests/golden/lake/compiled/trino/views.json").read_text())
+SILVER = "sensor_net.station_readings__base.silver_readings"
+VIEW = "sensor_net.station_readings.silver_readings"
+TODAY = date(2026, 11, 30)  # slot 3
+
+
+def model_literals(*names):
+    """platform/k2gen's model.py constants, read as literals: this suite has no k2gen."""
+    tree = ast.parse((ROOT / "platform/k2gen/k2gen/model.py").read_text())
+    found = {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body
+             if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and n.targets[0].id in names}
+    return [found[n] for n in names]
+
+
+def test_the_slot_constants_are_k2gens_and_a_marker_of_exactly_eight_days_stands():
+    assert (M.ASOF_SLOTS, M.ASOF_MAX_AGE_DAYS) == tuple(model_literals("ASOF_SLOTS", "ASOF_MAX_AGE_DAYS")) == (8, 8)
+    assert not M.slot_stale(TODAY - timedelta(days=8), TODAY) and M.slot_stale(TODAY - timedelta(days=9), TODAY)
+    assert M.marker_day("asof_3_20261130") == (3, TODAY) and M.marker_day("asof_4_20261130") is None
+    assert M.marker_day("asof_3_20261131") is None and M.marker_day("asof_8_20261208") is None
+
+
+def test_a_product_ages_its_own_slots_and_the_run_records_host_every_products():
+    own = M.slots_of(PIPELINE, VIEWS_JSON)
+    assert list(own) == [SILVER] and [s["slot"] for s in own[SILVER]] == list(range(8))
+    host = M.slots_of({**PIPELINE, "build": {"outputs": []}, "maintain": {"cron": "1 * * * *", "platform": ["x.y.z"]}}, VIEWS_JSON)
+    assert set(host) == {SILVER, "ops_insight.daily_load__base.gold_daily_load"}
+    assert M.slots_of(PIPELINE, {"views": VIEWS_JSON["views"]}) == {}  # a release before I-9
+
+
+class FakeCatalog:
+    """One warehouse of Lakekeeper: a table's refs, the reader namespace's views, the calls in order."""
+
+    def __init__(self, refs, views, calls, status=None):
+        self.base, self.refs, self.views, self.calls, self.status = "http://lk/v1/wh", refs, views, calls, status or {}
+
+    def _path(self, table):
+        _, ns, t = table.split(".")
+        return f"{self.base}/namespaces/{ns}/tables/{t}"
+
+    def _call(self, method, url, body=None):
+        self.calls.append((method, url))
+        if (method, url) in self.status:
+            return self.status[(method, url)], {}
+        if method == "GET":
+            return (200, {"metadata": {"refs": {r: {"snapshot-id": s, "type": "tag"} for r, s in self.refs.items()}}}) \
+                if self.refs is not None else (404, {})
+        name = url.rsplit("/", 1)[1]
+        if name in self.views:
+            self.views.remove(name)
+            return 204, {}
+        return 404, {}
+
+    def commit(self, table, change):
+        self.calls.append(("COMMIT", change))
+        if any(self.refs.get(r["ref"]) != r["snapshot-id"] for r in change["requirements"]):
+            return 409, {}
+        for u in change["updates"]:
+            del self.refs[u["ref-name"]]
+        return 200, {}
+
+
+def slots_world(**changes):
+    """silver's base: audited on 9; slot 3 (today's) and slot 5 (2026-11-24, six days) fresh; slot 0
+    (2026-11-19, eleven days) and slot 2 (2026-11-21, nine days) past their life."""
+    refs = {"main": 9, "audited": 9, "asof_3": 9, "asof_3_20261130": 9, "asof_5": 7, "asof_5_20261124": 7,
+            "asof_0": 6, "asof_0_20261119": 6, "asof_2": 5, "asof_2_20261121": 5} | changes
+    views = {f"silver_readings__asof_{i}" for i in (0, 2, 3, 5)}
+    return refs, views
+
+
+def test_a_slot_past_eight_days_loses_its_view_then_its_refs_and_the_rest_stay():
+    refs, views = slots_world()
+    calls = []
+    code, done = M.age_slots(M.slots_of(PIPELINE, VIEWS_JSON), lambda w: FakeCatalog(refs, views, calls), TODAY)
+    assert code == M.EXIT_OK and done == {"views": [f"{VIEW}__asof_0", f"{VIEW}__asof_2"], "refs": [f"{SILVER}@asof_0", f"{SILVER}@asof_2"], "moved": []}
+    assert views == {"silver_readings__asof_3", "silver_readings__asof_5"}
+    assert refs == {"main": 9, "audited": 9, "asof_3": 9, "asof_3_20261130": 9, "asof_5": 7, "asof_5_20261124": 7}
+    # the view before the refs, each removal asserting the refs where they were found
+    order = [c[0] if c[0] != "DELETE" else c[1].rsplit("/", 1)[1] for c in calls]
+    assert order.index("silver_readings__asof_0") < [i for i, c in enumerate(calls) if c[0] == "COMMIT"][0]
+    (first,) = [c[1] for c in calls if c[0] == "COMMIT" and c[1]["updates"][0]["ref-name"].startswith("asof_0")]
+    assert first == {"requirements": [{"type": "assert-ref-snapshot-id", "ref": "asof_0", "snapshot-id": 6},
+                                      {"type": "assert-ref-snapshot-id", "ref": "asof_0_20261119", "snapshot-id": 6}],
+                     "updates": [{"action": "remove-snapshot-ref", "ref-name": "asof_0"},
+                                 {"action": "remove-snapshot-ref", "ref-name": "asof_0_20261119"}]}
+    again = []  # a rerun finds nothing past its life: a no-op
+    assert M.age_slots(M.slots_of(PIPELINE, VIEWS_JSON), lambda w: FakeCatalog(refs, views, again), TODAY) == \
+        (M.EXIT_OK, {"views": [], "refs": [], "moved": []})
+    assert [c[0] for c in again] == ["GET"]
+
+
+@pytest.mark.parametrize("age", [8, 9])
+def test_the_boundary_is_exactly_eight_utc_days(age):
+    day = TODAY - timedelta(days=age)
+    i = (day - date(1970, 1, 1)).days % 8
+    refs, views = {"audited": 9, f"asof_{i}": 4, f"asof_{i}_{day:%Y%m%d}": 4}, {f"silver_readings__asof_{i}"}
+    _, done = M.age_slots({SILVER: [s for s in VIEWS_JSON["slots"] if s["base"] == SILVER]}, lambda w: FakeCatalog(refs, views, []), TODAY)
+    assert (done["views"] == [f"{VIEW}__asof_{i}"]) == (age == 9) and (f"asof_{i}" in refs) == (age == 8)
+
+
+def test_todays_slot_past_its_life_loses_its_view_and_keeps_its_refs_for_todays_publish():
+    refs, views = {"audited": 9, "asof_3": 2, "asof_3_20261114": 2}, {"silver_readings__asof_3"}  # 16 days old, today's slot
+    calls = []
+    _, done = M.age_slots(M.slots_of(PIPELINE, VIEWS_JSON), lambda w: FakeCatalog(refs, views, calls), TODAY)
+    assert done == {"views": [f"{VIEW}__asof_3"], "refs": [], "moved": []} and "asof_3" in refs and not views
+    assert not [c for c in calls if c[0] == "COMMIT"]
+
+
+def test_a_slot_moved_under_the_removal_is_left_and_a_failure_is_exit_1(capsys):
+    refs, views = slots_world()
+
+    class Moving(FakeCatalog):
+        def commit(self, table, change):  # a publish moved slot 0 just before
+            self.refs["asof_0"] = 10
+            return super().commit(table, change)
+
+    _, done = M.age_slots(M.slots_of(PIPELINE, VIEWS_JSON), lambda w: Moving(refs, views, []), TODAY)
+    assert f"{SILVER}@asof_0" in done["moved"] and refs["asof_0"] == 10 and "asof_0_20261119" in refs
+    refs, views = slots_world()
+    broken = FakeCatalog(refs, views, [], status={("DELETE", "http://lk/v1/wh/namespaces/station_readings/views/silver_readings__asof_0"): 500})
+    code, _ = M.age_slots(M.slots_of(PIPELINE, VIEWS_JSON), lambda w: broken, TODAY)
+    assert code == M.EXIT_ERROR and "asof_0" in refs and "HTTP 500" in capsys.readouterr().err
+
+
+class Orphaning(FakeLake):
+    def remove_orphans(self, table, text):
+        return 0
+
+
+def test_an_unbuilt_output_ages_nothing_and_a_slotless_maintain_is_as_before():
+    calls = []
+    assert M.age_slots(M.slots_of(PIPELINE, VIEWS_JSON), lambda w: FakeCatalog(None, set(), calls), TODAY) == \
+        (M.EXIT_OK, {"views": [], "refs": [], "moved": []})
+    assert calls == [("GET", "http://lk/v1/wh/namespaces/station_readings__base/tables/silver_readings")]
+    _, before = M.maintain(PIPELINE, RETENTION, Orphaning(), FakeStore([]), AT)
+    _, also = M.maintain(PIPELINE, RETENTION, Orphaning(), FakeStore([]), AT, {}, None)
+    assert "slotsAged" not in before and before == also
+
+
+def test_maintain_ages_the_slots_before_it_expires_the_snapshots():
+    refs, views = slots_world()
+    lake, order = Orphaning(), []
+    real_run = lake.run
+    lake.run = lambda text: order.append("expire") or real_run(text)
+
+    class Logged(FakeCatalog):
+        def commit(self, table, change):
+            order.append("slot refs")
+            return super().commit(table, change)
+
+    at = datetime(2026, 11, 30, 3, 0, tzinfo=timezone.utc)
+    code, result = M.maintain(PIPELINE, RETENTION, lake, FakeStore([]), at, M.slots_of(PIPELINE, VIEWS_JSON),
+                              lambda w: Logged(refs, views, []))
+    assert result["slotsAged"]["refs"] == [f"{SILVER}@asof_0", f"{SILVER}@asof_2"]
+    assert order.index("slot refs") < order.index("expire")

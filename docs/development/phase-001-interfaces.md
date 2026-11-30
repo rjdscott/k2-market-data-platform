@@ -1753,6 +1753,31 @@ view's policy, the slot's base denied, `FOR VERSION AS OF` on a slot view an err
 only `audited` and creates only `views`; for B1-S8's rows to run on a throwaway it must also set each
 canary output's slot tag and marker in that commit and create its slot views. B1-S8 takes that file.
 
+**A slot's life, added 2026-11-30 (B1-S9, the owner's sitting).** A slot whose marker is dated
+before `today - 8` (UTC days; one dated exactly `today - 8` still stands) is past its life, the
+same bound I-5's refusal uses, so SQL and REST agree. The one definition is
+`model.ASOF_MAX_AGE_DAYS` and `model.slot_stale`; `docker/lake/maintain.py`, whose image holds no
+k2gen, copies both and `tests/test_lake_maintain.py` holds the copy equal.
+
+- **Who drops it:** `maintain.py`, before its snapshot expiry: the slot's view first, through
+  Lakekeeper's view endpoint (as deploy's views steps drop slot views; maintenance has no Trino
+  login and needs no rule), then its tag and markers in one commit asserting each where it found
+  it, so a publish moving the slot meanwhile makes it 409 and the slot is left, fresh. Today's
+  slot keeps its refs (today's publish moves them, and a removal under it would fail that
+  publish's commit); its view is dropped. The slot's snapshot then expires by the table's own
+  retention.
+- **Whose slots:** a product's maintain ages its own outputs' slots (`views.json`'s `slots` of the
+  pinned release). The run records' host (`governance.quality-results`, whose maintain lists
+  `platform` and runs hourly) ages every product's: a paused DAG runs no maintain, and the host
+  covers it within the hour. A held product's slots age too: a hold stops builds, not retention.
+  A retired product has no views or rules; deploy drops its slot views as views the target does
+  not declare, and its tags stay with its tables until `make drop`.
+- **Nothing makes its view again:** deploy's views-widen drops a stale slot's view and makes none;
+  the wrapper's reconcile makes none. The drift check calls a stale slot's view PENDING, standing
+  or absent (a standing one still held to its owner and SQL), never a missing view.
+- **Until it is dropped:** a slot crosses the bound at 00:00 UTC; its view stands until the host's
+  next hourly maintain, at most an hour, or a product's own daily one while the host is paused.
+
 ## The paged public API, 2026-11-30 (phases 006 and 007, step I-10)
 
 Frozen for B1-P1, B1-P2, W0-5b and W4-1a, from D2 and contradictions 20 and 21 of the breakdown.
