@@ -1,17 +1,20 @@
 """W3-4: GET /v1/data/{domain}/{product}/{table}, read through the reader relation as the caller,
 at the tested snapshot svc.api reads from the base's `$refs` before and after."""
 
+import ast
 import base64
 import json
 import random
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from conftest import DELAYED, FULL, KEYS, RELEASE_ID, bearer, set_state
 from fastapi.testclient import TestClient
+
+from k2api import app as api
 
 SILVER = "/v1/data/sensor-net/station-readings/silver_readings"
 VIEW = "sensor_net.station_readings.silver_readings"
@@ -193,11 +196,11 @@ def test_an_output_whose_key_no_cursor_can_walk_takes_no_cursor(client: TestClie
     assert (r.status_code, r.json()["error"]) == (400, "bad_cursor") and lake.calls == []
 
 
-def test_as_of_is_422_as_of_unavailable_whatever_its_value(client: TestClient, lake) -> None:
-    for value in ("2026-01-01T00:00:00Z", "", "1"):
-        r = client.get(SILVER, headers=bearer(FULL), params={"as_of": value})
-        assert r.status_code == 422 and r.json()["error"] == "as_of_unavailable"
-    assert lake.calls == []
+@pytest.mark.parametrize("value", ["2026-11-31", "2026-02-29", "2026-1-01", "20261129", "", "2026-11-29T00:00:00Z",
+                                   "yesterday", "2026-11-29 ", "+2026-11-29"])
+def test_as_of_not_a_real_day_is_400_bad_as_of_with_no_query(client: TestClient, lake, value: str) -> None:
+    r = client.get(SILVER, headers=bearer(FULL), params={"as_of": value})
+    assert (r.status_code, r.json()["error"]) == (400, "bad_as_of") and lake.calls == []
 
 
 def test_without_a_key_it_is_401_before_anything_else(client: TestClient, lake) -> None:
@@ -408,3 +411,91 @@ def test_a_walk_with_no_publish_across_it_repeats_and_skips_no_row(client: TestC
     assert pages == max(1, -(-len(table) // limit)) and all(set(row) == {fields} for row in rows if fields)
     north = walk(client, {"limit": str(limit), "filter.region": "north"})[0]
     assert [row["value"] for row in north] == [format(row["value"], "f") for row in ordered if row["region"] == "north"]
+
+
+TODAY = date(2026, 11, 30)  # its slot is 3: 11-27 is slot 0, 11-29 slot 2, 11-22 slot 3, 11-21 slot 2
+TAGS = ("svc.api", 'SELECT "name", "snapshot_id" FROM "sensor_net"."station_readings__base"."silver_readings$refs" '
+                   'WHERE "type" = ?', ["TAG"])
+HELD = {"audited": SNAPSHOT, "asof_0": 70, "asof_0_20261127": 70, "asof_2": 90, "asof_2_20261129": 90}
+
+
+@pytest.fixture
+def days(lake, monkeypatch):
+    monkeypatch.setattr(api, "today", lambda: TODAY)
+    lake.tags[BASE] = [HELD]
+    return lake
+
+
+def silver(releases: Path) -> dict:
+    return json.loads((releases / RELEASE_ID / "compiled/catalog/products/sensor-net.station-readings.json").read_text())["outputs"][1]
+
+
+def test_the_slot_constants_are_k2gens_literals() -> None:
+    """k2-api's image holds no k2gen: its copies are held to model.py's own literals."""
+    model = Path(__file__).parents[3] / "platform/k2gen/k2gen/model.py"
+    found = {n.targets[0].id: ast.literal_eval(n.value) for n in ast.parse(model.read_text()).body
+             if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+             and n.targets[0].id in ("ASOF_SLOTS", "ASOF_MAX_AGE_DAYS")}
+    assert (api.ASOF_SLOTS, api.ASOF_MAX_AGE_DAYS) == (found["ASOF_SLOTS"], found["ASOF_MAX_AGE_DAYS"]) == (8, 8)
+    assert api.marker_day("asof_3_20261130") == (3, TODAY) and api.marker_day("asof_4_20261130") is None
+    assert api.marker_day("asof_3_20261131") is None and api.marker_day("asof_8_20261208") is None
+
+
+@pytest.mark.parametrize("path, value", [
+    (SILVER, "2026-11-30"), (SILVER, "2026-11-22"), (SILVER, "2026-12-01"), (SILVER, "2025-11-29"),  # outside the window
+    (BRONZE, "2026-11-29"),  # a main-ref output: a connector table has no slots
+])
+def test_as_of_outside_the_window_or_on_a_main_ref_output_is_422_with_no_query(client: TestClient, days, path: str, value: str) -> None:
+    r = client.get(path, headers=bearer(FULL), params={"as_of": value})
+    assert (r.status_code, r.json()["error"]) == (422, "as_of_unavailable") and days.calls == []
+
+
+def test_as_of_on_an_output_whose_release_compiled_no_slot_views_is_422(client: TestClient, releases: Path, days) -> None:
+    path = releases / RELEASE_ID / "compiled/trino/views.json"
+    path.write_text(json.dumps({"views": json.loads(path.read_text())["views"]}))  # a release before B1-S1
+    r = client.get(SILVER, headers=bearer(FULL), params={"as_of": "2026-11-29"})
+    assert (r.status_code, r.json()["error"]) == (422, "as_of_unavailable") and days.calls == []
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("2026-11-29", (2, date(2026, 11, 29), 90)), ("2026-11-28", (0, date(2026, 11, 27), 70)),
+    ("2026-11-27", (0, date(2026, 11, 27), 70)), ("2026-11-26", None), ("2026-11-23", None),
+])
+def test_the_newest_marker_at_or_before_the_day_names_the_slot(releases: Path, days, value: str, expected) -> None:
+    rel = releases / RELEASE_ID
+    if expected is None:
+        with pytest.raises(api.Refused) as e:
+            api.day_slot(rel, silver(releases), date.fromisoformat(value), TODAY)
+        assert (e.value.status, e.value.error) == (422, "as_of_unavailable")
+    else:
+        assert api.day_slot(rel, silver(releases), date.fromisoformat(value), TODAY) == expected
+    assert days.calls == [TAGS]  # as svc.api, every tag of the base, nothing bound but the type
+
+
+@pytest.mark.parametrize("tags, expected", [
+    ({"asof_3": 50, "asof_3_20261122": 50}, (3, date(2026, 11, 22), 50)),  # dated exactly today - 8: it stands
+    ({"asof_2": 40, "asof_2_20261121": 40}, None),  # today - 9: never trusted
+    ({"asof_0_20261127": 70}, None),  # no slot tag
+    ({"asof_0": 71, "asof_0_20261127": 70}, None),  # the slot tag on another snapshot than its marker
+    ({"asof_1": 70, "asof_1_20261127": 70}, None),  # a marker not of its slot (11-27 is slot 0)
+    ({"asof_0": 70, "asof_0_20261131": 70}, None),  # not a real day
+    ({"asof_0": 70, "asof_0_20261127": 70, "asof_4": 80, "asof_4_20261123": 80}, (0, date(2026, 11, 27), 70)),
+    ({}, None),  # a base never built, or with no slot yet
+])
+def test_a_slot_is_trusted_only_within_its_life_and_under_its_own_tag(releases: Path, days, tags: dict, expected) -> None:
+    days.tags[BASE] = [tags]
+    rel, day = releases / RELEASE_ID, date(2026, 11, 28)
+    if expected is None:
+        with pytest.raises(api.Refused) as e:
+            api.day_slot(rel, silver(releases), day, TODAY)
+        assert e.value.error == "as_of_unavailable"
+    else:
+        assert api.day_slot(rel, silver(releases), day, TODAY) == expected
+
+
+def test_as_of_reads_the_slots_only_after_the_caller_is_let_read_the_view(client: TestClient, days) -> None:
+    r = client.get(GOLD, headers=bearer(FULL), params={"as_of": "2026-11-29"})  # a view granted to another reader only
+    assert r.status_code == 403 and [call[0] for call in days.calls] == ["p.analyst-full"]
+    days.calls.clear()
+    client.get(SILVER, headers=bearer(FULL), params={"as_of": "2026-11-29"})
+    assert days.calls[:2] == [probe(), TAGS]

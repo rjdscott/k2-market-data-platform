@@ -104,6 +104,7 @@ class FakeTrino:
         self.calls: list[tuple[str, str, list[Any]]] = []
         self.rows: dict[str, list[dict[str, Any]]] = {}  # relation -> rows
         self.snapshots: dict[str, list[int]] = {}  # base relation -> the id of each read in turn; the last repeats
+        self.tags: dict[str, list[dict[str, int]]] = {}  # base relation -> every tag (name: id) at each read in turn; the last repeats
         self.views = {v["relation"]: v["base"] for v in json.loads((rel / "compiled/trino/views.json").read_text())["views"]}
         # What a reader view does, for a user allowed it, while its base has no tested snapshot
         # (`FOR VERSION AS OF 'audited'` names no tag): None reads zero rows, else fails with this
@@ -136,6 +137,9 @@ class FakeTrino:
         catalog, schema, table = re.search(r' FROM "([a-z0-9_]+)"\."([a-z0-9_]+)"\."([a-z0-9_$]+)"', sql).groups()
         if not self.may_select(user, catalog, schema, table):
             raise db.Denied()
+        if table.endswith("$refs") and sql.startswith('SELECT "name", "snapshot_id" '):  # every tag: as_of's day slots
+            states = self.tags.get(f"{catalog}.{schema}.{table.removesuffix('$refs')}", [{}])
+            return [[name, snapshot] for name, snapshot in (states.pop(0) if len(states) > 1 else states[0]).items()]
         if table.endswith("$refs"):
             ids = self.snapshots.get(f"{catalog}.{schema}.{table.removesuffix('$refs')}", [])
             return [[ids.pop(0) if len(ids) > 1 else ids[0]]] if ids else []
