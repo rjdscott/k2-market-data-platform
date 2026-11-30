@@ -1,6 +1,7 @@
 """W3-4: GET /v1/data/{domain}/{product}/{table}, read through the reader relation as the caller,
 at the tested snapshot svc.api reads from the base's `$refs` before and after."""
 
+import base64
 import json
 import re
 from datetime import UTC, datetime
@@ -69,7 +70,8 @@ def test_fields_filters_and_limit_shape_the_one_statement(client: TestClient, la
         "fields": "station_id,value", "filter.region": "north", "filter.value": "-1.5",
         "filter.read_at": "2026-01-01T10:45:00+10:00", "limit": "5"})
     assert r.status_code == 200 and r.json()["rows"][0] == {"station_id": "st-1", "value": "0.000"}
-    assert lake.calls[2] == data("p.analyst-delayed", '"station_id", "value"',
+    # the key's other columns are read for `next` and returned only as fields asks
+    assert lake.calls[2] == data("p.analyst-delayed", '"station_id", "value", "read_at", "region"',
                                  ' WHERE "region" = ? AND "value" = ? AND "read_at" = ?',
                                  ["north", Decimal("-1.5"), datetime(2026, 1, 1, 0, 45, tzinfo=UTC)], limit=6)
 
@@ -121,10 +123,73 @@ def test_the_limit_is_up_to_10000(client: TestClient, lake) -> None:
     assert lake.calls[2] == data("p.analyst-full", ALL, limit=10001)
 
 
-def test_more_rows_than_the_limit_is_422_result_too_large(client: TestClient, lake) -> None:
+def test_more_rows_than_the_limit_is_a_page_and_a_next_that_holds_its_last_key(client: TestClient, lake) -> None:
     r = client.get(SILVER, headers=bearer(FULL), params={"limit": "2"})
-    assert r.status_code == 422 and r.json()["error"] == "result_too_large"
-    assert client.get(SILVER, headers=bearer(FULL), params={"limit": "3"}).status_code == 200
+    assert r.status_code == 200 and [row["station_id"] for row in r.json()["rows"]] == ["st-1", "st-2"]
+    assert decode(r.json()["next"]) == {"v": 1, "snapshot": str(SNAPSHOT), "slot": None, "asOf": None,
+                                        "key": ["st-2", "2026-01-01T00:30:00.123456+00:00", "south"]}
+    assert "=" not in r.json()["next"]
+    assert client.get(SILVER, headers=bearer(FULL), params={"limit": "3"}).json()["next"] is None  # exactly limit: the last page
+
+
+def test_the_next_page_reads_after_the_cursors_key_with_every_value_bound(client: TestClient, lake) -> None:
+    first = client.get(SILVER, headers=bearer(FULL), params={"limit": "2", "filter.region": "south"}).json()
+    lake.calls.clear()
+    r = client.get(SILVER, headers=bearer(FULL), params={"limit": "2", "filter.region": "south", "cursor": first["next"]})
+    assert r.status_code == 200
+    at = datetime(2026, 1, 1, 0, 30, 0, 123456, tzinfo=UTC)
+    assert lake.calls[2] == data("p.analyst-full", ALL, ' WHERE "region" = ? AND (("station_id" > ?) OR ("station_id" = ? AND "read_at" > ?)'
+                                 ' OR ("station_id" = ? AND "read_at" = ? AND "region" > ?))',
+                                 ["south", "st-2", "st-2", at, "st-2", at, "south"], limit=3)
+
+
+def test_a_cursor_key_value_is_bound_never_part_of_the_statement(client: TestClient, lake) -> None:
+    value = "st') OR (1=1 --"
+    r = client.get(SILVER, headers=bearer(FULL), params={"cursor": token(key=[value, "2026-01-01T00:15:00+00:00", "north"])})
+    assert r.status_code == 200 and value not in lake.calls[2][1] and lake.calls[2][2][:2] == [value, value]
+
+
+def token(**over) -> str:
+    """A cursor in I-5's shape, as k2-api writes one, with `over` in place."""
+    body = {"v": 1, "snapshot": str(SNAPSHOT), "slot": None, "asOf": None,
+            "key": ["st-2", "2026-01-01T00:30:00.123456+00:00", "south"]} | over
+    return base64.urlsafe_b64encode(json.dumps(body, separators=(",", ":")).encode()).rstrip(b"=").decode()
+
+
+def decode(next_: str) -> dict:
+    return json.loads(base64.urlsafe_b64decode(next_ + "=" * (-len(next_) % 4)))
+
+
+@pytest.mark.parametrize("cursor", [
+    "anything", "", "!!!!", token() + "=", base64.urlsafe_b64encode(b"[1]").decode().rstrip("="),
+    token(v=2), token(v="1"), token(snapshot=SNAPSHOT), token(snapshot="1e3"), token(slot=0), token(asOf="2026-01-01"),
+    token(key=["st-2", "2026-01-01T00:30:00+00:00"]), token(key=["st-2", "2026-01-01T00:30:00+00:00", "south", "x"]),
+    token(key=[2, "2026-01-01T00:30:00+00:00", "south"]), token(key=["st-2", "2026-01-01T00:30:00", "south"]),
+    token(key=["st-2", "yesterday", "south"]), token(key=["st-2\x00", "2026-01-01T00:30:00+00:00", "south"]),
+    token(key=None), token(extra=1), "x" * 5000,
+    base64.urlsafe_b64encode(b"[" * 3000).decode(),
+])
+def test_a_cursor_this_output_could_not_have_given_is_400_bad_cursor_with_no_query(client: TestClient, lake, cursor: str) -> None:
+    r = client.get(SILVER, headers=bearer(FULL), params={"cursor": cursor})
+    assert (r.status_code, r.json()["error"]) == (400, "bad_cursor")
+    assert lake.calls == []
+
+
+@pytest.mark.parametrize("change", ["no key", "a key column not required", "a key column no filter takes"])
+def test_an_output_whose_key_no_cursor_can_walk_takes_no_cursor(client: TestClient, releases: Path, lake, change: str) -> None:
+    path = releases / RELEASE_ID / "compiled/catalog/products/sensor-net.station-readings.json"
+    doc = json.loads(path.read_text())
+    for c in doc["outputs"][1]["columns"]:
+        if change == "no key":
+            c["primaryKey"] = False
+            c.pop("primaryKeyPosition", None)
+        elif c["name"] == "region" and change == "a key column not required":
+            c["required"] = False
+        elif c["name"] == "region":
+            c["type"] = "varbinary"
+    path.write_text(json.dumps(doc))
+    r = client.get(SILVER, headers=bearer(FULL), params={"cursor": token()})
+    assert (r.status_code, r.json()["error"]) == (400, "bad_cursor") and lake.calls == []
 
 
 def test_as_of_is_422_as_of_unavailable_whatever_its_value(client: TestClient, lake) -> None:
@@ -245,7 +310,7 @@ def test_rows_are_sorted_by_the_declared_key_in_its_positions(client: TestClient
             c["primaryKeyPosition"] = positions[c["name"]]
     path.write_text(json.dumps(doc))
     r = client.get(SILVER, headers=bearer(FULL), params={"fields": "station_id"})
-    assert lake.calls[2] == data("p.analyst-full", '"station_id"', order=' ORDER BY "region", "station_id", "value"')
+    assert lake.calls[2] == data("p.analyst-full", '"station_id", "region", "value"', order=' ORDER BY "region", "station_id", "value"')
     assert [row["station_id"] for row in r.json()["rows"]] == ["st-1", "st-3", "st-2"]  # north before south
 
 

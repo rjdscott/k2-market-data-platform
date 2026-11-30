@@ -34,6 +34,10 @@ PRINCIPALS = "compiled/api/principals.json"  # k2gen.model.API_PRINCIPALS: whom 
 INDEX = "compiled/catalog/index.json"  # k2gen.model.CATALOG_INDEX
 VIEWS = "compiled/trino/views.json"  # k2gen.model.VIEWS: each reader view's base
 MAX_LIMIT = 10_000  # openapi.yaml `limit`: its maximum and its default
+ASOF_SLOTS = 8  # k2gen.model.ASOF_SLOTS: day slots per dbt or code output, 0 to 7 (I-9)
+CURSOR = re.compile(r"[A-Za-z0-9_-]{1,4096}")  # a `next`: base64url without padding (I-5)
+# How a page's JSON holds a key value of each type (_json): these as JSON's own, every other as a string.
+JSON_TYPE: dict[str, Any] = {"boolean": bool, "integer": int, "bigint": int, "real": (int, float), "double": (int, float)}
 REF_TYPE = {"audited": "TAG", "main": "BRANCH"}  # k2gen.model.tested_ref, as `$refs` types it
 NOT_YET = {"TABLE_NOT_FOUND", "SCHEMA_NOT_FOUND"}  # a base before its first build
 # The column types an equality filter takes (k2gen.model.PHYSICAL_TYPE's scalars but varbinary and time).
@@ -389,8 +393,55 @@ def typed(value: str, type_: str) -> Any:
     return at if at.tzinfo is None else at.astimezone(UTC)
 
 
-def parameters(request: Request, out: dict[str, Any]) -> tuple[list[str], int, list[tuple[str, Any]]]:
-    """fields, limit and the equality filters, held to the output's declared columns."""
+def cursor_key(out: dict[str, Any]) -> list[str]:
+    """The key a cursor walks (I-5): the declared key when every column of it is required and
+    takes an equality filter, else none and the output offers no cursor: a null would be skipped by
+    the predicate, and a type no filter binds cannot be one."""
+    key, declared = primary_key(out), {c["name"]: c for c in out["columns"]}
+    return key if all(declared[k]["required"] and FILTERABLE.fullmatch(declared[k]["type"]) for k in key) else []
+
+
+def from_page(value: Any, type_: str) -> Any:
+    """A key value as a page's JSON holds it, as the value typed() makes of it; ValueError otherwise."""
+    if not isinstance(value, JSON_TYPE.get(type_, str)) or (isinstance(value, bool) and type_ != "boolean"):
+        raise ValueError("not a value of the key column's type")
+    return value if type_ == "boolean" else typed(str(value), type_)
+
+
+def next_cursor(snapshot: int, slot: int | None, as_of: str | None, values: list[Any]) -> str:
+    """A page's `next` (I-5): base64url without padding of the compact JSON of the snapshot read,
+    the slot and day with as_of, and the page's last key, each value as the page's JSON holds it."""
+    body = json.dumps({"v": 1, "snapshot": str(snapshot), "slot": slot, "asOf": as_of, "key": values},
+                      separators=(",", ":"), default=_json)
+    return base64.urlsafe_b64encode(body.encode()).rstrip(b"=").decode()
+
+
+def cursor(token: str, out: dict[str, Any], as_of: str | None) -> dict[str, Any]:
+    """A `next` decoded, its key typed by the key's columns; ValueError when it is not one this
+    output could have given a request with this as_of."""
+    key = cursor_key(out)
+    if not key or not CURSOR.fullmatch(token):
+        raise ValueError("the output offers no cursor, or the token is not base64url")
+    c = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+    if not (isinstance(c, dict) and c.keys() == {"v", "snapshot", "slot", "asOf", "key"} and c["v"] == 1
+            and isinstance(c["snapshot"], str) and re.fullmatch(r"-?[0-9]{1,20}", c["snapshot"])
+            and c["asOf"] == as_of and (c["slot"] is None) == (as_of is None)
+            and (c["slot"] is None or type(c["slot"]) is int and 0 <= c["slot"] < ASOF_SLOTS)
+            and isinstance(c["key"], list) and len(c["key"]) == len(key)):
+        raise ValueError("not a cursor of this output and request")
+    types = {col["name"]: col["type"] for col in out["columns"]}
+    return c | {"key": [from_page(v, types[k]) for k, v in zip(key, c["key"], strict=True)]}
+
+
+def after_key(key: list[str]) -> str:
+    """`(k1 > ?) OR (k1 = ? AND k2 > ?) OR ...`: the rows after a key in its ascending order,
+    each value bound (I-5); its values are the key's first one, then its first two, and so on."""
+    return " OR ".join("(" + " AND ".join([f"{ident(k)} = ?" for k in key[:i]] + [f"{ident(key[i])} > ?"]) + ")"
+                       for i in range(len(key)))
+
+
+def parameters(request: Request, out: dict[str, Any]) -> tuple[list[str], int, list[tuple[str, Any]], dict[str, Any] | None]:
+    """fields, limit, the equality filters and the cursor, held to the output's declared columns."""
     items = request.query_params.multi_items()
     given = dict(items)
     if len(given) != len(items):
@@ -400,8 +451,12 @@ def parameters(request: Request, out: dict[str, Any]) -> tuple[list[str], int, l
             raise Refused(400, "unknown_parameter", f"{name[:64]!r} is not a parameter of this route")
     if "as_of" in given:
         raise Refused(422, "as_of_unavailable", "as_of is not offered (the owner decides it in phase 007)")
+    after = None
     if "cursor" in given:
-        raise Refused(400, "bad_cursor", "no page carries a cursor until phase 007")
+        try:
+            after = cursor(given["cursor"], out, given.get("as_of"))
+        except (ValueError, KeyError, RecursionError):
+            raise Refused(400, "bad_cursor", "the cursor is not a next this output gave for these parameters") from None
     declared = {c["name"]: c["type"] for c in out["columns"]}
     fields = given["fields"].split(",") if "fields" in given else list(declared)
     if len(set(fields)) != len(fields) or not set(fields) <= set(declared):
@@ -422,7 +477,7 @@ def parameters(request: Request, out: dict[str, Any]) -> tuple[list[str], int, l
             filters.append((column, typed(value, declared[column])))
         except (ValueError, KeyError):
             raise Refused(400, "bad_filter", f"{name}: not a {declared[column]} value") from None
-    return fields, int(limit), filters
+    return fields, int(limit), filters, after
 
 
 def tested_snapshot(rel: Path, out: dict[str, Any]) -> int | None:
@@ -475,14 +530,19 @@ def get_data(domain: str, product: str, table: str, request: Request) -> Respons
     out = output(product_doc(rel, domain, product, request), table)
     if out["relation"] is None:
         raise Refused(404, "not_found", f"{out['contractId']} has no reader relation: only its serving copy holds it")
-    fields, limit, filters = parameters(request, out)
-    where = " AND ".join(f"{ident(column)} = ?" for column, _ in filters)
+    fields, limit, filters, after = parameters(request, out)
+    key = cursor_key(out)
+    select = fields + [k for k in key if k not in fields]  # the key is read for `next`, returned only as fields asks
+    where = [f"{ident(column)} = ?" for column, _ in filters]
+    values = [value for _, value in filters]
+    if after is not None:
+        where.append(f"({after_key(key)})")
+        values += [v for i in range(len(key)) for v in after["key"][: i + 1]]
     # ponytail: a table that declares no key is read in Trino's order; give it a key to sort it
     order = ", ".join(map(ident, primary_key(out)))
-    sql = (f"SELECT {', '.join(map(ident, fields))} FROM {quoted(out['relation'])}"
-           f"{' WHERE ' + where if filters else ''}{' ORDER BY ' + order if order else ''}"
-           f" LIMIT {limit + 1}")  # one row past the limit: result_too_large
-    values = [value for _, value in filters]
+    sql = (f"SELECT {', '.join(map(ident, select))} FROM {quoted(out['relation'])}"
+           f"{' WHERE ' + ' AND '.join(where) if where else ''}{' ORDER BY ' + order if order else ''}"
+           f" LIMIT {limit + 1}")  # one row past the limit: a next page, or result_too_large with no cursor
     # The caller first: a relation's publication state is told only to a caller Trino lets read it.
     try:
         probe(principal, out)
@@ -503,8 +563,13 @@ def get_data(domain: str, product: str, table: str, request: Request) -> Respons
         snapshot = after
     else:
         raise Refused(503, "snapshot_moving", "the tested snapshot moved during two reads; try again")
+    following = None
     if len(rows) > limit:
-        raise Refused(422, "result_too_large", f"more than {limit} rows match; narrow the filters (cursors arrive in phase 007)")
+        if not key:
+            raise Refused(422, "result_too_large", f"more than {limit} rows match and the output offers no cursor; narrow the filters")
+        rows = rows[:limit]
+        following = next_cursor(snapshot, None, None, [rows[-1][select.index(k)] for k in key])
     log.info("%s read %s at snapshot %s: %d rows", principal, out["contractId"], snapshot, len(rows))
-    page = {"release": rel.name, "snapshot": str(snapshot), "rows": [dict(zip(fields, row, strict=True)) for row in rows], "next": None}
+    page = {"release": rel.name, "snapshot": str(snapshot),
+            "rows": [dict(zip(fields, row[: len(fields)], strict=True)) for row in rows], "next": following}
     return Response(json.dumps(page, default=_json), media_type="application/json", headers=stated(request))
