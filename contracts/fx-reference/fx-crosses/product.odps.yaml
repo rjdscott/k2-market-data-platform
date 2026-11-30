@@ -30,6 +30,15 @@ description:
     published.
 team:
   name: fx-reference-team
+authoritativeDefinitions:
+  - type: licence
+    url: https://www.ecb.europa.eu/home/disclaimer/html/index.en.html
+    description: >-
+      The ECB's "Disclaimer & copyright" page, the terms of its euro reference rates, which every
+      cross here is computed from (fx-reference.ecb-fx-rates records the same page, read by the
+      owner on 2026-11-27). It allows free use on condition that "it must appear accurately and the
+      ECB must be cited as the source", and that a modification by the user "must be stated
+      explicitly": this product's is stated in its terms below and in its limitations.
 inputPorts:
   - name: gold_eur_rates_daily
     version: 1.1.0
@@ -56,3 +65,13 @@ customProperties:
       # ten minutes), so most builds read the day's new fixings; one that has not published yet is
       # read the next day. No timeout yet: set from this product's first measured runs.
       cron: "50 15 * * 1-5"
+  - property: terms
+    value:
+      # The ECB's terms (licence link above), recorded for this product at the owner's access
+      # sitting: reuse and redistribution are free, with the source cited, the data shown
+      # accurately and any modification stated. The modification, stated: every rate here is the
+      # quotient of two ECB euro reference rates, rounded half up to 18 fractional digits, not a
+      # rate the ECB publishes; a cross whose leg the ECB product carried is carried and marked
+      # (is_carried, carried_days), and is null once a leg is more than five TARGET days old.
+      redistribution: allowed
+      attribution: "Source: European Central Bank. Cross rates computed from its euro reference rates; not ECB fixings."

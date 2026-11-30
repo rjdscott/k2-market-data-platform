@@ -9,9 +9,21 @@
   "purpose": "How many units of one currency one unit of another is worth on each TARGET day, for every ordered pair of the currencies the ECB fixes and the euro: the quote currency's euro rate divided by the base currency's, both from the ECB's reference rates.",
   "limitations": "Computed by this product from the ECB's euro reference rates, not published by the ECB: a cross is the quotient of two fixings, rounded half up to 18 fractional digits, not a market rate. Where either leg is a rate the ECB product carried from an earlier day, the cross is carried too (is_carried, carried_days), and is null once either leg is more than five TARGET days old. The ECB's terms (fx-reference.ecb-fx-rates) apply: cite \"Source: European Central Bank\", keep is_carried and carried_days, and say the crosses and carried rows are not ECB fixings. The ECB discourages using its rates for transactions: do not price, settle or trade with these.",
   "usage": "Read fx_reference.fx_crosses.fx_rates_daily, keyed by (rate_date, base_currency, quote_currency): rate is quote units per one base unit, so the euro in US dollars is base EUR, quote USD. Join on rate_available_at, not rate_date, to use a cross only once both legs were published.",
+  "terms": {
+    "redistribution": "allowed",
+    "attribution": "Source: European Central Bank. Cross rates computed from its euro reference rates; not ECB fixings."
+  },
+  "licence": "https://www.ecb.europa.eu/home/disclaimer/html/index.en.html",
   "issued": "2026-01-01T00:00:00Z",
   "periodicity": "50 15 * * 1-5",
   "productFile": "documents/contracts/fx-reference/fx-crosses/product.odps.yaml",
+  "links": [
+    {
+      "type": "licence",
+      "url": "https://www.ecb.europa.eu/home/disclaimer/html/index.en.html",
+      "description": "The ECB's \"Disclaimer & copyright\" page, the terms of its euro reference rates, which every cross here is computed from (fx-reference.ecb-fx-rates records the same page, read by the owner on 2026-11-27). It allows free use on condition that \"it must appear accurately and the ECB must be cited as the source\", and that a modification by the user \"must be stated explicitly\": this product's is stated in its terms below and in its limitations."
+    }
+  ],
   "inputs": [
     {
       "contractId": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
@@ -93,7 +105,12 @@
           "inWords": "every row and column"
         }
       ],
-      "readers": [],
+      "readers": [
+        {
+          "principal": "p.analyst-a",
+          "role": "full_reader"
+        }
+      ],
       "dbtDocs": "dbt-docs/#!/model/model.k2.fx_crosses__fx_rates_daily"
     }
   ],
