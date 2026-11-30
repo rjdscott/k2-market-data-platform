@@ -794,7 +794,7 @@ def test_only_the_pages_that_changed_land_and_every_page_is_listed(web, tmp_path
     web.pages[f"{API}?page=2"] = answer(["P2", "P2B"])
     assert run("run-b") == 0
     entry = spool(tmp_path, "run-b")
-    assert sorted(p.name for p in entry.iterdir()) == ["audits.json", "fetch.json", "raw.2.json", "rows.jsonl"]
+    assert sorted(p.name for p in entry.iterdir()) == ["audits.json", "fetch.json", "raw.2.json", "rows.2.jsonl", "rows.jsonl"]
     assert [p["raw"] for p in pages_of(tmp_path, "run-b")] == [None, "raw.2.json", None]
     assert rows_of(tmp_path, "run-b") == [{"pair": "P2"}, {"pair": "P2B"}]
 
@@ -828,14 +828,143 @@ def test_the_pages_of_a_run_share_one_size_cap(web, tmp_path, clock, monkeypatch
     assert nothing_left(tmp_path) == bool(code)
 
 
-@pytest.mark.parametrize("body", [b'{"error": ["EService:Unavailable"]}', b"[1, 2]", b"<html>busy</html>"])
-def test_a_page_without_its_records_field_fails_page_pagination(web, tmp_path, clock, body):
+@pytest.mark.parametrize("body", [b"[1, 2]", b"<html>busy</html>", b'"busy"'])
+def test_a_page_whose_records_member_cannot_be_reached_fails_page_pagination(web, tmp_path, clock, capsys, body):
+    """An array or a scalar has no member; a page that is not JSON has nothing (I-10: exit 1)."""
     api(tmp_path, pagination="page", maxPages=3)
     web.pages[f"{API}?page=1"] = ok(body)
     assert run() == F.EXIT_ERROR
-    assert nothing_left(tmp_path)
+    assert nothing_left(tmp_path) and "a page is not JSON with records at 'result'" in capsys.readouterr().err
+
+
+# ── page pagination by JSON pointer (I-10, 2026-11-30) ────────────────────
+
+WB = f"https://{HOST}/v2/country/all/indicator/X.TEST"  # an array page: [paging metadata, records]
+WB_PARSER = ("import json\ndef parse(data):\n    page = json.loads(data)\n"
+             "    return [{'id': r['id']} for r in (page[1] if len(page) > 1 and page[1] else [])]\n")
+
+
+def paged(tmp_path, records="/1", parser=WB_PARSER, url=WB, **connector):
+    release(tmp_path, parser=parser)
+    path = tmp_path / "releases" / "r1" / "compiled" / "products" / "fx-test.rates" / "pipeline.json"
+    pipeline = json.loads(path.read_text())
+    pipeline["connector"] = {"kind": "public-api", "url": url, "allowHosts": [HOST], "pagination": "page",
+                             "maxPages": 5, "minIntervalS": 1, "records": records, "params": {"format": "json"},
+                             "parser": "rates", **connector}
+    path.write_text(json.dumps(pipeline))
+
+
+def wb_page(n, ids, last=None):
+    """The publisher's general shape: page n of 2, then its records; `last` a stop page's own."""
+    meta = {"page": n, "pages": 2, "per_page": 2, "total": 3}
+    body = [meta, [{"id": i} for i in ids]] if last is None else last(meta)
+    return ok(json.dumps(body).encode(), {"Content-Type": "application/json"})
+
+
+@pytest.mark.parametrize("stop", [lambda m: [m, []], lambda m: [m, None], lambda m: [m]],
+                         ids=["empty", "null", "absent"])
+def test_an_array_page_is_read_at_its_pointer_and_the_run_stops_at_the_first_page_without_records(
+        web, tmp_path, clock, stop):
+    paged(tmp_path)
+    urls = [f"{WB}?format=json&page={n}" for n in (1, 2, 3)]
+    web.pages[urls[0]], web.pages[urls[1]] = wb_page(1, ["A", "B"]), wb_page(2, ["C"])
+    web.pages[urls[2]] = wb_page(3, [], last=stop)
+    assert run() == F.EXIT_OK
+    assert web.asked == urls  # page 4 never asked for
+    assert web.lookups == [HOST] * 3 and [c[0] for c in web.connects] == [PUBLIC] * 3  # each page under the guard
+    assert [(p["page"], p["raw"]) for p in pages_of(tmp_path)] == [(1, "raw.1.json"), (2, "raw.2.json"), (3, "raw.3.json")]
+    assert rows_of(tmp_path) == [{"id": "A"}, {"id": "B"}, {"id": "C"}]  # the stop page parsed too, holding none
+
+
+def test_a_page_at_max_pages_that_does_not_stop_fails_and_the_next_is_never_asked(web, tmp_path, clock, capsys):
+    paged(tmp_path, maxPages=2)
+    web.pages[f"{WB}?format=json&page=1"], web.pages[f"{WB}?format=json&page=2"] = wb_page(1, ["A"]), wb_page(2, ["B"])
+    assert run() == F.EXIT_ERROR
+    assert len(web.asked) == 2 and nothing_left(tmp_path) and "more pages than maxPages, 2" in capsys.readouterr().err
+
+
+def test_an_error_body_lacking_the_last_member_stops_the_run_as_i10_says(web, tmp_path, clock):
+    """What the stop cannot tell apart (I-10): the pages before it land as the whole, so a paged
+    product's completeness audit compares its rows with the publisher's stated count."""
+    paged(tmp_path, records="/data/items", url=API, parser=(
+        "import json\ndef parse(data):\n    return [{'id': i} for i in json.loads(data).get('data', {}).get('items', [])]\n"))
+    web.pages[f"{API}?format=json&page=1"] = ok(b'{"data": {"items": ["A"]}}')
+    web.pages[f"{API}?format=json&page=2"] = ok(b'{"data": {"message": "a publisher error"}}')
+    assert run() == F.EXIT_OK
+    assert len(pages_of(tmp_path)) == 2 and rows_of(tmp_path) == [{"id": "A"}]
+
+
+@pytest.mark.parametrize("records, body, holds", [
+    ("/1", b'[{"page": 1}, [{"id": "A"}]]', True),
+    ("/1", b'[{"page": 1}, {"A": 1}]', True),  # an object of records counts
+    ("/1", b'[{"page": 1}, []]', False),
+    ("/1", b'[{"page": 1}, {}]', False),
+    ("/1", b'[{"page": 1}, null]', False),
+    ("/1", b'[{"page": 1}]', False),  # index 1 absent from the array the pointer reached
+    ("/1", b'{"0": [1]}', False),  # an object page: member "1" absent, its container reached
+    ("/1", b'{"1": [1]}', True),
+    ("/data/items", b'{"data": {"items": [1]}}', True),
+    ("/data/items", b'{"data": {"next": 2}}', False),
+    ("/a~1b/c~0d", b'{"a/b": {"c~d": [1]}}', True),  # RFC 6901's escapes, ~1 before ~0
+    ("/~01", b'{"~1": [1], "/": []}', True),
+    ("result", b'{"result": [1]}', True),  # a member name, as today
+    ("result", b'{"result": []}', False),
+    ("result", b'{"error": ["Unavailable"]}', False),  # absent: the run stops (I-10), where it failed before
+])
+def test_records_at_a_member_or_a_pointer(records, body, holds):
+    assert F.has_records(body, records) is holds
+
+
+@pytest.mark.parametrize("records, body", [
+    ("/1", b"<html>busy</html>"),  # not JSON
+    ("/1", b'"busy"'),  # a scalar page has no member and no index
+    ("/2/1", b'[{}, {}]'),  # an earlier token not resolving
+    ("/0/items", b'[5]'),  # an earlier token reaching a scalar
+    ("/x", b"[1, 2]"),  # an array and a token that is no index
+    ("/01", b"[1, [2]]"), ("/-", b"[1, [2]]"), ("/+1", b"[1, [2]]"),
+    ("/0", b"[5, 6]"), ("/0", b'["5"]'), ("/0", b"[true]"),  # the value a scalar: neither records nor none
+    ("/a~2", b'{"a~2": [1]}'),  # not an RFC 6901 pointer
+    ("result", b"[1, 2]"),
+])
+def test_records_that_cannot_be_reached_fail(records, body):
+    with pytest.raises(F.Failed):
+        F.has_records(body, records)
+
+
+def test_pagination_none_never_reads_records(web, tmp_path, clock):
+    """kraken-instruments' path: one page, whatever it holds at records."""
+    api(tmp_path)
+    release_parser = tmp_path / "releases" / "r1" / "platform" / "domains" / "fx-test" / "parsers" / "rates.py"
+    release_parser.write_text("def parse(data):\n    return []\n")
+    web.pages[API] = ok(b"<html>busy</html>")
+    assert run() == F.EXIT_OK and web.asked == [API] and [p["raw"] for p in pages_of(tmp_path)] == ["raw.1.json"]
 
 
 def test_an_auth_header_is_refused_not_ignored(web, tmp_path, clock):
     api(tmp_path, authHeaderEnv="K2_SOME_TOKEN")
     assert run() == F.EXIT_ERROR and web.connects == []
+
+
+def test_a_page_run_writes_each_kept_pages_rows_beside_the_whole_and_none_writes_only_the_whole(web, tmp_path, clock):
+    """B1-P3: the connector stages each page's rows at that page's sha256 and fetchedAt, so a
+    `page` run says which rows came from which page: rows.<n>.jsonl per kept page, the stop page's
+    empty, and rows.jsonl their concatenation as before. `none` (kraken-instruments) is unchanged."""
+    paged(tmp_path)
+    urls = [f"{WB}?format=json&page={n}" for n in (1, 2, 3)]
+    web.pages[urls[0]], web.pages[urls[1]], web.pages[urls[2]] = wb_page(1, ["A", "B"]), wb_page(2, ["C"]), wb_page(3, [])
+    assert run() == F.EXIT_OK
+    entry = spool(tmp_path)
+    per_page = [(entry / f"rows.{n}.jsonl").read_text() for n in (1, 2, 3)]
+    assert per_page == ['{"id": "A"}\n{"id": "B"}\n', '{"id": "C"}\n', ""]
+    assert (entry / "rows.jsonl").read_text() == "".join(per_page)
+    assert sorted(p.name for p in entry.iterdir()) == [
+        "audits.json", "fetch.json", "raw.1.json", "raw.2.json", "raw.3.json",
+        "rows.1.jsonl", "rows.2.jsonl", "rows.3.jsonl", "rows.jsonl"]
+
+
+def test_a_page_run_whose_parse_fails_writes_no_rows_file(web, tmp_path, clock):
+    paged(tmp_path, parser="def parse(data):\n    if b'C' in data:\n        raise ValueError('bad page')\n    return []\n")
+    urls = [f"{WB}?format=json&page={n}" for n in (1, 2, 3)]
+    web.pages[urls[0]], web.pages[urls[1]], web.pages[urls[2]] = wb_page(1, ["A", "B"]), wb_page(2, ["C"]), wb_page(3, [])
+    assert run() == F.EXIT_PARSE_FAILED
+    assert not [p.name for p in spool(tmp_path).iterdir() if p.name.startswith("rows")]  # all or nothing

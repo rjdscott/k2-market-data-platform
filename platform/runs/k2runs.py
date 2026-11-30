@@ -1,7 +1,7 @@
 """The one run-records client (phase 001 interface A6, contracts/schema/run-record.schema.json).
 
 record() appends one row to governance_build.run_records.run_record as svc.runs; newest_audited()
-reads the newest `audited` row of a table. hold() and release() append to the holds
+reads the newest `audited` row of a table, audited_snapshots() every snapshot its rows name. hold() and release() append to the holds
 (platform/runs/holds.sql, step I-7) as svc.operator, from the host alone (scripts/hold.py); held()
 reads them as whoever calls it (svc.runs in a DAG's resolve, svc.platform in deploy), through the
 read-only reader catalog. Dependency: trino only. The password is read from its file at each
@@ -26,6 +26,8 @@ REQUIRED = ("run_id", "product_id", "release_id", "task", "event")
 INSERT = f"INSERT INTO {TABLE} ({', '.join(COLUMNS)}) VALUES ({', '.join('?' * len(COLUMNS))})"
 NEWEST = (f"SELECT snapshot_after FROM {TABLE} WHERE table_name = ? AND event = 'audited' "
           "AND snapshot_after IS NOT NULL ORDER BY recorded_at DESC LIMIT 1")
+AUDITED = (f"SELECT DISTINCT snapshot_after FROM {TABLE} WHERE table_name = ? AND event = 'audited' "
+           "AND snapshot_after IS NOT NULL")
 
 
 class RunRecordError(Exception):
@@ -92,6 +94,15 @@ def newest_audited(conn: Any, table: str) -> int | None:
     cur.execute(NEWEST, [table])
     rows = cur.fetchall()
     return int(rows[0][0]) if rows else None
+
+
+def audited_snapshots(conn: Any, table: str) -> set[int]:
+    """Every snapshot id an `audited` row for `table` names: each snapshot a publish moved `audited`
+    to, the only ones a day slot's tag may hold (I-9; the drift check). Not bounded in time: a slot
+    no publish has moved since keeps a snapshot of any age."""
+    cur = conn.cursor()
+    cur.execute(AUDITED, [table])
+    return {int(r[0]) for r in cur.fetchall()}
 
 
 HOLDS = "governance_build.run_records.holds"  # written: INSERT by svc.operator, and by nobody else

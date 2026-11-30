@@ -36,6 +36,14 @@ Without --compact, with the maintenance key (PASS_KEYS), in this order:
    last modified more than ORPHAN_FLOOR (24 hours) ago are deleted (remove_orphan_files, over a
    listing made with the maintenance key: Iceberg 1.8.1 lists through Hadoop's FileSystem, which
    this image has none of for s3://). Never younger: a write in flight is not an orphan.
+2a. Day slots (I-9, B1-S9), before the snapshots, so a slot's snapshot expires by the same pass:
+   each slot of the product's build outputs (compiled/trino/views.json's `slots`; on the run records'
+   host, every product's, so a paused product's slots age too) whose marker is dated before today
+   minus ASOF_MAX_AGE_DAYS (UTC days) loses its view, through the catalog's view endpoint, and then
+   its tag and markers, in one commit that asserts each where this run found it (a publish moving
+   the slot meanwhile makes it 409: left, fresh). Today's slot keeps its refs: today's publish moves
+   them, and a removal under it would fail that publish's commit. A release without `slots` ages
+   nothing and the result is as before.
 4. Landings, a file product only (a Kafka product's landing rows are never expired, owner
    2026-11-28). Objects under the product's own prefix `<domain>/<product>/` in k2-landing whose
    key's day, `<prefix><YYYY-MM-DD>/<sha256>.<ext>`, is more than LANDING_DAYS before today (UTC)
@@ -115,6 +123,11 @@ SMALL_FILE_BYTES = 64 * 1024 * 1024
 # ponytail: 48 is four hours of five-minute runs at one file each. Tune it from the soak's files per
 # run and its delete-file and planning times (W0-12), or per partition if one table's days diverge.
 COMPACT_MIN_FILES = 48
+# The day slots' life (I-9, I-5, B1-S9): model.ASOF_SLOTS and model.ASOF_MAX_AGE_DAYS, copied, since
+# this image holds no k2gen; tests/test_lake_maintain.py holds them equal to platform/k2gen's.
+ASOF_SLOTS, ASOF_MAX_AGE_DAYS = 8, 8
+SLOT_MARKER = re.compile(r"asof_([0-9])_([0-9]{4})([0-9]{2})([0-9]{2})")  # model.slot_marker's form
+VIEWS = "trino/views.json"  # model.VIEWS, under the release's compiled/
 GRANT = ("the maintenance key lacks s3:ListBucket on arn:aws:s3:::k2-landing and s3:DeleteObject on "
          "arn:aws:s3:::k2-landing/*")
 KEY_PART = re.compile(r"(\d{4}-\d{2}-\d{2})/([0-9a-f]{64})\.[a-z0-9]+")
@@ -236,6 +249,37 @@ def parse_key(prefix: str, key: str) -> tuple[date, str] | None:
         return None
 
 
+def marker_day(ref: str) -> tuple[int, date] | None:
+    """(slot, day) of a marker asof_<i>_<yyyymmdd> that is a real day of slot i, else None (model.marker_day)."""
+    m = SLOT_MARKER.fullmatch(ref)
+    if not m or int(m[1]) >= ASOF_SLOTS:
+        return None
+    try:
+        day = date(int(m[2]), int(m[3]), int(m[4]))
+    except ValueError:
+        return None
+    return (int(m[1]), day) if (day - date(1970, 1, 1)).days % ASOF_SLOTS == int(m[1]) else None
+
+
+def slot_stale(day: date, today: date) -> bool:
+    """model.slot_stale: a marker dated before today - ASOF_MAX_AGE_DAYS; one of exactly that day stands."""
+    return day < today - timedelta(days=ASOF_MAX_AGE_DAYS)
+
+
+def slots_of(pipeline: dict, views: dict) -> dict[str, list[dict]]:
+    """The slot views this run ages, by base (`<warehouse>.<ns>.<table>`): those of the product's build
+    outputs, or every product's on the run records' host (its maintain lists `platform`), which runs
+    hourly while a paused product's DAG runs nothing."""
+    entries = views.get("slots", [])
+    if not (pipeline.get("maintain") or {}).get("platform"):
+        mine = {retention_key(o) for o in (pipeline.get("build") or {}).get("outputs", [])}
+        entries = [s for s in entries if s["base"] in mine]
+    out: dict[str, list[dict]] = {}
+    for s in entries:
+        out.setdefault(s["base"], []).append(s)
+    return out
+
+
 # --- The flows, over a store and a lake -------------------------------------------------------
 
 
@@ -273,6 +317,50 @@ def expire_snapshots(pipeline: dict, retention: dict, lake, at: datetime) -> tup
             code = EXIT_ERROR
         print(f"maintain: {relation}: {expired[relation]} snapshots expired (older than {older_than}, keep {retain_last})")
     return code, expired, unbuilt
+
+
+def age_slots(slots: dict[str, list[dict]], catalog, today: date) -> tuple[int, dict]:
+    """Step 2a: (exit, {"views": dropped, "refs": slots whose refs were removed, "moved": slots a
+    publish moved meanwhile}). `catalog(warehouse)` is connector.Catalog's: `base`, `_call`, `_path`."""
+    code, done = EXIT_OK, {"views": [], "refs": [], "moved": []}
+    for base in sorted(slots):
+        cat = catalog(base.split(".")[0])
+        status, doc = cat._call("GET", cat._path(base))
+        if status == 404:
+            continue  # not built yet: no ref, no view of it
+        if status != 200:
+            print(f"maintain FAILED: the catalog's {base}: HTTP {status}", file=sys.stderr)
+            return EXIT_ERROR, done
+        refs = {r: v["snapshot-id"] for r, v in ((doc.get("metadata") or {}).get("refs") or {}).items()}
+        for s in sorted(slots[base], key=lambda s: s["slot"]):
+            i, tag = s["slot"], f"asof_{s['slot']}"
+            marks = {r: sid for r, sid in refs.items() if (d := marker_day(r)) is not None and d[0] == i}
+            days = [marker_day(r)[1] for r, sid in marks.items() if tag not in refs or sid == refs[tag]]  # type: ignore[index]
+            if not days or not slot_stale(max(days), today):
+                continue
+            _, ns, view = s["relation"].split(".")
+            status, _ = cat._call("DELETE", f"{cat.base}/namespaces/{urllib.parse.quote(ns)}/views/{urllib.parse.quote(view)}")
+            if status not in (200, 204, 404):
+                print(f"maintain FAILED: drop of slot view {s['relation']}: HTTP {status}", file=sys.stderr)
+                return EXIT_ERROR, done
+            if status != 404:
+                done["views"].append(s["relation"])
+            print(f"maintain: {s['relation']}: its day {max(days)} is past {ASOF_MAX_AGE_DAYS} days; its view dropped")
+            if i == (today - date(1970, 1, 1)).days % ASOF_SLOTS:
+                continue  # today's slot: today's publish moves its refs, and a removal under it would fail that commit
+            names = sorted({*marks, *([tag] if tag in refs else [])})
+            status, _ = cat.commit(base, {"requirements": [{"type": "assert-ref-snapshot-id", "ref": r, "snapshot-id": refs[r]} for r in names],
+                                          "updates": [{"action": "remove-snapshot-ref", "ref-name": r} for r in names]})
+            if status == 409:
+                done["moved"].append(f"{base}@{tag}")
+                print(f"maintain: {base}: {tag} moved while it aged; left, a publish made it fresh")
+            elif status != 200:
+                print(f"maintain FAILED: removing {names} of {base}: HTTP {status}", file=sys.stderr)
+                return EXIT_ERROR, done
+            else:
+                done["refs"].append(f"{base}@{tag}")
+                print(f"maintain: {base}: {', '.join(names)} removed, so the slot's snapshot expires by retention")
+    return code, done
 
 
 def expire_landings(pipeline: dict, store, lake, at: datetime) -> tuple[int, int, dict]:
@@ -318,12 +406,17 @@ def check_continuity(pipeline: dict, lake) -> dict:
     return {"check": "offset_continuity", "table": landing, "passed": passed, "detail": detail}
 
 
-def maintain(pipeline: dict, retention: dict, lake, store, at: datetime) -> tuple[int, dict]:
-    """The maintenance key's pass, steps 1 to 4 of the module's docstring: (exit, result)."""
+def maintain(pipeline: dict, retention: dict, lake, store, at: datetime, slots: dict | None = None,
+             catalog=None) -> tuple[int, dict]:
+    """The maintenance key's pass, steps 1 to 4 of the module's docstring: (exit, result). `slots`
+    (slots_of) and `catalog` age the day slots, step 2a; none, as before."""
     code, result = EXIT_OK, {"maintaining": {"product": pipeline["product"], "from": at.isoformat()}}
     if is_kafka(pipeline):  # before expiry, which may take a snapshot recording an accepted loss
         result["checks"] = [check_continuity(pipeline, lake)]
         code = EXIT_OK if result["checks"][0]["passed"] else EXIT_FAILED
+    if slots:
+        scode, result["slotsAged"] = age_slots(slots, catalog, at.astimezone(timezone.utc).date())
+        code = max(code, scode)
     ecode, expired, unbuilt = expire_snapshots(pipeline, retention, lake, at)
     code = max(code, ecode)
     result.update(expired=expired, notBuilt=unbuilt, orphansRemoved={
@@ -479,6 +572,12 @@ class MaintainLake(SparkLake):
         return out
 
 
+def catalog(warehouse: str):
+    """One warehouse of Lakekeeper, as connector.py reaches it (spark_conf's URI, no credential)."""
+    from spark_conf import CATALOG_URI
+    return C.Catalog(CATALOG_URI, warehouse)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="maintain.py", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -498,6 +597,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.compact and not is_kafka(pipeline):
         ap.error("--compact is for a kafka product")
     retention = json.loads((root / "lake" / "retention.json").read_text())
+    slots = {} if a.compact or not (root / VIEWS).is_file() else slots_of(pipeline, json.loads((root / VIEWS).read_text()))
     at = now()
     if not a.compact:  # refused before Spark starts
         snapshot_plan(pipeline, retention, at)
@@ -513,7 +613,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         lake = MaintainLake(spark)
         code, result = (compact(pipeline, lake, at) if a.compact else
-                        maintain(pipeline, retention, lake, None if is_kafka(pipeline) else Store(), at))
+                        maintain(pipeline, retention, lake, None if is_kafka(pipeline) else Store(), at, slots, catalog))
     except Exception as e:  # noqa: BLE001 - the last line must be the result
         print(f"maintain FAILED: {type(e).__name__}: {e}", file=sys.stderr)
         code = EXIT_ERROR

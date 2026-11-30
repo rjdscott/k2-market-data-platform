@@ -1,0 +1,85 @@
+# Usage (D5; docs/development/phase-001-interfaces.md, "Usage", I-2): Trino's Kafka event
+# listener (compiled/trino/etc/event-listener.properties) writes one completed event per query,
+# finished or failed, to k2.governance.query-usage, the query text, the client's address and agent
+# and every property that can carry them dropped before it leaves Trino. The Kafka connector reads
+# the topic hourly at minute 13, lands every record of the planned offset range byte for byte in
+# lake.query_usage.landing, then stages each value whole, as text, into bronze_query_event by
+# offset, after its audit (I-3). dbt types the last 90 days of bronze, one row per query and input
+# table (query_usage). Platform-team only: no grant; svc.catalog and svc.platform read the reader
+# view by a rule of their own (platform/k2gen/k2gen/emit/trino_rules.py), never by a grant.
+apiVersion: v1.1.0
+kind: DataProduct
+id: governance.query-usage
+name: query-usage
+version: 1.0.0
+status: active
+domain: governance
+type: sourceAligned
+description:
+  purpose: >-
+    Who queried what on Trino: every completed query, finished or failed, with its session user,
+    its authenticated identity, its source, its state and error code, its times and the tables and
+    columns it read, so the catalog can count each product's queries and a retirement can see a
+    product nobody reads (I-7). Query text, client addresses and user agents never reach it.
+  limitations: >-
+    Only queries Trino completed while its listener was up and Redpanda reachable: the listener
+    starts with Trino and, when the broker cannot be reached then, records nothing until Trino's
+    next start (W0-1, scripts/verify/usage-listener.sh); a record the broker never acknowledged is
+    lost. The topic keeps 48 hours, so a stall of the hourly DAG longer than that loses queries.
+    query_usage holds the 90 days before its build, rebuilt each hour; the platform's own principals
+    (builders, publishers, services, the release canary) are in it too, and its readers leave them
+    out of every count (I-2). Anything on the platform's internal network can produce to the topic
+    (Redpanda has no ACLs), so a row proves a record was written, not who wrote it; a record
+    that is not a JSON object is set aside at bronze, counted and alerted, never in query_usage.
+  usage: >-
+    Read governance.query_usage.query_usage, one row per (query_id, input_ordinal); a query of a
+    product is a distinct query_id with a row whose product is the product's name. Identities are
+    pseudonymous principals: count them, never show them. bronze_query_event and the landing are
+    the platform's, for a rebuild.
+team:
+  name: platform-team
+outputPorts:
+  - name: bronze_query_event
+    version: 1.0.0
+    contractId: governance.query-usage.bronze_query_event
+  - name: query_usage
+    version: 1.0.0
+    contractId: governance.query-usage.query_usage
+    inputContracts:  # bronze a sibling, not an input port: the catalog's lineage edges
+      - id: governance.query-usage.bronze_query_event
+        version: 1.0.0
+customProperties:
+  - property: connector
+    value:
+      kind: kafka
+      brokers: "redpanda:9092"
+      topic: k2.governance.query-usage
+      # Trino's listener writes JSON text with no framing and no registry (I-3): no registry, no
+      # envelope contract and no filter, each refused by the schema under json
+      envelope:
+        format: json
+      payload: json
+      startFrom: earliest-retained
+      # An engineering bound, not a measurement. Assumed: under 10,000 completed queries an hour
+      # (every dbt build, run record, site and API read of the platform; the soak's first day
+      # measures it). A normal hourly run then reads at most a tenth of this bound; a backlog falls
+      # by at least 90,000 a run, so the topic's whole 48 hours (480,000 at that rate) clears in 6
+      # runs. One run reads at most 100,000 records, twice (count, then write).
+      maxOffsetsPerPartition: 100000
+      # A record that is not one JSON object (a null value, bytes that are not UTF-8, text that is
+      # not JSON, or JSON that is not an object) is set aside, not failed (B1-J4, I-3's note of
+      # 2026-11-30): anything on the internal network can write this topic (Redpanda has no ACLs)
+      # and it keeps 48 hours, so one such record failing the batch would block every later load
+      # until an operator cleared it, and the topic would drop what waited. It is landed, never
+      # staged, named in the batch's passed parses row (audit_checks) and counted in the load's
+      # result (setAside); the run's record task then fails, so AirflowTaskFailed fires.
+      onMalformed: set-aside
+  - property: schedule
+    value:
+      # Hourly at minute 13: three minutes after a five-minute chain start, clear of the hourly
+      # DAGs at 17, 37 and 50 (the breakdown's defaults).
+      cron: "13 * * * *"
+  # Identities of the platform's readers: never passed on beyond the platform's own readers.
+  - property: terms
+    value:
+      redistribution: forbidden

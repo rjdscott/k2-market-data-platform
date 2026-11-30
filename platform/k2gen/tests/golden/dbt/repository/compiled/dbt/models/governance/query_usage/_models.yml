@@ -1,0 +1,122 @@
+# Compiled by k2gen (platform/k2gen/k2gen/emit/dbt.py) from the release's documents. Never edit it: change the documents.
+version: 2
+models:
+- name: query_usage__query_usage
+  description: 'One row per completed Trino query and input table, over the bronze events created in the 90 days before the
+    build started (I-2): a query that read no table is one row, input_ordinal 0, its five input columns null. A query listed
+    twice in bronze (the producer''s retry) keeps the row of its lowest (kafka_partition, kafka_offset). An event missing
+    a column this table requires is not here.'
+  config:
+    alias: query_usage
+    properties:
+      partitioning: ARRAY['day(created_at)']
+    meta:
+      k2:
+        contract: governance.query-usage.query_usage
+        reader: governance.query_usage.query_usage
+  columns:
+  - name: query_id
+    description: Trino's query id (eventPayload.metadata.queryId).
+    data_type: varchar
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: input_ordinal
+    description: The input's position in eventPayload.ioMetadata.inputs, from 0; 0 for a query that read no table.
+    data_type: integer
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: query_state
+    description: How the query ended (metadata.queryState), FINISHED or FAILED.
+    data_type: varchar
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: session_user
+    description: The session user (context.user), the caller for a k2-api read; a pseudonymous principal.
+    data_type: varchar
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: principal
+    description: The authenticated identity (context.principal), svc.api for a k2-api read.
+    data_type: varchar
+  - name: source
+    description: The client's declared source (context.source), k2-api or k2site for the platform's own readers.
+    data_type: varchar
+  - name: error_code
+    description: Trino's error code (failureInfo.errorCode.code); null for a finished query.
+    data_type: integer
+  - name: error_name
+    description: The error's name (failureInfo.errorCode.name), PERMISSION_DENIED for a refused read.
+    data_type: varchar
+  - name: error_type
+    description: The error's type (failureInfo.errorCode.type), USER_ERROR for a refused read.
+    data_type: varchar
+  - name: created_at
+    description: When Trino created the query (createTime), UTC.
+    data_type: timestamp(6) with time zone
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: started_at
+    description: When the query began executing (executionStartTime), UTC; null when the event gives none.
+    data_type: timestamp(6) with time zone
+  - name: ended_at
+    description: When the query ended (endTime), UTC.
+    data_type: timestamp(6) with time zone
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: catalog_name
+    description: The input's catalog (ioMetadata.inputs[i].catalogName).
+    data_type: varchar
+  - name: schema_name
+    description: The input's schema (inputs[i].schema), a base namespace for a read through a reader view.
+    data_type: varchar
+  - name: table_name
+    description: The input's table as written (inputs[i].table), its $refs table among them for a view's guard.
+    data_type: varchar
+  - name: columns
+    description: The input's column names, in the event's order.
+    data_type: array(varchar)
+  - name: product
+    description: 'The name of the product the input belongs to: its schema less the base namespace''s suffix, each _ made
+      -, for any catalog but system; null for system. A read of a reader view or slot view shows as its base, so every read
+      of a product carries its name; a name no product of the release has (run-records) is no product''s.'
+    data_type: varchar
+  - name: kafka_partition
+    description: The bronze row's partition; with kafka_offset, the row's lineage to bronze and the topic.
+    data_type: integer
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: kafka_offset
+    description: The bronze row's offset.
+    data_type: bigint
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  data_tests:
+  - k2_unique_key:
+      arguments:
+        columns:
+        - query_id
+        - input_ordinal
+  - k2_quality:
+      name: usage_events_recent
+      arguments:
+        query: select case when count(*) = 0 then 1 else count_if(created_at >= current_timestamp - interval '2' hour) end
+          from ${table}
+        holds: metric_value > 0
+      config:
+        severity: error

@@ -6,7 +6,10 @@ failure and a skip; each Spark task's exact argv and its kill sequence; no produ
 malformed entry as an import error; and, on the golden release plus a Kafka and a public-API
 product, the Kafka DAG's shape, the accept-data-loss conf and its `offset_gap` row; resolve
 refusing a held product through the real k2runs (I-7); the refresh task a degraded build triggers,
-and the one-hop rule at parse (W1-6).
+and the one-hop rule at parse (W1-6). OpenLineage (I-4, B1-L3 to L7), with the real provider and
+its own run-id functions, a spool in a temporary directory and Redpanda's proxy faked at the
+factory's opener: each data task the same with the provider on and off but build's parent option;
+the datasets each names; record's run ids, its claims, posts and failure after its rows.
 
     make test-airflow     # inside the Airflow image, no Docker daemon and no network
 """
@@ -14,12 +17,16 @@ and the one-hop rule at parse (W1-6).
 from __future__ import annotations
 
 import ast
+import hashlib
+import io
 import json
 import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
+import urllib.error
 from collections import namedtuple
 from datetime import datetime, timezone
 from pathlib import Path
@@ -135,7 +142,7 @@ class Shape(unittest.TestCase):
         self.assertEqual(set(dags["station_readings"].task_dict), set(FULL))
         self.assertEqual(set(dags["daily_load"].task_dict), set(DBT_ONLY))
         self.assertEqual(sorted(factory.build(CANARY)), ["access_canary", "calendars", "candles", "candles_eur", "canonical_trades", "currency_master", "ecb_fx_rates",
-                          "fx_crosses", "kraken_instruments", "kraken_trades", "quality_results", "security_master"])
+                          "fx_crosses", "kraken_instruments", "kraken_trades", "lineage_events", "quality_results", "query_usage", "security_master"])
         for d in dags.values():
             self.assertEqual((d.max_active_runs, d.catchup, d.is_paused_upon_creation), (1, False, True))  # a new DAG never starts under its own deploy
         self.assertEqual((dags["station_readings"].schedule, dags["daily_load"].schedule), ("15 * * * *", "30 1 * * *"))
@@ -486,6 +493,523 @@ class Record(unittest.TestCase):
             task("station_readings", "record").execute(ctx(TI({("resolve", "return_value"): None})))
 
 
+TRANSPORT = {"type": "file", "log_file_path": "/var/lib/k2/openlineage/events/airflow", "append": False}  # compose's
+DRUN = {"run_after": datetime(2026, 11, 27, 2, 15, tzinfo=timezone.utc), "logical_date": None, "clear_number": 0}
+
+
+def uid(n: int) -> str:
+    return f"01937a4e-0000-7000-8000-{n:012d}"
+
+
+def ol_event(task_id: str, n: int, parent: str, event_type: str = "START", at: str = "2026-11-27T02:15:05.000001+00:00",
+             dag_id: str = "station_readings") -> dict:
+    """A task event as the provider writes it: job <dag_id>.<task_id>, its parent the DAG run."""
+    return {"eventTime": at, "eventType": event_type, "producer": "https://github.com/apache/airflow",
+            "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent",
+            "run": {"runId": uid(n), "facets": {"parent": {"run": {"runId": parent}, "job": {"namespace": "k2", "name": dag_id}}}},
+            "job": {"namespace": "k2", "name": f"{dag_id}.{task_id}"}, "inputs": [], "outputs": []}
+
+
+class Proxy:
+    """Redpanda's HTTP proxy, faked at the factory's opener: each request kept (and its body in
+    `log`), each answer as given in turn, else an offset."""
+
+    def __init__(self):
+        self.requests, self.answers, self.log = [], [], []
+
+    def open(self, request, timeout):
+        body = json.loads(request.data)
+        self.requests.append((request.full_url, request.get_method(), request.get_header("Content-type"), body, timeout))
+        answer = self.answers.pop(0) if self.answers else {"offsets": [{"partition": 0, "offset": len(self.requests) - 1}]}
+        if isinstance(answer, Exception):
+            raise answer
+        self.log.extend(body["records"])
+        return io.BytesIO(json.dumps(answer).encode())
+
+
+class ProviderOn(unittest.TestCase):
+    def test_the_provider_is_on_only_when_it_imports_with_a_transport(self):
+        from airflow.providers.openlineage import conf
+
+        def clear():
+            for f in (conf.is_disabled, conf.transport, conf.config_path, conf.config_conn_id):
+                f.cache_clear()
+        self.addCleanup(clear)
+        clear()
+        self.assertFalse(factory.provider_on())  # make test-airflow's environment: no transport
+        with mock.patch.dict(os.environ, {"AIRFLOW__OPENLINEAGE__TRANSPORT": json.dumps(TRANSPORT)}):
+            clear()
+            self.assertTrue(factory.provider_on())
+            with mock.patch.dict(sys.modules, {"airflow.providers.openlineage": None}):  # not installed
+                self.assertFalse(factory.provider_on())
+            with mock.patch.object(conf, "is_disabled", side_effect=RuntimeError("broken conf")):
+                self.assertFalse(factory.provider_on())
+
+    def test_the_dag_runs_id_is_the_listeners(self):
+        """The parent run id of a task event, as listener.py's on_running derives it."""
+        from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+
+        manual = {**DRUN, "logical_date": None, "clear_number": 2}
+        scheduled = {**DRUN, "logical_date": datetime(2026, 11, 27, 2, 10, tzinfo=timezone.utc)}
+        for dr, date in ((manual, manual["run_after"]), (scheduled, scheduled["logical_date"])):
+            self.assertEqual(factory.dag_run_ol_id("station_readings", SimpleNamespace(**dr)),
+                             OpenLineageAdapter.build_dag_run_id("station_readings", date, dr["clear_number"]))
+        self.assertNotEqual(factory.dag_run_ol_id("station_readings", SimpleNamespace(**manual)),
+                            factory.dag_run_ol_id("station_readings", SimpleNamespace(**{**manual, "clear_number": 3})))
+
+
+class Lineage(unittest.TestCase):
+    """B1-L4a, B1-L4b: record with the provider on and off, over a spool in a temporary directory."""
+
+    CRUMBS = [{"task_id": "resolve", "state": "success"}, {"task_id": "fetch", "state": "success"},
+              {"task_id": "load", "state": "success"}, {"task_id": "audit", "state": "success"},
+              {"task_id": "publish", "state": "success"}, {"task_id": "build", "state": "success"},
+              {"task_id": "expire", "state": "skipped"}, {"task_id": "maintain", "state": "skipped"}]
+    DBT = [{"eventType": "START", "eventTime": "2026-11-27T02:15:40Z", "job": {"namespace": "k2", "name": "dbt-run-k2"},
+            "run": {"runId": uid(90)}},
+           {"eventType": "COMPLETE", "eventTime": "2026-11-27T02:15:50Z", "job": {"namespace": "k2", "name": "k2.silver_readings"},
+            "run": {"runId": uid(91)}}]
+
+    def setUp(self):
+        self.spool = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.spool)
+        (self.spool / "events").mkdir()
+        self.on, self.written, self.proxy = True, [], Proxy()
+        self.proxy.log = self.written  # rows and posts in one list, in the order they happen
+        for p in (mock.patch.object(factory, "SPOOL", str(self.spool)), mock.patch.object(factory, "provider_on", lambda: self.on),
+                  mock.patch.object(factory, "OPENER", self.proxy)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.parent = factory.dag_run_ol_id("station_readings", SimpleNamespace(**DRUN))
+        self.xcom = {("load", "result"): {"exit": 0, "rows": 12}, ("audit", "result"): {"exit": 0},
+                     ("publish", "result"): {"exit": 0}, ("build", "result"): {"exit": 0, "expire": [], "openlineage": self.DBT}}
+
+    def spooled(self, name: str, event: object, age: float = 120, where: str = "events") -> Path:
+        path = self.spool / where / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(event if isinstance(event, str) else json.dumps(event))
+        os.utime(path, (time.time() - age,) * 2)
+        return path
+
+    def every_task_spooled(self, dag_id: str = "station_readings") -> None:
+        for n, t in enumerate(("fetch", "load", "audit", "publish", "build"), start=1):
+            self.spooled(f"airflow-20261127-02150{n}.000001.json", ol_event(t, n, self.parent, dag_id=dag_id))
+
+    def record(self, crumbs=None, k2runs=None, conf=None, run_type="scheduled", dag_id="station_readings", root=GOLDEN):
+        k2runs = k2runs or SimpleNamespace(connect=lambda: "conn", record=lambda conn, **row: self.written.append(row))
+        ti = TI(self.xcom, self.CRUMBS if crumbs is None else crumbs, dag_id=dag_id)
+        dag_run = SimpleNamespace(**DRUN, conf=conf, run_type=run_type)
+        with mock.patch.object(factory, "load_k2runs", return_value=k2runs):
+            factory.build(root)[dag_id].get_task("record").execute({"ti": ti, "dag_run": dag_run})
+
+    def rows(self) -> list[dict]:
+        return [e for e in self.written if "run_id" in e]
+
+    def names(self) -> dict[str, list[str]]:
+        """Each spool directory's files, by path below the spool."""
+        out: dict[str, list[str]] = {}
+        for p in sorted(self.spool.rglob("*")):
+            if p.is_file():
+                out.setdefault(str(p.parent.relative_to(self.spool)), []).append(p.name)
+        return out
+
+    def test_off_the_rows_and_the_spool_are_as_before(self):
+        self.on = False
+        self.every_task_spooled()
+        before = {p: p.read_bytes() for p in self.spool.rglob("*") if p.is_file()}
+        self.record()
+        self.assertEqual([(r["task"], r["event"]) for r in self.rows()],
+                         [("fetch", "passed"), ("load", "passed"), ("audit", "passed"), ("publish", "passed"), ("build", "passed")])
+        self.assertFalse([r for r in self.rows() if "openlineage_run_id" in r])  # the call is today's, key for key
+        self.assertEqual(json.loads(self.rows()[-1]["detail"]), {"exit": 0, "expire": []})  # build's events never in detail
+        self.assertEqual({p: p.read_bytes() for p in self.spool.rglob("*") if p.is_file()}, before)  # nothing written or moved
+        self.assertEqual(sorted(p.name for p in self.spool.iterdir()), ["events"])
+
+    def test_on_each_row_carries_its_task_instances_run_id(self):
+        self.every_task_spooled()
+        # load's second try: its own run id, its events newer than the first try's
+        self.spooled("airflow-20261127-021502.500000.json", ol_event("load", 22, self.parent, "COMPLETE", "2026-11-27T02:15:09+00:00"))
+        self.spooled("airflow-20261127-021502.600000.json", ol_event("load", 23, self.parent, "FAIL", "2026-11-27T02:15:07+00:00"))
+        # an earlier run's audit (another parent), newer, and another DAG's: neither is this run's
+        self.spooled("airflow-20261127-021503.400000.json", ol_event("audit", 30, uid(999), "COMPLETE", "2026-11-27T03:15:00+00:00"))
+        self.spooled("airflow-20261127-021503.500000.json", ol_event("audit", 31, self.parent, dag_id="station_readings_x"))
+        self.spooled("airflow-20261127-021503.600000.json", '{"eventTime": "2026-11-27T02:15:06', age=1)  # being written
+        self.spooled("airflow-20261127-021505.500000.json", ol_event("build", 55, self.parent, "COMPLETE", "2026-11-27T02:16:00Z"),
+                     where=f"claimed/station_readings__{RUN}")  # left by an earlier try of this record
+        try:
+            self.record()
+        except AirflowException:
+            pass  # a later step may fail on delivery; the rows are the point here
+        self.assertEqual({r["task"]: r["openlineage_run_id"] for r in self.rows()},
+                         {"fetch": uid(1), "load": uid(22), "audit": uid(3), "publish": uid(4), "build": uid(55)})
+        self.assertEqual(json.loads(self.rows()[-1]["detail"]), {"exit": 0, "expire": []})
+
+    def test_a_task_with_no_usable_event_has_a_null_run_id(self):
+        self.every_task_spooled()
+        (self.spool / "events/airflow-20261127-021503.000001.json").unlink()  # audit's
+        self.spooled("airflow-20261127-021503.200000.json", {**ol_event("audit", 7, self.parent), "eventTime": "yesterday"})
+        self.spooled("airflow-20261127-021503.300000.json", {**ol_event("audit", 8, self.parent), "eventTime": "2026-11-27T02:15:05"})
+        bad = ol_event("audit", 9, self.parent)
+        bad["run"]["runId"] = "manual__2026-11-27"
+        self.spooled("airflow-20261127-021503.400000.json", bad)
+        try:
+            self.record()
+        except AirflowException:
+            pass
+        self.assertEqual({r["task"]: r["openlineage_run_id"] for r in self.rows()},
+                         {"fetch": uid(1), "load": uid(2), "audit": None, "publish": uid(4), "build": uid(5)})
+
+    def test_an_unreadable_spool_writes_the_rows_with_null_run_ids(self):
+        shutil.rmtree(self.spool / "events")
+        (self.spool / "events").write_text("not a directory")
+        try:
+            self.record()
+        except AirflowException:
+            pass
+        self.assertEqual([r["openlineage_run_id"] for r in self.rows()], [None] * 5)
+
+    def test_the_gap_row_carries_loads_run_id(self):
+        self.xcom = {("load", "result"): {"exit": 0, "landing": f"lake.{KDAG}.landing", "table": f"lake.{KDAG}.bronze_trade",
+                                          "offsetGaps": [{"topic": "t", "partition": 3, "committed": 1, "logStart": 5, "lost": 4}]}}
+        self.spooled("airflow-1.json", ol_event("load", 41, factory.dag_run_ol_id(KDAG, SimpleNamespace(**DRUN)), dag_id=KDAG))
+        try:
+            self.record([{"task_id": "load", "state": "success"}], conf=ACCEPT, run_type=DagRunType.MANUAL, dag_id=KDAG, root=KINDS)
+        except AirflowException:
+            pass
+        self.assertEqual([(r["event"], r["openlineage_run_id"]) for r in self.rows()], [("passed", uid(41)), ("offset_gap", uid(41))])
+
+    def test_builds_events_go_into_the_spool_by_digest_and_never_into_detail(self):
+        self.every_task_spooled()
+        names = [f"dbt-{hashlib.sha256(json.dumps(e, separators=(',', ':')).encode()).hexdigest()}.json" for e in self.DBT]
+        self.proxy.answers = [ConnectionRefusedError("down")] * 2  # every file then stays claimed, for a look
+        for _ in (1, 2):  # a retried record writes the same names: no file twice
+            with self.assertRaises(AirflowFailException):
+                self.record()
+            claimed = {p.name: p for p in (self.spool / f"claimed/station_readings__{RUN}").iterdir()}
+            self.assertEqual(sorted(n for n in claimed if n.startswith("dbt-")), sorted(names))
+            self.assertEqual([json.loads(claimed[n].read_text()) for n in names], self.DBT)
+            self.assertEqual(len(claimed), 7)
+        self.assertEqual(list(self.spool.rglob(".*")), [])  # no temporary left
+        self.assertEqual(json.loads(self.rows()[-1]["detail"]), {"exit": 0, "expire": []})
+
+    def test_rows_that_cannot_be_written_fail_as_before_and_keep_builds_events(self):
+        def refuse():
+            raise ConnectionError("trino unreachable")
+        self.every_task_spooled()
+        with self.assertRaises(AirflowException) as e:
+            self.record(k2runs=SimpleNamespace(connect=refuse, record=None))
+        self.assertIs(type(e.exception), AirflowException)
+        self.assertEqual(str(e.exception), f"run record not written for station_readings/{RUN}: ConnectionError: trino unreachable")
+        self.assertEqual(len(list((self.spool / "events").glob("dbt-*.json"))), 2)  # kept for a retry, nothing claimed
+        self.assertFalse((self.spool / "claimed").exists())
+
+    # B1-L4b: the claim, the post, the failure after the rows
+
+    def posted(self) -> list[dict]:
+        return [entry["value"] for entry in self.written if isinstance(entry, dict) and "value" in entry]
+
+    def test_a_run_posts_each_of_its_events_once_after_its_rows_and_leaves_the_spool_empty(self):
+        self.every_task_spooled()
+        self.record()
+        rows = self.rows()
+        self.assertEqual(len(rows), 5)
+        self.assertTrue(all("value" not in e for e in self.written[:5]), "every row before any post")
+        self.assertEqual(sorted(e["job"]["name"] for e in self.posted()),
+                         ["dbt-run-k2", "k2.silver_readings", *sorted(f"station_readings.{t}" for t in
+                                                                       ("audit", "build", "fetch", "load", "publish"))])
+        for url, method, content_type, body, timeout in self.proxy.requests:
+            self.assertEqual((url, method, content_type, timeout),
+                             ("http://redpanda:8082/topics/k2.governance.openlineage", "POST", "application/vnd.kafka.json.v2+json", 10))
+            self.assertEqual(list(body), ["records"])
+            self.assertEqual(len(body["records"]), 1)  # each event alone
+        self.assertEqual(self.names(), {})  # events/ empty, this run's claimed/ removed, nothing set aside
+
+    def test_a_young_file_waits_an_old_partial_one_is_set_aside_and_each_old_one_is_anyones(self):
+        self.every_task_spooled()
+        young = self.spooled("airflow-20261127-021509.000000.json",
+                            ol_event("publish", 60, self.parent, "COMPLETE", "2026-11-27T02:15:30+00:00"), age=5)
+        writing = self.spooled("airflow-20261127-021509.100000.json", '{"eventTime": "2026-11-27T02:15', age=5)
+        self.spooled("airflow-20261127-021509.200000.json", '{"eventTime": "2026-11-27T02:15', age=45)  # cut off: never whole
+        other = ol_event("load", 70, uid(998), dag_id="daily_load")
+        self.spooled("airflow-20261127-021509.300000.json", other, age=1800)  # another DAG's, under an hour: its own record's
+        self.spooled("airflow-20261127-021509.400000.json", {**other, "run": {"runId": uid(71)}}, age=3700)  # over: anyone's
+        self.spooled("airflow-1.json", {**other, "run": {"runId": uid(72)}}, age=3700, where="claimed/daily_load__dead")
+        self.spooled("airflow-2.json", {**other, "run": {"runId": uid(73)}}, age=600, where="claimed/daily_load__live")
+        with self.assertRaises(AirflowFailException) as e:
+            self.record()
+        self.assertIn("airflow-20261127-021509.200000.json does not parse, set aside", str(e.exception))
+        self.assertNotIn("not posted", str(e.exception))
+        self.assertEqual(len(self.rows()), 5)
+        self.assertEqual(self.names(), {"events": [young.name, writing.name, "airflow-20261127-021509.300000.json"],
+                                        "claimed/daily_load__live": ["airflow-2.json"],
+                                        "unparsed": ["airflow-20261127-021509.200000.json"]})
+        ids = [e["run"]["runId"] for e in self.posted()]
+        self.assertIn(uid(71), ids)
+        self.assertIn(uid(72), ids)
+        self.assertEqual((len(ids), len(set(ids))), (9, 9), ids)  # five tasks, two dbt, two swept, each once
+        self.assertEqual({r["task"]: r["openlineage_run_id"] for r in self.rows()}["publish"], uid(60))  # young, read all the same
+
+    def test_lagging_events_of_the_dag_go_with_its_next_record(self):
+        """A DAG run's own events and record's are written after record; the next record posts them."""
+        self.every_task_spooled()
+        before = uid(500)
+        dag_complete = {**ol_event("x", 501, before, "COMPLETE"), "job": {"namespace": "k2", "name": "station_readings"}}
+        dag_complete["run"] = {"runId": before}
+        self.spooled("airflow-20261127-011600.000000.json", dag_complete, age=300)
+        self.spooled("airflow-20261127-011601.000000.json", ol_event("record", 502, before, "COMPLETE"), age=300)
+        bare = ol_event("record", 503, before, "COMPLETE")
+        del bare["run"]["facets"]  # the DAG's by its job's name alone
+        self.spooled("airflow-20261127-011602.000000.json", bare, age=300)
+        child = {**ol_event("x", 504, uid(505)), "job": {"namespace": "k2", "name": "dbt-run-k2"}}
+        child["run"]["facets"]["parent"]["job"]["name"] = "station_readings.build"  # the DAG's by its parent job's name
+        self.spooled("dbt-0.json", child, age=300)
+        self.record()
+        self.assertTrue({before, uid(502), uid(503), uid(504)} <= {e["run"]["runId"] for e in self.posted()})
+        self.assertEqual(self.names(), {})
+
+    def test_a_dead_proxy_fails_record_after_its_rows_and_a_later_record_posts_what_it_kept(self):
+        self.every_task_spooled()
+        self.proxy.answers = [urllib.error.URLError(TimeoutError("timed out"))]
+        with self.assertRaises(AirflowFailException) as e:
+            self.record()
+        self.assertIn("not posted, kept claimed for a later record: URLError", str(e.exception))
+        self.assertEqual(len(self.rows()), 5)
+        self.assertEqual(len(self.proxy.requests), 1)  # the first failure stops the rest: one timeout, not seven
+        mine = self.spool / f"claimed/station_readings__{RUN}"
+        kept = sorted(p.name for p in mine.iterdir())
+        self.assertEqual(len(kept), 7)
+        self.assertEqual(self.names().get("events"), None)
+        for p in mine.iterdir():  # an hour on, another DAG's record finds them
+            os.utime(p, (time.time() - 3700,) * 2)
+        self.written.clear()
+        self.proxy.requests.clear()
+        self.xcom = {}
+        self.record(crumbs=[], dag_id="daily_load")
+        self.assertEqual(sorted(e["run"]["runId"] for e in self.posted()), sorted(uid(n) for n in (1, 2, 3, 4, 5, 90, 91)))
+        self.assertEqual([p.name for p in mine.iterdir()], [])
+
+    def test_a_file_just_claimed_is_never_another_records_stale_file(self):
+        """Claiming sets a file's time, so an hour-old file this record holds is not taken by the next."""
+        self.spooled("airflow-0.json", ol_event("load", 80, uid(997), dag_id="daily_load"), age=7200)
+        self.proxy.answers = [ConnectionRefusedError("down")]
+        with self.assertRaises(AirflowFailException):
+            self.record(crumbs=[], dag_id="station_readings")
+        self.assertEqual(self.names(), {f"claimed/station_readings__{RUN}": ["airflow-0.json", *sorted(
+            f"dbt-{hashlib.sha256(json.dumps(e, separators=(',', ':')).encode()).hexdigest()}.json" for e in self.DBT)]})
+        self.xcom = {}
+        self.record(crumbs=[], dag_id="daily_load")  # another DAG's record, at once
+        self.assertEqual(self.proxy.requests[1:], [])
+        self.assertEqual(len(self.names()[f"claimed/station_readings__{RUN}"]), 3)
+
+    def test_a_2xx_that_names_an_error_or_no_offset_is_not_taken(self):
+        for answer in ({"offsets": [{"partition": 0, "offset": -1, "error_code": 50003}]}, {"offsets": [{"partition": 0}]},
+                       {"offsets": [{"partition": 0, "offset": 5, "error_code": 3, "error": "unknown topic"}]},
+                       {"offsets": []}, {}, ["offsets"], urllib.error.HTTPError(factory.PROXY, 500, "down", {}, None),
+                       ValueError("not JSON")):
+            with self.subTest(answer=answer):
+                self.setUp()
+                self.every_task_spooled()
+                self.proxy.answers = [answer]
+                with self.assertRaises(AirflowFailException) as e:
+                    self.record()
+                self.assertIn("not posted", str(e.exception))
+                self.assertEqual(len(list((self.spool / f"claimed/station_readings__{RUN}").iterdir())), 7)
+
+    def test_a_task_with_no_event_fails_record_after_its_rows_and_its_other_events_are_posted(self):
+        self.every_task_spooled()
+        (self.spool / "events/airflow-20261127-021503.000001.json").unlink()  # audit's
+        with self.assertRaises(AirflowFailException) as e:
+            self.record()
+        self.assertIn("no event of audit (passed) in the spool", str(e.exception))
+        self.assertEqual(len(self.rows()), 5)
+        self.assertEqual(len(self.posted()), 6)
+
+    def test_dropped_or_malformed_build_events_fail_record(self):
+        for events, message in (({"dropped": 812, "bytes": 600001}, '{"dropped": 812, "bytes": 600001}'),
+                                ("events", '"events"'), ([{"eventType": "START"}, 7], '[{"eventType": "START"}, 7]')):
+            with self.subTest(events=events):
+                self.setUp()
+                self.every_task_spooled()
+                self.xcom[("build", "result")] = {"exit": 0, "expire": [], "openlineage": events}
+                with self.assertRaises(AirflowFailException) as e:
+                    self.record()
+                self.assertIn(f"build's events are not delivered: {message}", str(e.exception))
+                self.assertEqual(len(self.posted()), 5)  # every task's event all the same
+
+    def test_a_file_another_record_takes_first_is_not_posted_twice(self):
+        self.every_task_spooled()
+        real, lost = os.rename, self.spool / "events/airflow-20261127-021502.000001.json"
+
+        def race(src, dst):
+            if Path(src) == lost:
+                os.remove(src)  # the other record's rename won
+                raise FileNotFoundError(src)
+            return real(src, dst)
+        with mock.patch.object(factory.os, "rename", side_effect=race):
+            self.record()
+        self.assertNotIn(uid(2), [e["run"]["runId"] for e in self.posted()])
+        self.assertEqual(len(self.posted()), 6)
+
+    def test_off_nothing_is_posted(self):
+        self.on = False
+        self.every_task_spooled()
+        self.record()
+        self.assertEqual(self.proxy.requests, [])
+
+    def test_a_failed_record_leaves_the_runs_state_as_its_data_tasks_set_it(self):
+        for dag in factory.build(GOLDEN).values():
+            for outcomes, want in (({"record": F}, "success"), ({"record": F, "build": F}, "failed")):
+                states, run = schedule(dag, outcomes)
+                self.assertEqual((states["record"], run), (F, want), (dag.dag_id, outcomes))
+
+
+class Facets(unittest.TestCase):
+    """B1-L3: each data task's datasets by I-4's naming, as the provider's OperatorLineage, from what its
+    execute saw; a facet that never raises."""
+
+    DOC = golden_json(f"{RP}/compiled/products/sensor-net.station-readings/pipeline.json")
+
+    def test_each_data_task_names_its_datasets(self):
+        t = factory.TRINO
+        self.assertEqual(factory.datasets("fetch", None, self.DOC, "2026-11-27"),
+                         ([("https://data.example.org", "/readings/2026-11-27.csv")], []))
+        api = {"connector": {"url": "https://API.example.org/pairs?since={{ds}}"}}
+        self.assertEqual(factory.datasets("fetch", None, api, "2026-11-27"), ([("https://api.example.org", "/pairs")], []))
+        self.assertEqual(factory.datasets("fetch", None, {"connector": {"url": "http://plain.example.org/x"}}, "d"), ([], []))
+        self.assertEqual(factory.datasets("build", {"exit": 0, "expire": [{"table": "x.y.z"}]}, self.DOC, None),
+                         ([], [(t, "sensor_net_build.station_readings__base.silver_readings")]))
+        load = {"exit": 0, "landing": "lake.trade_feed.landing", "table": "lake.trade_feed.bronze_trade",
+                "offsetGaps": [{"topic": "example.trades", "partition": 3}], "objectKey": "s3://k2-landing/a/b.csv"}
+        self.assertEqual(factory.datasets("load", load, None, None),
+                         ([], [(t, "lake.trade_feed.landing"), (t, "lake.trade_feed.bronze_trade")]))
+        audit = {"exit": 3, "table": "lake.station_readings.bronze_readings", "failed": ["parses"]}
+        self.assertEqual(factory.datasets("audit", audit, None, None), ([(t, "lake.station_readings.bronze_readings")], []))
+        expire = {"exit": 0, "expired": [{"table": "a_build.b__base.c", "ids": [1]}, {"table": "a_build.b__base.c"},
+                                         {"table": "a_build.b__base.d"}]}
+        self.assertEqual(factory.datasets("expire", expire, None, None), ([], [(t, "a_build.b__base.c"), (t, "a_build.b__base.d")]))
+        maintain = {"exit": 0, "checks": [{"check": "offset_continuity", "table": "lake.k.landing"}], "maintaining": {"product": "p.q"}}
+        self.assertEqual(factory.datasets("maintain", maintain, None, None), ([], [(t, "lake.k.landing")]))
+        for odd in (None, [], "lake.a.b", {"table": 7}, {"table": "s3://k2-landing/x"}, {"table": "two.parts"},
+                    {"table": "Lake.A.B"}, {"landing": "lake.a.b;drop"}):
+            with self.subTest(result=odd):
+                self.assertEqual(factory.datasets("publish", odd, None, None), ([], []))
+
+    def test_the_facet_methods_give_the_providers_lineage_from_what_execute_saw(self):
+        from airflow.providers.common.compat.openlineage.facet import Dataset
+        from airflow.providers.openlineage.extractors import OperatorLineage
+        from airflow.providers.openlineage.extractors.base import DefaultExtractor
+
+        publish = task("station_readings", "publish")
+        with Docker(lines=['{"exit": 0, "task": "publish", "table": "lake.station_readings.bronze_readings"}']):
+            publish.execute(ctx(TI()))
+        want = OperatorLineage(outputs=[Dataset(namespace=factory.TRINO, name="lake.station_readings.bronze_readings")])
+        self.assertEqual(publish.get_openlineage_facets_on_complete(None), want)
+        self.assertEqual(publish.get_openlineage_facets_on_failure(None), want)
+        self.assertEqual(DefaultExtractor(publish).extract_on_complete(None), want)  # the provider's own call
+        fetch = task("station_readings", "fetch")
+        with Docker():
+            fetch.execute(ctx(TI()))
+        self.assertEqual(fetch.get_openlineage_facets_on_complete(None),
+                         OperatorLineage(inputs=[Dataset(namespace="https://data.example.org", name="/readings/2026-11-27.csv")]))
+        build = task("station_readings", "build")
+        with Docker(lines=['{"exit": 1, "expire": []}'], code=1), self.assertRaises(AirflowException):
+            build.execute(ctx(TI()))
+        self.assertEqual(build.get_openlineage_facets_on_failure(None),
+                         OperatorLineage(outputs=[Dataset(namespace=factory.TRINO,
+                                                          name="sensor_net_build.station_readings__base.silver_readings")]))
+
+    def test_a_facet_never_raises(self):
+        from airflow.providers.openlineage.extractors import OperatorLineage
+
+        audit = task("station_readings", "audit")
+        with Docker(lines=['{"exit": 0, "table": "lake.station_readings.bronze_readings"}']):
+            audit.execute(ctx(TI()))
+        with mock.patch.object(factory, "datasets", side_effect=RecursionError("deep")):
+            self.assertEqual(audit.get_openlineage_facets_on_complete(None), OperatorLineage())
+        with mock.patch.dict(sys.modules, {"airflow.providers.openlineage.extractors": None}):  # no provider
+            self.assertIsNone(audit.get_openlineage_facets_on_failure(None))
+        for t in ("fetch", "load", "build"):  # failed before execute kept anything: nothing named, no raise
+            with self.subTest(task=t):
+                self.assertEqual(task("station_readings", t).get_openlineage_facets_on_failure(None), OperatorLineage())
+
+
+class OnOff(unittest.TestCase):
+    """Every data task runs the same with the provider on and off; build's one difference is B1-L7's
+    `--openlineage-parent`, the provider's run id of the build task instance."""
+
+    def ti(self, task_id: str = "build") -> TI:
+        ti = TI({("build", "result"): {"exit": 0, "expire": [{"table": "t", "ids": [7]}]}})
+        ti.task_id, ti.map_index, ti.dag_run = task_id, -1, SimpleNamespace(**DRUN)
+        ti.get_template_context = lambda: {"dag_run": ti.dag_run}
+        return ti
+
+    def run_task(self, t: str, on: bool, lines=('{"exit": 0, "expire": []}',)):
+        ti = self.ti(t)
+        with mock.patch.object(factory, "provider_on", return_value=on), Docker(lines=list(lines)) as docker:
+            try:
+                task("station_readings", t).execute(ctx(ti))
+                outcome = None
+            except Exception as e:  # noqa: BLE001 - the outcome is compared, on against off
+                outcome = (type(e), str(e))
+        return docker.calls, ti.pushed, outcome
+
+    def test_every_data_task_is_the_same_on_and_off_but_builds_parent(self):
+        from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+
+        for t in ("fetch", "load", "audit", "publish", "build", "expire", "maintain"):
+            for lines in (['{"exit": 0, "expire": [], "table": "lake.station_readings.bronze_readings"}'], ['{"exit": 3}']):
+                with self.subTest(task=t, lines=lines):
+                    off, on = self.run_task(t, False, lines), self.run_task(t, True, lines)
+                    if t != "build":
+                        self.assertEqual(on, off)
+                        continue
+                    uuid = OpenLineageAdapter.build_task_instance_run_id("station_readings", "build", 1, DRUN["run_after"], -1)
+                    self.assertEqual(on[0][-1][-2:], ["--openlineage-parent", f"k2/station_readings.build/{uuid}"])
+                    self.assertEqual(on[0][-1][:-2], off[0][-1])  # otherwise the same argv
+                    self.assertEqual((on[0][:-1], on[1:]), (off[0][:-1], off[1:]))
+                    self.assertEqual(off[0][-1][-8:], ["k2-dbt", "build", *COMMON])  # off: today's command
+
+    def test_the_parent_is_the_build_tasks_own_event_run_id(self):
+        """The id lineage_run_id gives is the one the listener puts on the build task's events."""
+        from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+
+        ti = self.ti()
+        ti.try_number = 2
+        with mock.patch.object(factory, "provider_on", return_value=True):
+            [flag, value] = factory.openlineage_parent(ti)
+        self.assertEqual((flag, value.rsplit("/", 1)[1]),
+                         ("--openlineage-parent",
+                          OpenLineageAdapter.build_task_instance_run_id("station_readings", "build", 2, DRUN["run_after"], -1)))
+
+    def test_no_parent_when_off_not_importable_raising_or_not_the_wrappers_shape(self):
+        macros = "airflow.providers.openlineage.plugins.macros"
+        cases = {"off": (False, {}, None), "no provider": (True, {macros: None}, None),
+                 "raising": (True, {}, RuntimeError("no dag_run")), "not a uuid": (True, {}, "manual__2026-11-27")}
+        for case, (on, modules, effect) in cases.items():
+            with self.subTest(case=case), mock.patch.object(factory, "provider_on", return_value=on), \
+                    mock.patch.dict(sys.modules, modules):
+                if effect is None:
+                    self.assertEqual(factory.openlineage_parent(self.ti()), [])
+                    continue
+                patch = {"side_effect": effect} if isinstance(effect, Exception) else {"return_value": effect}
+                with mock.patch(f"{macros}.lineage_run_id", **patch):
+                    self.assertEqual(factory.openlineage_parent(self.ti()), [])
+        bad = self.ti()
+        bad.dag_id = "Station-Readings"  # the wrapper's pattern refuses it: so does the factory, before the wrapper would
+        with mock.patch.object(factory, "provider_on", return_value=True):
+            self.assertEqual(factory.openlineage_parent(bad), [])
+
+    def test_the_dags_are_parsed_without_asking_whether_the_provider_is_on(self):
+        """So the task graph, pools, trigger rules and teardowns cannot depend on it."""
+        def shape(root):
+            return {d: (edges(dag), {(t.task_id, t.pool, t.trigger_rule, t.is_teardown, t.retries) for t in dag.tasks})
+                    for d, dag in factory.build(root).items()}
+        for root in (GOLDEN, CANARY, KINDS):
+            want = shape(root)
+            with mock.patch.object(factory, "provider_on", side_effect=AssertionError("asked at parse")):
+                self.assertEqual(shape(root), want)
+
+
 class FetchTimeout(unittest.TestCase):
     def test_a_hung_fetch_is_killed_at_the_runs_timeout_or_the_modules(self):
         """F7: the fetch pool holds one slot, so a fetch held open stalls every product's fetch."""
@@ -497,8 +1021,8 @@ class FetchTimeout(unittest.TestCase):
 
 
 class NoProductCode(unittest.TestCase):
-    ALLOWED = {"__future__", "importlib", "json", "os", "re", "subprocess", "datetime", "pathlib", "airflow",
-               "croniter", "oneshot"}
+    ALLOWED = {"__future__", "hashlib", "importlib", "json", "os", "re", "subprocess", "time", "urllib", "datetime",
+               "pathlib", "airflow", "croniter", "oneshot"}
 
     def test_it_imports_only_stdlib_airflow_and_oneshot_and_loads_only_k2runs(self):
         tree = ast.parse(SOURCE.read_text())
@@ -734,6 +1258,46 @@ class OffsetGap(unittest.TestCase):
         for row in rows:
             k2runs.record(SimpleNamespace(cursor=lambda: cur), **row)
         self.assertEqual(cur.execute.call_count, len(rows))
+
+
+class SetAside(unittest.TestCase):
+    """B1-J4: a load that set records aside fails record after its rows, the count in load's
+    detail; any other load result leaves record as it was."""
+
+    def record(self, load):
+        written = []
+        k2runs = SimpleNamespace(connect=lambda: "conn", record=lambda conn, **row: written.append(row))
+        ti = TI({("load", "result"): load}, OffsetGap.CRUMBS, dag_id=KDAG)
+        with mock.patch.object(factory, "load_k2runs", return_value=k2runs), mock.patch.object(factory, "provider_on", return_value=False):
+            factory.build(KINDS)[KDAG].get_task("record").execute(ctx(ti))
+        return written
+
+    def test_records_set_aside_fail_record_after_its_rows(self):
+        load = {"exit": 0, "task": "load", "landing": f"lake.{KDAG}.landing", "landed": 3, "rows": 2, "skipped": 1, "setAside": 1}
+        with self.assertRaises(AirflowFailException) as e:
+            self.record(load)
+        self.assertIn(f"1 records of {KDAG}/{RUN} set aside at load", str(e.exception))
+        self.assertIn("its rows are written", str(e.exception))
+
+    def test_the_count_is_in_loads_row_and_the_rows_are_all_written_first(self):
+        load = {"exit": 0, "task": "load", "landing": f"lake.{KDAG}.landing", "rows": 2, "skipped": 1, "setAside": 1}
+        written = []
+        k2runs = SimpleNamespace(connect=lambda: "conn", record=lambda conn, **row: written.append(row))
+        ti = TI({("load", "result"): load}, OffsetGap.CRUMBS, dag_id=KDAG)
+        with mock.patch.object(factory, "load_k2runs", return_value=k2runs), mock.patch.object(factory, "provider_on", return_value=False), \
+                self.assertRaises(AirflowFailException):
+            factory.build(KINDS)[KDAG].get_task("record").execute(ctx(ti))
+        [row] = [r for r in written if r["task"] == "load"]
+        self.assertEqual((row["event"], json.loads(row["detail"])["setAside"]), ("passed", 1))
+        self.assertEqual(len(written), len([c for c in OffsetGap.CRUMBS if c["state"] == "success" and c["task_id"] != "resolve"]))
+
+    def test_no_record_set_aside_leaves_record_as_it_was(self):
+        landing = f"lake.{KDAG}.landing"
+        for case, load in (("none set aside", {"exit": 0, "landing": landing, "rows": 3, "setAside": 0}),
+                           ("a product that sets none aside", {"exit": 0, "landing": landing, "rows": 3, "skipped": 2}),
+                           ("a died load", None), ("an odd count", {"exit": 0, "setAside": "2"})):
+            with self.subTest(case=case):
+                self.assertTrue(self.record(load))  # rows written, nothing raised
 
 
 class Holds(unittest.TestCase):

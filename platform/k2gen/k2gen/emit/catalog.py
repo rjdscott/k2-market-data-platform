@@ -12,15 +12,25 @@ snapshot, test results) are not compiled: the site and k2-api read them through 
 reader relation at run time, at its testedRef. Files are linked by their path inside the release
 (documents/<path>, as the tag approved them); the DCAT-style fields are keywords from tags,
 issued from the set's taggedAt and periodicity from the schedule.
+
+lineage.up and lineage.down (I-4, docs/development/phase-001-interfaces.md, "Lineage") are closures
+over the release's graph, every product's edges of three kinds (_graph): declared, from the ports;
+read, from each model's k2_input calls; model, the dbt manifest's parent_map between two models of
+contract tables (model_edges), when `k2gen release --dbt-manifest` gives one (modelEdges compiled),
+none without it (notCompiled: CI, the spine's release stage). Only the edges are kept, never the
+manifest.
 """
 
 import dataclasses
 import json
+from collections.abc import Mapping
 from typing import Any
 
+from k2gen.checks.sql import model_reads
 from k2gen.model import (
     BASE_SUFFIX,
     CATALOG_INDEX,
+    DBT_PROJECT,
     DOCUMENTS_DIR,
     LAKE_BUILDS,
     V2_PRODUCT_FILE,
@@ -29,10 +39,15 @@ from k2gen.model import (
     RolePolicy,
     Table,
     catalog_path,
+    contract_id,
     dbt_docs,
+    dbt_model,
+    fence,
     reader_relation,
     tested_ref,
 )
+
+MODEL_NODE = f"model.{DBT_PROJECT}."  # a model's unique id in the manifest: model.k2.<fence>__<table>
 
 
 def _listed(items: tuple[str | int, ...], conjunction: str) -> str:
@@ -94,7 +109,77 @@ def _find(tables: dict[str, Table], key: str, where: str) -> Table:
     return tables[key]
 
 
-def _product(p: Product, by_id: dict[str, Table], by_path: dict[str, Table], tag: str, issued: str) -> dict[str, Any]:
+def model_edges(model: Model, manifest: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """(parent, child) by contract id, sorted: each parent_map edge of `manifest` whose parent and
+    child are both models of contract tables (model.k2.<fence>__<table>); seeds, tests, sources and
+    macros are left out. The manifest must be `dbt parse`'s of this set's tree (`k2gen dbt-tree`):
+    its models exactly the set's dbt tables, each with the set's SQL (dbt keeps the file stripped
+    as raw_code), or it is refused, so a release never carries another tree's edges."""
+    models = {f"{MODEL_NODE}{dbt_model(p.name, t.name)}": (t.contract_id, p.models[f"{t.name}.sql"])
+              for p in model.products for t in p.tables if t.build.kind == "dbt"}
+    nodes, parents = manifest.get("nodes"), manifest.get("parent_map")
+    if not isinstance(nodes, dict) or not isinstance(parents, dict):
+        raise ValueError("--dbt-manifest: not a dbt manifest, it has no nodes or parent_map")
+    parsed = {uid for uid in nodes if uid.startswith(MODEL_NODE)}
+    if parsed != models.keys():
+        raise ValueError(f"--dbt-manifest: its models are not this set's dbt tables (only in the manifest: "
+                         f"{sorted(parsed - models.keys())}, only in the set: {sorted(models.keys() - parsed)}); "
+                         "parse the tree `k2gen dbt-tree` writes from this set")
+    if stale := sorted(uid for uid, (_, sql) in models.items() if str(nodes[uid].get("raw_code", "")).strip() != sql.strip()):
+        raise ValueError(f"--dbt-manifest: {', '.join(stale)} parsed from other SQL than this set's; "
+                         "parse the tree `k2gen dbt-tree` writes from this set")
+    return sorted({(models[parent][0], models[child][0]) for child, of in parents.items() if child in models
+                   for parent in of if parent in models})
+
+
+def _graph(model: Model, by_id: dict[str, Table], modelled: list[tuple[str, str]]) -> list[tuple[str, str, str]]:
+    """The release's lineage graph, (from, to, kind) by contract id, sorted, each triple once (I-4):
+    declared, each output port's inputContracts entry to the port's table; read, each k2_input
+    target a dbt table's model reads (checks.sql.model_reads), and every input port of its product
+    when the model holds an expression k2gen cannot read, as checks/access.py reads it; model,
+    `modelled` (model_edges)."""
+    fences = {fence(p.name): p for p in model.products}
+    edges = {(a, b, "model") for a, b in modelled}
+    for p in model.products:
+        edges |= {(ref.id, port.contract_id, "declared") for port in p.output_ports for ref in port.input_contracts}
+        for t in p.tables:
+            sql = p.models.get(f"{t.name}.sql") if t.build.kind == "dbt" else None
+            if sql is None:  # a code build has no model to read: its declared edges stand for its reads
+                continue
+            inputs, _, opaque = model_reads(sql)
+            read = [contract_id(fences[f].domain, fences[f].name, table) if f in fences else f"{f}/{table}" for f, table in inputs]
+            read += [port.contract_id for port in p.input_ports] if opaque else []
+            edges |= {(_find(by_id, cid, t.path).contract_id, t.contract_id, "read") for cid in read}
+    return sorted(edges)
+
+
+def _node(t: Table) -> dict[str, Any]:
+    domain, _, _ = t.contract_id.split(".")
+    return {"id": t.contract_id, "product": t.contract_id.rsplit(".", 1)[0], "domain": domain,
+            "relation": _relation(t), "layer": t.layer, "build": t.build.kind}
+
+
+def _closure(own: set[str], graph: list[tuple[str, str, str]], by_id: dict[str, Table], up: bool) -> dict[str, Any]:
+    """Every edge of `graph` (sorted, each (from, to, kind) once) ending at (`up`) or starting from
+    a table of `own` or one it reaches against (up) or along the edges; its nodes are those edges'
+    endpoints and `own`, sorted by id (I-4)."""
+    near: dict[str, set[str]] = {}
+    for a, b, _ in graph:
+        near.setdefault(b if up else a, set()).add(a if up else b)
+    reached, frontier = set(own), list(own)
+    while frontier:
+        for n in near.get(frontier.pop(), ()):
+            if n not in reached:
+                reached.add(n)
+                frontier.append(n)
+    edges = [(a, b, k) for a, b, k in graph if (b if up else a) in reached]
+    ids = own | {a for a, _, _ in edges} | {b for _, b, _ in edges}
+    return {"nodes": [_node(_find(by_id, i, "lineage")) for i in sorted(ids)],
+            "edges": [{"from": a, "to": b, "kind": k} for a, b, k in edges]}
+
+
+def _product(p: Product, by_id: dict[str, Table], by_path: dict[str, Table], tag: str, issued: str,
+             graph: list[tuple[str, str, str]], compiled: bool) -> dict[str, Any]:
     ports = {port.contract_id: port for port in p.output_ports}
     outputs, join_keys = [], []
     for t in p.tables:
@@ -169,7 +254,8 @@ def _product(p: Product, by_id: dict[str, Table], by_path: dict[str, Table], tag
         "outputs": outputs,
         **({"examples": [_stated(e) for e in p.examples]} if p.examples else {}),
         "joinKeys": join_keys,
-        "lineage": {"nodes": list(nodes.values()), "edges": edges},
+        "lineage": {"nodes": list(nodes.values()), "edges": edges, "modelEdges": "compiled" if compiled else "notCompiled",
+                    **{side: _closure({t.contract_id for t in p.tables}, graph, by_id, side == "up") for side in ("up", "down")}},
         "tag": tag,
     }
 
@@ -182,11 +268,20 @@ def _text(path: str, doc: dict[str, Any]) -> str:
 
 
 def emit(model: Model) -> dict[str, str]:
+    """Every product's page and the index, modelEdges notCompiled: the emitter shape (A3)."""
+    return with_manifest(model, None)
+
+
+def with_manifest(model: Model, manifest: Mapping[str, Any] | None) -> dict[str, str]:
+    """emit's files; `manifest`, dbt parse's of the set's tree, which only `k2gen release
+    --dbt-manifest` passes (k2gen.release), adds its model edges to the closures."""
     tables = [t for p in model.products for t in p.tables]
     by_id, by_path = {t.contract_id: t for t in tables}, {t.path: t for t in tables}
     tag = model.provenance.tag
     issued = model.provenance.tagged_at
-    files = {catalog_path(p.id): _text(p.id, _product(p, by_id, by_path, tag, issued)) for p in model.products}
+    graph = _graph(model, by_id, model_edges(model, manifest) if manifest is not None else [])
+    files = {catalog_path(p.id): _text(p.id, _product(p, by_id, by_path, tag, issued, graph, manifest is not None))
+             for p in model.products}
     if len(files) != len(model.products):
         raise ValueError("two products share an id, so they would share one catalog file")
     index = {"tag": tag, "products": sorted(

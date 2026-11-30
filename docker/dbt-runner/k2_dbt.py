@@ -1,7 +1,14 @@
 """k2-dbt, the dbt wrapper: what guarantees readers see only tested data (ADR-061 parts 4 and 5).
 
     k2-dbt build --release <id> --product <domain>.<product> --run-id <dag_id>/<run_id> [--full-refresh]
+                 [--openlineage-parent k2/<dag_id>.build/<uuid>]
     k2-dbt docs --release <id> --out <dir>    # the release's dbt docs site, no warehouse (docs())
+
+--openlineage-parent (the build task's own OpenLineage run, I-4 of
+docs/development/phase-001-interfaces.md) adds step 4's lineage: after dbt returns, openlineage-dbt's
+artifact processor reads what dbt wrote (processed()), in a forked child the wrapper kills at
+OPENLINEAGE_S (lineage()), and the events reach the result line, never a file or the network. Without
+the option nothing of it runs, and every output, row and line is what it was before it.
 
 --full-refresh (make rebuild, scripts/rebuild.py) adds dbt's own --full-refresh to step 4's one
 invocation, and lets reconcile build a lost output again (no tag, and its newest audited snapshot
@@ -19,8 +26,14 @@ docs/research/2026-11-26-release-spine-spikes.md. In order:
    reconcile: an output whose `main` is not its `audited` tag (an earlier run died) is restored to
    the tag as the builder (no tag: DROP TABLE), `reconciled`; a tag ahead of the run records, which
    only an unfinished run explains (it died between the tag commit and its `audited` row), gets
-   that row; every view is put back to C and the tagged columns; then the catalog drift check,
-   with the run-record comparison, must find nothing in this product's namespaces (Live.drift).
+   that row; every view is put back to C and the tagged columns, and every day slot's view whose
+   tag stands (I-9) to C and its slot's columns, made if missing; then the catalog drift check,
+   with the run-record comparison (each audited tag, each slot tag against the audited records),
+   must find nothing in this product's namespaces (Live.drift). No rollback or reconcile moves a
+   slot. A full refresh of a lost output builds on a new table, which holds no ref of the old one,
+   so its first publish holds that day's slot alone and the other slot views fail closed until
+   their days publish; a full refresh of a standing table (dbt's create-or-replace keeps the table
+   and its history) leaves each older slot on the snapshot it was tested as.
 2. resolve each input's tested snapshot from `t$refs` as svc.runs, the whole set read twice and
    compared (a publish between two reads restarts it, RESOLVE_ATTEMPTS times); a required input
    never tested exits 4. An optional input whose port says whenAbsent empty (or emptyIntoTable)
@@ -36,7 +49,8 @@ docs/research/2026-11-26-release-spine-spikes.md. In order:
    optimize as the builder, under this run's client tag; the one snapshot accepted on top of the
    tested one is that statement's `replace` of it reading as many rows, compaction_guard(); a
    failed optimize publishes the tested snapshot), views narrowed, one compare-and-set tag
-   commit, views widened, `audited` (publish()). A pass with warn-severity test failures
+   commit (with day slots, I-9: the day's slot tag and marker beside `audited`, read back after
+   it), views widened, `audited` (publish()). A pass with warn-severity test failures
    publishes degraded: each `audited` row's detail is {"degraded": true, "warned": [<test
    unique_id>, ...]}, as k2runs.state reads it (warned()); a compaction adds "compacted":
    {"files": [before, after], "deleteFiles": [before, after]} or "compactionSkipped": <why>.
@@ -47,7 +61,9 @@ after the tests (pages); 4 a required input was never tested. The last stdout li
 path, is the XCom {"exit": n, "expire": [{"table": <relation>, "ids": [...]}]}: the failed build's
 snapshots, which the Spark `expire` task removes by id; a degraded publish adds "degraded": true
 and "warned", a compaction "compacted": [{"table", "files", "deleteFiles"}] or
-"compactionSkipped": [{"table", "why"}]. dbt's own output goes to stderr.
+"compactionSkipped": [{"table", "why"}]; with --openlineage-parent, a run that reached step 4 adds
+"openlineage": its events, or {"dropped", "bytes"} over OPENLINEAGE_BYTES, or [] (lineage()), and its
+rows after step 4 carry the dbt command's run as openlineage_run_id. dbt's own output goes to stderr.
 
 Trust: identifiers come from the compiled release only, each part held to k2gen's IDENTIFIER and
 quoted by k2gen's quote_relation; snapshot ids pass snap() (an int, never a string spliced in);
@@ -62,7 +78,8 @@ calls to Trino's own REST API, as the builder.
 Imports beyond the standard library: trino, k2gen (platform/k2gen), and catalog_drift
 (scripts/verify/catalog_drift.py), which docker/dbt-runner/Dockerfile puts beside this file, so
 `k2-dbt --help` fails the image's build on a missing one; k2runs is loaded from the release itself
-(<release>/platform/platform/runs/k2runs.py).
+(<release>/platform/platform/runs/k2runs.py). openlineage-dbt (dbt/uv.lock) is imported by
+processed() alone, in the child, so a missing or broken one costs the events and nothing else.
 """
 
 from __future__ import annotations
@@ -74,7 +91,9 @@ import json
 import os
 import re
 import secrets
+import select
 import shutil
+import signal
 import ssl
 import subprocess
 import sys
@@ -82,8 +101,8 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
-from datetime import datetime, timezone
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -125,6 +144,12 @@ SMALL_FILE_BYTES = 64 * 1024 * 1024
 # files and delete files per build and the optimize's time in the chain (W0-12).
 COMPACT_SMALL_FILES, COMPACT_DELETE_FILES = 48, 12
 COMPACTION_WHY_CHARS = 80  # a skip's reason, cut: with WARNED_MAX names beside it the detail stays under 1000
+OPENLINEAGE = "k2"  # the one OpenLineage job namespace (I-4)
+OPENLINEAGE_PARENT = re.compile(rf"{OPENLINEAGE}/([a-z][a-z0-9_]*)\.build/({INVOCATION.pattern})")  # the build task's run
+OPENLINEAGE_BYTES = 524288  # the most the events' compact JSON may take in the result line; over it, a count (I-4)
+# ponytail: 10 s, against 0.2 s measured for the import and the processing of candles-eur's build over the
+# 236-node manifest of contracts/ at full CPU; tighten from W0-3b's measure in the 0.5-CPU one-shot.
+OPENLINEAGE_S = 10
 
 
 class Refused(Exception):
@@ -197,6 +222,7 @@ class Output:
     partitioning: tuple[str, ...] = ()  # the contract's, compiled/lake/contract_schemas.json, as dbt sets it
     sort: tuple[str, ...] = ()
     incremental: bool = False  # its model's config(materialized='incremental'): the only kind compacted
+    slots: tuple[k2.View, ...] = ()  # its day slots' views (I-9, VIEWS' `slots`), slot i at index i; none before I-9
 
 
 @dataclass(frozen=True)
@@ -224,15 +250,19 @@ class Ctx:
     inputs: tuple[Input, ...]
     started_at: datetime
     full_refresh: bool = False  # k2-dbt build --full-refresh: dbt_argv's one difference
+    openlineage_parent: str | None = None  # --openlineage-parent, held to parent_of()
+    openlineage_run_id: str | None = None  # the dbt command's OpenLineage run, once step 4's events name it
 
 
 def ctx_from(release: str, release_path: Path, product: str, run_id: str, pipeline: dict[str, Any],
              views: list[dict[str, Any]], tables: dict[str, tuple[str, str, str]], schemas: dict[str, Any],
-             incremental: frozenset[str] = frozenset(), full_refresh: bool = False) -> Ctx:
+             incremental: frozenset[str] = frozenset(), full_refresh: bool = False,
+             slots: list[dict[str, Any]] | None = None) -> Ctx:
     """The run's context from the release's compiled pipeline.json, views.json and
     contract_schemas.json; `tables` maps each input's contract id to (input_relation, tested_ref,
     product status), from k2gen's model; `incremental` names the product's tables whose model is
-    incremental."""
+    incremental; `slots`, views.json's day slots (I-9: none in a release compiled before them), each
+    output's ASOF_SLOTS views of its own view or none."""
     if not RELEASE_ID.fullmatch(release) or not PRODUCT_ID.fullmatch(product):
         raise Refused(f"release {release!r} or product {product!r} is not an id")
     m = RUN_ID.fullmatch(run_id)
@@ -259,7 +289,8 @@ def ctx_from(release: str, release_path: Path, product: str, run_id: str, pipeli
         schema = schemas.get(f"{k2.warehouse(domain)}.{ns}.{table}")
         if schema is None:
             raise Refused(f"{product}: output {rel} has no entry in {k2.CONTRACT_SCHEMAS}")
-        outputs.append(Output(rel, view, tuple(schema.get("partitioning", ())), tuple(schema.get("sort", ())), table in incremental))
+        outputs.append(Output(rel, view, tuple(schema.get("partitioning", ())), tuple(schema.get("sort", ())), table in incremental,
+                              slots_of(product, view, slots or [])))
     if not outputs:
         raise Refused(f"{product}: its build names no output")
     inputs = []
@@ -278,6 +309,20 @@ def ctx_from(release: str, release_path: Path, product: str, run_id: str, pipeli
                tuple(outputs), tuple(inputs), datetime.now(timezone.utc), full_refresh)
 
 
+def slots_of(product: str, view: k2.View, slots: list[dict[str, Any]]) -> tuple[k2.View, ...]:
+    """An output's day-slot views from views.json's `slots`, by slot: none, or ASOF_SLOTS of its
+    own view (its base, columns and owner, slot_view_relation's names); anything else refuses."""
+    mine = sorted((s for s in slots if s.get("base") == view.base or s.get("slotOf") == view.relation), key=lambda s: str(s.get("slot")))
+    got = tuple(k2.View(s["relation"], s["base"], tuple(s["columns"]), s["owner"], s["slot"], s["slotOf"]) for s in mine)
+    if got and ([v.slot for v in got] != list(range(k2.ASOF_SLOTS)) or any(
+            (v.relation, v.base, v.columns, v.owner, v.slot_of) != (k2.slot_view_relation(view.relation, v.slot), view.base, view.columns,
+                                                                    view.owner, view.relation) for v in got)):
+        raise Refused(f"{product}: the day slots of {view.relation} in {k2.VIEWS} are not slots 0 to {k2.ASOF_SLOTS - 1} of its own view")
+    for v in got:
+        relation(v.relation)
+    return got
+
+
 def load(release: str, product: str, run_id: str, full_refresh: bool = False) -> Ctx:
     """ctx_from over the release at /k2/releases/<release>."""
     from k2gen import docset
@@ -285,7 +330,8 @@ def load(release: str, product: str, run_id: str, full_refresh: bool = False) ->
         raise Refused(f"release {release!r} or product {product!r} is not an id")
     path = RELEASES / release
     pipeline = json.loads((path / k2.pipeline_path(product)).read_text())
-    views = json.loads((path / k2.VIEWS).read_text())["views"]
+    listed = json.loads((path / k2.VIEWS).read_text())
+    views, slots = listed["views"], listed.get("slots", [])  # a release compiled before I-9 has no slots
     schemas = json.loads((path / k2.CONTRACT_SCHEMAS).read_text())
     m = k2.load(docset.read(path / k2.DOCUMENTS_DIR))
     status = {p.id: p.status for p in m.products}
@@ -293,7 +339,7 @@ def load(release: str, product: str, run_id: str, full_refresh: bool = False) ->
               for p in m.products for t in p.tables if t.build.kind in k2.LAKE_BUILDS}
     incremental = frozenset(t.name for p in m.products if k2.product_id(p.domain, p.name) == product for t in p.tables
                             if t.build.kind == "dbt" and k2.model_config(p.models.get(f"{t.name}.sql", "")).get("materialized") == "incremental")
-    return ctx_from(release, path, product, run_id, pipeline, views, tables, schemas, incremental, full_refresh)
+    return ctx_from(release, path, product, run_id, pipeline, views, tables, schemas, incremental, full_refresh, slots)
 
 
 # ---- the core: decisions from observed state; `io` does every read and write --------------------
@@ -314,8 +360,9 @@ def heads(io: Any, rel: str) -> tuple[int | None, int | None]:
 
 
 def record(ctx: Ctx, io: Any, **row: Any) -> None:
+    lineage = {"openlineage_run_id": ctx.openlineage_run_id} if ctx.openlineage_run_id else {}
     io.record(**{"run_id": ctx.run_id, "product_id": ctx.product, "release_id": ctx.release, "task": "build",
-                 "started_at": ctx.started_at, **row})
+                 "started_at": ctx.started_at, **lineage, **row})
 
 
 def restore_statement(rel: str, target: int | None, tagged: bool, at_target: dict[str, str] | None,
@@ -463,6 +510,21 @@ def reconcile(ctx: Ctx, io: Any) -> None:
         if have is None or catalog_drift.tokens(have) != catalog_drift.tokens(want):
             log(f"reconcile {o.view.relation}: the view is put back to the tagged columns")
             io.sql("publisher", lake.view_update(o.view, cols, cols)[1])
+    for o in ctx.outputs:  # the same for each day slot's view whose tag stands (I-9): missing, or narrowed by a dead publish
+        found = slot_refs(o.relation, io.refs("builder", o.relation)) if o.slots else {}
+        for v in o.slots:
+            if (sid := found.get(k2.slot_tag(v.slot))) is None:
+                continue  # no tag: the view, if any, fails closed at its guard; the slot's next publish makes it
+            days = [d for n, s in found.items() if (d := k2.marker_day(n)) and d[0] == v.slot and s == sid]
+            if days and k2.slot_stale(max(days)[1], today()):
+                continue  # past its life (B1-S9): maintain drops the view and the refs; nothing makes the view again
+            cols = io.columns(o.relation, sid)
+            if not any(c in cols for c in v.columns):
+                continue  # no view of the contract can read that snapshot: the drift check's to judge
+            have = io.view_sql(v)
+            if have is None or catalog_drift.tokens(have) != catalog_drift.tokens(lake.view_sql(v, list(cols))):
+                log(f"reconcile {v.relation}: {'made' if have is None else 'put back'} over its slot's columns")
+                io.sql("publisher", lake.view_update(v, cols, cols)[1])
     let_through = {line for o in lost for line in lost_lines(ctx, o)}
     differences = [d for d in io.drift()["differences"] if d not in let_through]
     if differences:
@@ -570,6 +632,136 @@ def dbt_env(environ: dict[str, str], builder_password: str, tag: str) -> dict[st
             CLIENT_TAG: tag, "DBT_SEND_ANONYMOUS_USAGE_STATS": "false", "DBT_USE_COLORS": "false"}
 
 
+def parent_of(ctx: Ctx, value: str) -> str:
+    """--openlineage-parent: the build task's own OpenLineage run, k2/<dag_id>.build/<uuid>, of this
+    run's own DAG; anything else refuses, exit 3 as any usage is."""
+    m = OPENLINEAGE_PARENT.fullmatch(value)
+    dag = ctx.run_id.split("/")[0]
+    if not m or m[1] != dag:
+        raise Refused(f"--openlineage-parent {value!r} is not {OPENLINEAGE}/{dag}.build/<lower-case uuid>")
+    return value
+
+
+def processed(ctx: Ctx, window: tuple[datetime, datetime], code: int) -> list[dict[str, Any]]:
+    """Step 4's OpenLineage events, by openlineage-dbt's own artifact processor (C2: dbt-ol's local
+    artifact mode, called here instead of its command line, which would run dbt itself and whose
+    setup runs before dbt starts) over what dbt left in its target path, manifest.json and
+    run_results.json (Live.dbt removed any older run_results.json first), with the release's dbt_project.yml and the image's profiles.yml: of the profile
+    it renders the type, host and port alone (datasets are trino://<host>:<port>), never the password,
+    whose variable is not in the wrapper's environment anyway (dbt_env). The events dbt-ol emits, in
+    its order: the dbt command's START, each node's, the command's COMPLETE (dbt exited 0) or FAIL.
+    The command's job is <dag_id>.build.dbt (dbt-ol's dbt-run-k2 would be every product's) under the
+    build task's run (ctx.openlineage_parent, also each event's root), each node's under the
+    command's run; START is dated when dbt started, COMPLETE or FAIL when it returned."""
+    from openlineage.client.event_v2 import RunState
+    from openlineage.client.serde import Serde
+    from openlineage.common.provider.dbt import DbtLocalArtifactProcessor, ParentRunMetadata
+    from openlineage.common.provider.dbt.utils import PRODUCER
+    from openlineage.dbt import dbt_run_event
+
+    _, job, run = ctx.openlineage_parent.split("/")
+    root = {"root_parent_run_id": run, "root_parent_job_name": job, "root_parent_job_namespace": OPENLINEAGE}
+    parent = ParentRunMetadata(run_id=run, job_name=job, job_namespace=OPENLINEAGE, **root)
+    processor = DbtLocalArtifactProcessor(producer=PRODUCER, job_namespace=OPENLINEAGE, openlineage_job_name=f"{job}.dbt",
+                                          project_dir=str(ctx.release_path / "compiled" / "dbt"), target_path=str(WORK / "target"))
+    start = dbt_run_event(RunState.START, processor.job_name, OPENLINEAGE, parent=parent)
+    processor.dbt_run_metadata = ParentRunMetadata(run_id=start.run.runId, job_name=start.job.name, job_namespace=OPENLINEAGE, **root)
+    nodes = processor.parse().events()
+    end = dbt_run_event(RunState.COMPLETE if code == 0 else RunState.FAIL, processor.job_name, OPENLINEAGE,
+                        run_id=start.run.runId, parent=parent)
+    start.eventTime, end.eventTime = window[0].isoformat(), window[1].isoformat()
+    for facet in ("dbt_version", "processing_engine", "dbt_run"):  # as dbt-ol copies them from the first node's run
+        if nodes and facet in nodes[0].run.facets:
+            start.run.facets[facet] = end.run.facets[facet] = nodes[0].run.facets[facet]
+    return [json.loads(Serde.to_json(e)) for e in (start, *nodes, end)]
+
+
+def capped(events: list[dict[str, Any]]) -> list[dict[str, Any]] | dict[str, int]:
+    """The result line's `openlineage` (I-4): the events, when their compact JSON is at most
+    OPENLINEAGE_BYTES; otherwise how many there were and that JSON's size, and none of them."""
+    size = len(json.dumps(events, separators=(",", ":")))  # ASCII, as the result line is: one byte a character
+    return events if size <= OPENLINEAGE_BYTES else {"dropped": len(events), "bytes": size}
+
+
+def at(value: Any, *keys: str) -> Any:
+    """value[k1][k2]..., or None where one is missing or not an object."""
+    for key in keys:
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
+def dbt_run(handed: list[dict[str, Any]] | dict[str, int], parent: str) -> str | None:
+    """The rows' openlineage_run_id (I-4): the run of the events whose parent is the build task's
+    own run, the dbt command's, when they reached the result line and name exactly one; None when
+    they did not (none, or dropped over the cap: no lineage of the run was handed on)."""
+    if not isinstance(handed, list):
+        return None
+    task = parent.rsplit("/", 1)[1]
+    runs = {at(e, "run", "runId") for e in handed if at(e, "run", "facets", "parent", "run", "runId") == task}
+    run = runs.pop() if len(runs) == 1 else None
+    return run if isinstance(run, str) and INVOCATION.fullmatch(run) else None
+
+
+def lineage(io: Any, window: tuple[datetime, datetime], code: int) -> list[dict[str, Any]] | dict[str, int]:
+    """io.lineage() (processed(), on Live), capped(), in a child forked for it, so nothing the
+    processor does reaches the build: not its exception, a hang or a native call that never returns
+    (a thread could not be stopped, and one in a call that holds the GIL, as openlineage-sql's Rust
+    parser's do, would hold the publish with it), its memory, or anything it prints (the child's
+    stdout is the wrapper's stderr: the result line is the parent's alone). The child is killed at
+    OPENLINEAGE_S, so a build waits at most that long, and whatever fails is logged and gives [].
+    Called after dbt returned and before anything else is decided; what it returns goes to the
+    result line and dbt_run() alone, so it changes no exit, statement or decision, and it never
+    raises."""
+    try:
+        read, write = os.pipe()
+        try:
+            pid = os.fork()
+        except OSError:
+            os.close(read)
+            os.close(write)
+            raise
+        if pid == 0:  # the child: os._exit, never a return into the wrapper's own paths
+            status = 1
+            try:
+                os.close(read)
+                os.dup2(2, 1)
+                sys.stdout = sys.stderr
+                payload = json.dumps(capped(io.lineage(window, code)), separators=(",", ":")).encode()
+                with os.fdopen(write, "wb") as out:  # the pipe stays open until then: a failure is logged before the parent reads its end
+                    out.write(payload)
+                status = 0
+            except BaseException as e:
+                log(f"openlineage: {type(e).__name__}: {e}")
+            finally:
+                os._exit(status)
+        os.close(write)
+        try:
+            data, deadline = b"", time.monotonic() + OPENLINEAGE_S
+            while len(data) <= OPENLINEAGE_BYTES:
+                if not select.select([read], [], [], max(0.0, deadline - time.monotonic()))[0]:
+                    raise TimeoutError(f"no events {OPENLINEAGE_S} s after dbt returned; the processor is stopped")
+                if not (chunk := os.read(read, 1 << 16)):
+                    break
+                data += chunk
+            else:
+                raise ValueError(f"the events are over {OPENLINEAGE_BYTES} bytes")
+        finally:
+            os.close(read)
+            os.kill(pid, signal.SIGKILL)  # done or not; unreaped until the wait below, so the id is still its
+            os.waitpid(pid, 0)
+        if not data:
+            raise RuntimeError("the processor gave no events")  # the child's own line says why
+        handed = json.loads(data)
+        if isinstance(handed, dict) and sorted(handed) == ["bytes", "dropped"]:
+            return handed
+        if not isinstance(handed, list) or not all(isinstance(e, dict) for e in handed):
+            raise ValueError("the processor gave no list of events")
+        return handed
+    except Exception as e:
+        log(f"openlineage: {type(e).__name__}: {e}; the build goes on without its events")
+        return []
+
+
 def verdict(code: int, results: dict[str, Any] | None) -> int:
     """0 passed, 1 tests failed, 2 build error. Any non-zero dbt exit fails the build; the results
     only tell a failed test (status fail) from everything else."""
@@ -630,15 +822,71 @@ def built_here(rel: str, meta: dict[str, Any], queries: set[str], window: tuple[
         raise Refused(f"{rel}: main was committed at {meta['committed_at']}, outside this dbt build ({window[0]} to {window[1]})")
 
 
-def tag_change(o: Output, tested: int, previous: int | None) -> dict[str, Any]:
+SLOT_MARKER = re.compile(r"(asof_[0-9]+)_([0-9]{8})")  # model.slot_marker's form, as catalog_drift reads it
+
+
+def clock() -> datetime:
+    """The one read of the clock whose UTC date is the day a publish moves (I-9): every output's
+    slot, marker and slot view of the build are that day's, a build across midnight included."""
+    return datetime.now(timezone.utc)
+
+
+def today() -> date:
+    """The UTC day a day slot's age is counted to (model.slot_stale, B1-S9): its own read, never
+    clock()'s, which is the publish's one."""
+    return datetime.now(timezone.utc).date()
+
+
+def slot_refs(rel: str, refs: dict[str, tuple[str, int]] | None) -> dict[str, int]:
+    """An output's day-slot refs as found (I-9: asof_<i>, asof_<i>_<yyyymmdd>), name to snapshot.
+    Each is a tag or the output refuses: the commit asserts and moves them as tags."""
+    found = {n: r for n, r in (refs or {}).items() if n.startswith("asof_")}
+    if bad := sorted(n for n, (kind, _) in found.items() if kind != "TAG"):
+        raise Refused(f"{rel}: day-slot ref(s) {', '.join(bad)} are not tags")
+    return {n: snap(sid) for n, (_, sid) in found.items()}
+
+
+def day_slot(found: dict[str, int], day: date) -> tuple[int, date, dict[str, int]]:
+    """(slot i of `day`, the day, slot i's refs among those found: its tag and every marker of it)."""
+    i = k2.slot_of(day)
+    tag = k2.slot_tag(i)
+    return i, day, {n: sid for n, sid in found.items() if n == tag or ((m := SLOT_MARKER.fullmatch(n)) is not None and m[1] == tag)}
+
+
+def tag_change(o: Output, tested: int, previous: int | None, slot: tuple[int, date, dict[str, int]] | None = None) -> dict[str, Any]:
     """One output's part of the commit: the tag onto the tested snapshot, only while main is still
-    that snapshot and the tag is still where this run found it (spike g, ADR-061 part 4)."""
+    that snapshot and the tag is still where this run found it (spike g, ADR-061 part 4). With
+    `slot` (day_slot()), the day's slot moves in the same change (I-9): its tag asof_<i> and its
+    marker asof_<i>_<day> onto the tested snapshot, every other marker of the slot removed, each of
+    the slot's refs asserted where this run found it (the tag absent: null), so `audited`, the slot
+    and its marker move together or not at all."""
     _, ns, table = o.relation.split(".")
-    return {"identifier": {"namespace": [ns], "name": table},
-            "requirements": [{"type": "assert-ref-snapshot-id", "ref": "main", "snapshot-id": snap(tested)},
-                             {"type": "assert-ref-snapshot-id", "ref": k2.AUDITED_TAG,
-                              "snapshot-id": None if previous is None else snap(previous)}],
-            "updates": [{"action": "set-snapshot-ref", "ref-name": k2.AUDITED_TAG, "type": "tag", "snapshot-id": snap(tested)}]}
+    change = {"identifier": {"namespace": [ns], "name": table},
+              "requirements": [{"type": "assert-ref-snapshot-id", "ref": "main", "snapshot-id": snap(tested)},
+                               {"type": "assert-ref-snapshot-id", "ref": k2.AUDITED_TAG,
+                                "snapshot-id": None if previous is None else snap(previous)}],
+              "updates": [{"action": "set-snapshot-ref", "ref-name": k2.AUDITED_TAG, "type": "tag", "snapshot-id": snap(tested)}]}
+    if slot is not None:
+        i, day, found = slot
+        tag, marker = k2.slot_tag(i), k2.slot_marker(i, day)
+        change["requirements"] += [{"type": "assert-ref-snapshot-id", "ref": tag, "snapshot-id": found.get(tag)},
+                                   *({"type": "assert-ref-snapshot-id", "ref": n, "snapshot-id": snap(sid)}
+                                     for n, sid in sorted(found.items()) if n != tag)]
+        change["updates"] += [{"action": "set-snapshot-ref", "ref-name": n, "type": "tag", "snapshot-id": snap(tested)} for n in (tag, marker)]
+        change["updates"] += [{"action": "remove-snapshot-ref", "ref-name": n} for n in sorted(found) if n not in (tag, marker)]
+    return change
+
+
+def slot_moved(io: Any, o: Output, tested: int, slot: tuple[int, date, dict[str, int]]) -> str | None:
+    """After the commit, what is wrong with the output's refs, read back as the builder: `audited`,
+    the slot's tag and its day's marker each a tag on the tested snapshot and no other marker of the
+    slot; None when nothing is."""
+    i, day, _ = slot
+    tag, marker = k2.slot_tag(i), k2.slot_marker(i, day)
+    refs = io.refs("builder", o.relation) or {}
+    wrong = [f"{n} {refs.get(n)}" for n in (k2.AUDITED_TAG, tag, marker) if refs.get(n) != ("TAG", tested)]
+    wrong += [f"{n} left" for n in sorted(refs) if (m := SLOT_MARKER.fullmatch(n)) is not None and m[1] == tag and n != marker]
+    return f"{o.relation}: after the commit {', '.join(wrong)}, not the tested snapshot {tested} alone" if wrong else None
 
 
 def needs_compaction(files: dict[str, int]) -> str | None:
@@ -720,6 +968,20 @@ def compact(io: Any, o: Output, tested: int, client: str) -> tuple[int, dict[str
     return main, {"compacted": done}
 
 
+def view_steps(view: k2.View, old: dict[str, str] | None, new: dict[str, str], deliberate: list[str]) -> tuple[str | None, str | None]:
+    """A view's two statements around the tag commit (lake.view_update), `old` the columns of the
+    snapshot its tag held (None: none, the view made after the commit), `new` the tested one's."""
+    if old == new:
+        return None, None  # the view reads its tag by name: moving the tag is the publish
+    try:
+        return lake.view_update(view, old, new)
+    except lake.NoCommonColumns:
+        # The deliberate path (lake.NoCommonColumns): no view is valid on both snapshots, so
+        # readers' view fails from the commit to the widen, closed, and the run pages.
+        deliberate.append(view.relation)
+        return None, lake.create_view(view, list(new))
+
+
 def publish(ctx: Ctx, io: Any, before: dict[str, dict[str, Any]], invocation: str | None,
             queries: set[str], window: tuple[datetime, datetime], warns: list[str] | None = None,
             xcom: dict[str, Any] | None = None, client: str | None = None) -> int:
@@ -737,7 +999,9 @@ def publish(ctx: Ctx, io: Any, before: dict[str, dict[str, Any]], invocation: st
     (b): before the commit each view is narrowed to C and old and new (valid on both snapshots),
     and widened to C and new only after it. A crash between any two statements leaves narrowed
     views over the old tag, or narrowed or widened views over the new tested one; the next
-    reconcile finishes from what the tag holds. Never widen before the commit."""
+    reconcile finishes from what the tag holds. Never widen before the commit. An output with day
+    slots holds the same for the day's slot view over its slot's tag (I-9), which moves in the
+    same commit."""
     tested: dict[str, int] = {}
     steps: dict[str, tuple[str | None, str | None]] = {}
     deliberate = []
@@ -753,20 +1017,17 @@ def publish(ctx: Ctx, io: Any, before: dict[str, dict[str, Any]], invocation: st
     compaction: dict[str, dict[str, Any]] = {}
     for o in ctx.outputs:  # after every output's checks: none is compacted for a build refused anyway
         tested[o.relation], compaction[o.relation] = compact(io, o, tested[o.relation], client) if client else (tested[o.relation], {})
+    day = clock().date() if any(o.slots for o in ctx.outputs) else None  # I-9: one read, before anything moves
+    slots = {o.relation: day_slot(before[o.relation]["asof"], day) for o in ctx.outputs if o.slots and day is not None}
     for o in ctx.outputs:
         tag = before[o.relation]["tag"]
         old = io.columns(o.relation, tag) if tag is not None else None
         new = io.columns(o.relation, tested[o.relation])  # a compaction changes no column: the tested snapshot's
-        if old == new:
-            steps[o.relation] = (None, None)  # the view reads the tag by name: moving it is the publish
-            continue
-        try:
-            steps[o.relation] = lake.view_update(o.view, old, new)
-        except lake.NoCommonColumns:
-            # The deliberate path (lake.NoCommonColumns): no view is valid on both snapshots, so
-            # readers' view fails from the commit to the widen, closed, and the run pages.
-            deliberate.append(o.view.relation)
-            steps[o.relation] = (None, lake.create_view(o.view, list(new)))
+        steps[o.relation] = view_steps(o.view, old, new, deliberate)
+        if o.relation in slots:  # the day's slot view, as the reader view (I-9, ADR-061 part 5); the other seven untouched
+            i, _, found = slots[o.relation]
+            held = found.get(k2.slot_tag(i))
+            steps[o.slots[i].relation] = view_steps(o.slots[i], io.columns(o.relation, held) if held is not None else None, new, deliberate)
     for narrow, _ in steps.values():
         if narrow:
             io.sql("publisher", narrow)
@@ -776,7 +1037,7 @@ def publish(ctx: Ctx, io: Any, before: dict[str, dict[str, Any]], invocation: st
         # wrong row). The catalog has no commit across a view and a table, so the commit waits
         # until such a query has loaded its base (ADR-061 Outcome, 2026-11-28).
         time.sleep(VIEW_SETTLE_S)
-    changes = [tag_change(o, tested[o.relation], before[o.relation]["tag"]) for o in ctx.outputs]
+    changes = [tag_change(o, tested[o.relation], before[o.relation]["tag"], slots.get(o.relation)) for o in ctx.outputs]
     try:
         status = io.commit(ctx.warehouse, changes)
     except catalog_drift.Unreachable as e:
@@ -785,6 +1046,11 @@ def publish(ctx: Ctx, io: Any, before: dict[str, dict[str, Any]], invocation: st
     if status not in (200, 204):
         log(f"tag commit: HTTP {status}{' (a stale expectation: the tag or main moved)' if status == 409 else ''}; "
             "nothing moved, views stay narrowed")
+        return 3
+    if wrong := [w for o in ctx.outputs if o.relation in slots and (w := slot_moved(io, o, tested[o.relation], slots[o.relation]))]:
+        for line in wrong:
+            log(line)
+        log("tag commit: the catalog answered but its refs are not the commit's; views stay narrowed, the next reconcile decides")
         return 3
     for _, widen in steps.values():
         if widen:
@@ -828,8 +1094,10 @@ def run(ctx: Ctx, io: Any, xcom: dict[str, Any] | None = None) -> tuple[int, lis
     try:
         before = {}
         for o in ctx.outputs:
-            main, tag = heads(io, o.relation)
-            before[o.relation] = {"main": main, "tag": tag, "ids": io.snapshots(o.relation) if main is not None else set()}
+            refs = io.refs("builder", o.relation)  # heads(): the one read, which holds the slots' refs too (I-9)
+            main, tag = ref_id(refs, "main", "BRANCH"), ref_id(refs, k2.AUDITED_TAG, "TAG")
+            before[o.relation] = {"main": main, "tag": tag, "ids": io.snapshots(o.relation) if main is not None else set(),
+                                  **({"asof": slot_refs(o.relation, refs)} if o.slots else {})}
         listed = [{"contractId": i.contract, "relation": i.relation, "snapshot": inputs[i.contract], "state": i.state,
                    "lagMinutes": lag(ctx.started_at, None if inputs[i.contract] is None else io.committed(i.relation, inputs[i.contract]))}
                   for i in ctx.inputs]
@@ -848,6 +1116,14 @@ def run(ctx: Ctx, io: Any, xcom: dict[str, Any] | None = None) -> tuple[int, lis
     invocation = ((results or {}).get("metadata") or {}).get("invocation_id")
     invocation = invocation if isinstance(invocation, str) and INVOCATION.fullmatch(invocation) else None
     outcome = verdict(code, results)
+    if ctx.openlineage_parent:  # before the rollback or publish, so their rows carry the dbt command's run
+        handed = lineage(io, window, code)
+        if xcom is not None:
+            xcom["openlineage"] = handed
+        ctx = replace(ctx, openlineage_run_id=dbt_run(handed, ctx.openlineage_parent))
+        said = (f"{len(handed)} event(s)" if isinstance(handed, list) else
+                f"{handed['dropped']} event(s) of {handed['bytes']} bytes, over {OPENLINEAGE_BYTES}: dropped from the result line")
+        log(f"openlineage: {said}; the dbt command's run {ctx.openlineage_run_id}")
     try:
         if outcome:
             log(f"dbt build {'failed its tests' if outcome == 1 else 'failed'} (exit {code}); restoring the outputs")
@@ -1033,6 +1309,9 @@ class Live:
                               stdout=sys.stderr, stderr=sys.stderr, check=False)
         return done.returncode, json.loads(results.read_text()) if results.exists() else None
 
+    def lineage(self, window: tuple[datetime, datetime], code: int) -> list[dict[str, Any]]:
+        return processed(self.ctx, window, code)
+
     def cat(self, warehouse: str | None = None) -> Any:
         warehouse = warehouse or self.ctx.warehouse
         if warehouse not in self.catalogs:
@@ -1064,8 +1343,13 @@ class Live:
         release-verify, which checks the whole release."""
         runs = self.conn("runs")
         own = {(self.ctx.warehouse, rel.split(".")[1]) for o in self.ctx.outputs for rel in (o.relation, o.view.relation)}
+        # Each day slot's tag held to the audited records too (I-9; without it a SKIP line): by the release's
+        # own client, which one compiled before I-9 lacks, as it lacks slots.
+        snapshots = getattr(self.k2runs, "audited_snapshots", None)
         found: dict[str, list[str]] = catalog_drift.drift(self.uri, catalog_drift.expected(self.ctx.release_path),
-                                                          newest_audited=lambda t: self.k2runs.newest_audited(runs, t), only=own)
+                                                          newest_audited=lambda t: self.k2runs.newest_audited(runs, t), only=own,
+                                                          **({"audited_snapshots": lambda t: snapshots(runs, t)} if snapshots else {}),
+                                                          today=today())  # the day the reconcile ages slots by (B1-S9)
         return found
 
 
@@ -1144,6 +1428,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--product", required=True)
     b.add_argument("--run-id", required=True)
     b.add_argument("--full-refresh", action="store_true")
+    b.add_argument("--openlineage-parent")
     d = sub.add_parser("docs")
     d.add_argument("--release", required=True)
     d.add_argument("--out", required=True, type=Path)
@@ -1166,8 +1451,10 @@ def main(argv: list[str] | None = None) -> int:
             a = ap.parse_args(argv)
         except SystemExit:
             raise Refused("usage: k2-dbt build --release <id> --product <domain>.<product> --run-id <dag_id>/<run_id> "
-                          "[--full-refresh]") from None
+                          "[--full-refresh] [--openlineage-parent k2/<dag_id>.build/<uuid>]") from None
         ctx = load(a.release, a.product, a.run_id, a.full_refresh)
+        if a.openlineage_parent is not None:
+            ctx = replace(ctx, openlineage_parent=parent_of(ctx, a.openlineage_parent))
         code, expire = run(ctx, Live(ctx, dict(os.environ)), xcom)
     except Exception as e:
         log(f"{type(e).__name__}: {e}")

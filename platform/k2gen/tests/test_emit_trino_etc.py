@@ -14,6 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import yaml
 from test_repository_documents import repository_set
 
 from k2gen import model
@@ -24,6 +25,17 @@ GOOD = Path(__file__).parent / "fixtures" / "v2" / "good"
 GOLDEN = Path(__file__).parent / "golden" / "trino_etc"
 ETC = "compiled/trino/etc/"
 ENV_REF = re.compile(r"\$\{ENV:([A-Z][A-Z0-9_]*)\}")
+LISTENER = f"{ETC}event-listener.properties"
+# Every property name on a path I-2 keeps (docs/development/phase-001-interfaces.md, "Usage"): the
+# listener drops an excluded name at every depth, so one of these excluded would drop a kept field.
+KEPT = {"eventPayload", "eventMetadata", "metadata", "queryId", "transactionId", "updateType", "queryState",
+        "context", "user", "originalUser", "principal", "enabledRoles", "groups", "clientCapabilities", "source",
+        "catalog", "schema", "resourceGroupId", "resourceEstimates", "serverVersion", "environment", "queryType",
+        "retryPolicy", "ioMetadata", "inputs", "connectorName", "catalogName", "catalogVersion", "table", "columns",
+        "physicalInputBytes", "physicalInputRows", "failureInfo", "errorCode", "code", "name", "type", "failureType",
+        "createTime", "executionStartTime", "endTime"}
+FAILURE_SETTINGS = {"kafka-event-listener.terminate-on-initialization-failure", "kafka-event-listener.request-timeout",
+                    "kafka-event-listener.config.resources"}
 
 
 def good_set() -> DocumentSet:
@@ -129,6 +141,51 @@ def test_lake_read_only_and_per_domain_a_reader_without_statistics_and_a_writer(
         assert c["iceberg.rest-catalog.warehouse"] == model.warehouse(d.name)
         assert "iceberg.security" not in c and "iceberg.table-statistics-enabled" not in c
         assert c["iceberg.register-table-procedure.enabled"] == c["iceberg.add-files-procedure.enabled"] == "false"
+
+
+def frozen_listener() -> dict[str, str]:
+    """The listener's content properties as I-2 freezes them: the properties block of its section."""
+    page = (model.REPO / "docs/development/phase-001-interfaces.md").read_text()
+    section = page.split("\n## Usage, 2026-11-30", 1)[1].split("\n## ", 1)[0]
+    (block,) = re.findall(r"```properties\n(.*?)```", section, re.S)
+    return props(block)
+
+
+@pytest.mark.parametrize("name", SETS)
+def test_the_usage_listener_sends_i2s_completed_events_to_the_usage_topic(name: str) -> None:
+    listener, frozen = props(compiled(name)[LISTENER]), frozen_listener()
+    assert {k: listener.get(k) for k in frozen} == frozen and len(frozen) == 6
+    assert listener["event-listener.name"] == "kafka"
+    assert listener["kafka-event-listener.completed-event.topic"] == "k2.governance.query-usage"
+    assert listener["kafka-event-listener.publish-completed-event"] == "true"
+    assert listener["kafka-event-listener.publish-created-event"] == "false" and "kafka-event-listener.created-event.topic" not in listener
+    excluded = listener["kafka-event-listener.excluded-fields"].split(",")
+    assert {"query", "preparedQuery", "remoteClientAddress", "userAgent"} <= set(excluded)  # D5's three
+    assert {"originalRoles", "timezone", "fatal"} <= set(excluded)  # what W0-1 saw Trino 484 send beyond I-2's paths
+    assert len(excluded) == len(set(excluded)) and not set(excluded) & KEPT
+    # nothing else that changes what leaves Trino: no env-var-prefix (eventMetadata is {}), no anonymization
+    assert set(listener) == frozen.keys() | FAILURE_SETTINGS
+
+
+def test_the_listeners_broker_shares_a_network_with_trino() -> None:
+    services = yaml.safe_load((model.REPO / model.COMPOSE).read_text())["services"]
+    host, _, port = props(compiled("repository")[LISTENER])["kafka-event-listener.broker-endpoints"].rpartition(":")
+    assert port == "9092" and set(services[host]["networks"]) & set(services["trino"]["networks"])
+
+
+def test_a_down_broker_neither_stops_trino_nor_holds_a_query_long() -> None:
+    """Trino starts with no broker (the listener's default, true, fails the start), and the Kafka
+    client blocks a send under W0-1's 2 s bound; its file is one of this etc, named as
+    resource-groups.config-file names its own, and holds nothing else."""
+    files = compiled("good")
+    listener = props(files[LISTENER])
+    assert listener["kafka-event-listener.terminate-on-initialization-failure"] == "false"
+    assert listener["kafka-event-listener.request-timeout"] == "2s"
+    (resource,) = listener["kafka-event-listener.config.resources"].split(",")
+    groups = props(files[f"{ETC}resource-groups.properties"])["resource-groups.config-file"]
+    assert resource.startswith("etc/") and groups.startswith("etc/") and f"{ETC}{resource.removeprefix('etc/')}" in files
+    client = props(files[f"{ETC}{resource.removeprefix('etc/')}"])
+    assert client == {"max.block.ms": "1000"} and 0 < int(client["max.block.ms"]) < 2000
 
 
 def test_the_good_sets_domains_name_their_catalog_files() -> None:

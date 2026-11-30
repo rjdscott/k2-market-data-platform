@@ -156,6 +156,23 @@
       ]
     },
     {
+      "dagId": "lineage_events",
+      "pipeline": "compiled/products/governance.lineage-events/pipeline.json",
+      "product": "governance.lineage-events",
+      "schedule": "43 * * * *",
+      "status": "active",
+      "tasks": [
+        "resolve",
+        "load",
+        "audit",
+        "publish",
+        "build",
+        "expire",
+        "record",
+        "maintain"
+      ]
+    },
+    {
       "dagId": "quality_results",
       "pipeline": "compiled/products/governance.quality-results/pipeline.json",
       "product": "governance.quality-results",
@@ -163,6 +180,23 @@
       "status": "active",
       "tasks": [
         "resolve",
+        "build",
+        "expire",
+        "record",
+        "maintain"
+      ]
+    },
+    {
+      "dagId": "query_usage",
+      "pipeline": "compiled/products/governance.query-usage/pipeline.json",
+      "product": "governance.query-usage",
+      "schedule": "13 * * * *",
+      "status": "active",
+      "tasks": [
+        "resolve",
+        "load",
+        "audit",
+        "publish",
         "build",
         "expire",
         "record",

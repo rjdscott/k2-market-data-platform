@@ -1,0 +1,293 @@
+{
+  "id": "governance.lineage-events",
+  "name": "lineage-events",
+  "domain": "governance",
+  "version": "1.0.0",
+  "status": "active",
+  "type": "sourceAligned",
+  "owner": "platform-team",
+  "purpose": "What each run did, as the run path itself reported it in OpenLineage: one row per run event of a task, a DAG run, a dbt build or a dbt node, with its job, run, parent and the datasets it read and wrote, so the catalog can show each product's newest runs beside its declared lineage.",
+  "limitations": "Only events a record task posted and the broker acknowledged; the topic keeps 48 hours, so a stall of the hourly DAG longer than that loses events. A build whose events exceeded the wrapper's 512 KiB cap handed on none of them (its record task then fails; the run record says so), so it has no dbt row here. Redpanda has no ACLs and its HTTP proxy no login, so anything on the internal network can post to the topic: run_event keeps only events of the vendored OpenLineage 2-0-2 RunEvent shape from the platform's two pinned producers, in job namespace k2, with job names of the run path's shape and datasets on Trino, and its build warns when bronze holds an event it left out or one identity with two payloads; a record that is not a JSON object never reaches bronze (set aside, counted and alerted at the load), so those warnings count JSON objects only. A row is still a claim about a run, not proof of one: join it to the run records by run id.",
+  "usage": "Read governance.lineage_events.run_event, one row per event identity (job_namespace, job_name, run_id, event_type, event_time); a task's events join its run records through openlineage_run_id = run_id, a dbt node's through parent_run_id. Dataset names may be base namespaces, so the product stays the platform's. bronze_run_event and the landing are the platform's, for a rebuild.",
+  "terms": {
+    "redistribution": "forbidden"
+  },
+  "issued": "2026-01-01T00:00:00Z",
+  "periodicity": "43 * * * *",
+  "productFile": "documents/contracts/governance/lineage-events/product.odps.yaml",
+  "inputs": [],
+  "outputs": [
+    {
+      "contractId": "governance.lineage-events.bronze_run_event",
+      "relation": "lake.lineage_events.bronze_run_event",
+      "build": "connector",
+      "testedRef": "main",
+      "contractFile": "documents/contracts/governance/lineage-events/bronze_run_event.odcs.yaml",
+      "layer": "bronze",
+      "version": "1.0.0",
+      "purpose": "One row per record of k2.governance.openlineage, its value one OpenLineage event as a record task posted it, as text (I-3): staged from lake.lineage_events.landing by offset, so a retry or a kill between the landing commit and the stage adds no row twice and leaves no hole. The connector's audit (accounting, parses, keys_unique) passes before a batch publishes; parses fails a value that is not UTF-8 or not a JSON object, naming its partition and offset and never a byte of it. That is all a Kafka bronze audit checks (I-3): whether an object is an OpenLineage run event of the platform's is run_event's to decide.",
+      "columns": [
+        {
+          "name": "kafka_partition",
+          "type": "integer",
+          "required": true,
+          "primaryKey": true,
+          "description": "The topic partition; with kafka_offset, the row's lineage to the landing and the topic.",
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "kafka_offset",
+          "type": "bigint",
+          "required": true,
+          "primaryKey": true,
+          "description": "The record's offset in its partition.",
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "kafka_timestamp",
+          "type": "timestamp(6) with time zone",
+          "required": true,
+          "primaryKey": false,
+          "description": "The record's Kafka timestamp, set when the HTTP proxy produced it."
+        },
+        {
+          "name": "payload",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The record value's bytes as text when they are valid UTF-8, one event; null otherwise and for a null value, which the audit's parses fails."
+        },
+        {
+          "name": "batch_id",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": false,
+          "description": "The landing batch that landed the record, its k2.batch-id."
+        },
+        {
+          "name": "landed_at",
+          "type": "timestamp(6) with time zone",
+          "required": true,
+          "primaryKey": false,
+          "description": "When that landing batch committed, UTC."
+        },
+        {
+          "name": "run_id",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": false,
+          "description": "The run that landed the record, <dag_id>/<run_id>."
+        },
+        {
+          "name": "release_id",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": false,
+          "description": "The release that run resolved at its start."
+        }
+      ],
+      "retentionDays": null,
+      "roles": [],
+      "readers": [],
+      "dbtDocs": null
+    },
+    {
+      "contractId": "governance.lineage-events.run_event",
+      "relation": "governance.lineage_events.run_event",
+      "build": "dbt",
+      "testedRef": "audited",
+      "contractFile": "documents/contracts/governance/lineage-events/run_event.odcs.yaml",
+      "layer": "silver",
+      "version": "1.0.0",
+      "purpose": "One row per OpenLineage run event identity (job namespace, job name, run id, event type, event time) over the bronze events of the 90 days before the build started (I-4), the lowest (kafka_partition, kafka_offset) kept, so a repost adds nothing. Only an event of the vendored 2-0-2 RunEvent shape (contracts/schema/openlineage-2-0-2.json) with an eventType, in job namespace k2, from one of the platform's two pinned producers, with a job name of the run path's shape, its datasets on Trino (a fetch's input on https) and at most 512 KiB is here; the rest stays in bronze, and the two warn rules below say so on the build.",
+      "columns": [
+        {
+          "name": "event_type",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": true,
+          "description": "The run's transition (eventType), START, RUNNING, COMPLETE, ABORT, FAIL or OTHER.",
+          "primaryKeyPosition": 4
+        },
+        {
+          "name": "event_time",
+          "type": "timestamp(6) with time zone",
+          "required": true,
+          "primaryKey": true,
+          "description": "When the event happened (eventTime), UTC, to the microsecond.",
+          "time": "event",
+          "primaryKeyPosition": 5
+        },
+        {
+          "name": "job_namespace",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": true,
+          "description": "The job's namespace (job.namespace), always k2.",
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "job_name",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": true,
+          "description": "The job (job.name), <dag_id> for a DAG run, <dag_id>.<task_id> for a task, <dag_id>.build.dbt for a dbt build, or a dbt node's under it.",
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "run_id",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": true,
+          "description": "The run's UUID (run.runId); a task's is its run records' openlineage_run_id.",
+          "primaryKeyPosition": 3
+        },
+        {
+          "name": "parent_job_name",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The parent run's job (run.facets.parent.job.name); null for an event with no parent."
+        },
+        {
+          "name": "parent_run_id",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The parent run's UUID (run.facets.parent.run.runId)."
+        },
+        {
+          "name": "inputs",
+          "type": "array(varchar)",
+          "required": true,
+          "primaryKey": false,
+          "description": "Each input dataset as <namespace>/<name>, in the event's order; empty for none."
+        },
+        {
+          "name": "outputs",
+          "type": "array(varchar)",
+          "required": true,
+          "primaryKey": false,
+          "description": "Each output dataset as <namespace>/<name>, in the event's order; empty for none."
+        },
+        {
+          "name": "producer",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": false,
+          "description": "The emitting package's URI (producer), the Airflow provider's or openlineage-dbt's, each at its pinned version."
+        },
+        {
+          "name": "kafka_partition",
+          "type": "integer",
+          "required": true,
+          "primaryKey": false,
+          "description": "The kept bronze row's partition; with kafka_offset, its lineage to bronze and the topic."
+        },
+        {
+          "name": "kafka_offset",
+          "type": "bigint",
+          "required": true,
+          "primaryKey": false,
+          "description": "The kept bronze row's offset, the lowest of its identity's."
+        }
+      ],
+      "partitioning": [
+        "day(event_time)"
+      ],
+      "retentionDays": null,
+      "quality": [
+        {
+          "name": "unlisted_events_zero",
+          "type": "custom",
+          "description": "Every bronze event is here: one left out (not of the shape, another namespace or producer, a job or dataset elsewhere, too large) warns on every build while it stands, since anything on the internal network can post to the topic. The build still publishes."
+        },
+        {
+          "name": "conflicting_events_zero",
+          "type": "custom",
+          "description": "No identity has two payloads: the row kept is its lowest offset's, so a different event posted under the same identity, earlier or later, warns on every build while bronze holds it."
+        }
+      ],
+      "roles": [],
+      "readers": [],
+      "dbtDocs": "dbt-docs/#!/model/model.k2.lineage_events__run_event"
+    }
+  ],
+  "joinKeys": [],
+  "lineage": {
+    "nodes": [
+      {
+        "id": "governance.lineage-events.bronze_run_event",
+        "product": "governance.lineage-events",
+        "relation": "lake.lineage_events.bronze_run_event"
+      },
+      {
+        "id": "governance.lineage-events.run_event",
+        "product": "governance.lineage-events",
+        "relation": "governance.lineage_events.run_event"
+      }
+    ],
+    "edges": [
+      {
+        "from": "governance.lineage-events.bronze_run_event",
+        "to": "governance.lineage-events.run_event"
+      }
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "governance.lineage-events.bronze_run_event",
+          "product": "governance.lineage-events",
+          "domain": "governance",
+          "relation": "lake.lineage_events.bronze_run_event",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "governance.lineage-events.run_event",
+          "product": "governance.lineage-events",
+          "domain": "governance",
+          "relation": "governance.lineage_events.run_event",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": [
+        {
+          "from": "governance.lineage-events.bronze_run_event",
+          "to": "governance.lineage-events.run_event",
+          "kind": "declared"
+        }
+      ]
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "governance.lineage-events.bronze_run_event",
+          "product": "governance.lineage-events",
+          "domain": "governance",
+          "relation": "lake.lineage_events.bronze_run_event",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "governance.lineage-events.run_event",
+          "product": "governance.lineage-events",
+          "domain": "governance",
+          "relation": "governance.lineage_events.run_event",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": [
+        {
+          "from": "governance.lineage-events.bronze_run_event",
+          "to": "governance.lineage-events.run_event",
+          "kind": "declared"
+        }
+      ]
+    }
+  },
+  "tag": "v3.0.0-alpha.3-rc.1"
+}

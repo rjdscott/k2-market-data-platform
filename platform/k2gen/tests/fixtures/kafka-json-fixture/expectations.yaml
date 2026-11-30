@@ -1,0 +1,5 @@
+  # The fixture product market-capture.kafka-json-fixture (appended to a test's or a scratch clone's
+  # tests/access/expectations.yaml): owner-only, so a reader of another product is refused its
+  # bronze and its landing.
+  - {principal: p.canary-full, table: lake.kafka_json_fixture.bronze_events, denied: true}
+  - {principal: p.canary-full, table: lake.kafka_json_fixture.landing, denied: true}

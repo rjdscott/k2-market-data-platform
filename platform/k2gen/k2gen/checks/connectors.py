@@ -8,8 +8,11 @@ documents check, so every document here is schema-valid. Each rule a code in COD
   columns are, in order, KAFKA_LEAD, at least one column of the decoded envelope by its field
   name, and KAFKA_LINEAGE, by name and type (I-1, 2026-11-28: Trino decodes no Avro, so bronze
   carries the envelope decoded); schema_id and the envelope columns are not required, so a frame
-  that does not decode reaches bronze, null there, for the audit's parses to fail;
-- envelope-unresolved: the connector's envelope.contract is a table contract of the set;
+  that does not decode reaches bronze, null there, for the audit's parses to fail. A json
+  envelope's bronze (I-3, 2026-11-30) is exactly KAFKA_LEAD's first three, JSON_PAYLOAD and
+  KAFKA_LINEAGE: the value staged whole as text, null where it is not UTF-8, for parses to fail;
+- envelope-unresolved: an avro-confluent connector's envelope.contract is a table contract of the
+  set (json has none: the schema refuses registry, envelope.contract and filter under it);
 - topic-claimed-twice: a topic is read by one product of the set, and declared by one domain of
   contracts/domains.yaml; topic-not-owned: a kafka product's topic is one its own domain declares
   (A2 of the 2026-11-28 review). The broker has no ACLs, and every load shares the Spark key and
@@ -18,13 +21,23 @@ documents check, so every document here is schema-valid. Each rule a code in COD
   domain, in the file the platform team owns (.github/CODEOWNERS), not in the product's own
   directory, which its author edits. A compile-time rule: what stops a product the documents do
   not describe is the review of its contract, as for every other source;
-- host-outside-stack: every broker host and the registry's host is a service of the set's compose
+- host-outside-stack: every broker host and the registry's host, where there is one (avro-confluent
+  only), is a service of the set's compose
   file on a network of LOADER, the service the load runs in, so a topic is read from the stack's
   own Redpanda and never from a host outside it (the connector's fields carry no credential: the
   schema's patterns hold no userinfo);
-- pagination-unsupported: a public-api connector paginates `none`. fetch.py runs `next-link` (the
-  Link header only) and `page` (`page=<n>` from 1), but the contract cannot yet say where a next
-  link sits in a body or name the page parameter and its start, so either would run on a guess;
+- pagination-unsupported: a public-api connector paginates `none` or `page` (I-10, 2026-11-30:
+  `page=<n>` from 1, the name and start fixed, so no field); fetch.py runs `next-link` from the
+  Link header only, and the contract cannot say where a next link sits in a body, so it would run
+  on a guess;
+- records-pointer-invalid: a public-api connector's `records` that begins with `/` is a JSON
+  pointer (RFC 6901: `/1` the second element of an array page), each `~` escaped as `~0` or `~1`;
+  any other value names a member of an object page, as before;
+- set-aside-outside-governance: a kafka connector's `onMalformed: set-aside` (B1-J4, I-3's note of
+  2026-11-30: a record that is not one JSON object is landed and not staged, counted and alerted,
+  instead of failing the batch) is declared only by a product of SET_ASIDE_DOMAINS, the platform's
+  own telemetry, whose topic anything on the internal network can write; a domain's own data stops
+  on a bad record (`fail`, the default). The schema already refuses it on avro-confluent;
 - auth-unsupported: no authHeaderEnv, which the fetch container refuses (it holds no secret);
 - url-host-not-allowed: a fetch kind's url host is exactly one of its allowHosts (fetch.py's guard
   compares the IDNA host with each, as written), else every run is refused at the first request.
@@ -35,6 +48,7 @@ Failing fixtures: tests/test_checks_connectors.py, each case one change to the k
 
 from __future__ import annotations
 
+import re
 import urllib.parse
 from collections.abc import Iterator
 from typing import Any
@@ -52,6 +66,8 @@ CODES = (
     "connectors.topic-claimed-twice",
     "connectors.topic-not-owned",
     "connectors.pagination-unsupported",
+    "connectors.records-pointer-invalid",
+    "connectors.set-aside-outside-governance",
     "connectors.auth-unsupported",
     "connectors.url-host-not-allowed",
 )
@@ -60,6 +76,9 @@ _LANDING = {col.name: col.type for col in model.PLATFORM_TABLES[model.KAFKA_LAND
 # The landing's offset key and timestamp, then the frame's Confluent writer schema id (kafka.py BRONZE_LEAD)
 KAFKA_LEAD = (*((n, _LANDING[n]) for n in ("kafka_partition", "kafka_offset", "kafka_timestamp")), ("schema_id", "integer"))
 KAFKA_LINEAGE = tuple((n, _LANDING[n]) for n in ("batch_id", "landed_at", "run_id", "release_id"))  # the landing batch's
+JSON_PAYLOAD = ("payload", "varchar")  # a json envelope's value as UTF-8 text, where schema_id and the envelope sit (I-3)
+SET_ASIDE_DOMAINS = ("governance",)  # the only domains whose kafka products may set a malformed record aside
+POINTER = re.compile(r"(/([^/~]|~[01])*)*")  # RFC 6901's json-pointer, matched whole
 LOADER = "spark-iceberg"  # the compose service connector.py's load runs in (the factory's SPARK container)
 
 
@@ -122,6 +141,12 @@ def _kafka(d: Any, c: dict[str, Any], at: str, path: str, contracts: set[str], h
         columns = d.contracts[t]["schema"][0]["properties"]
         typed = [(col["name"], col["physicalType"]) for col in columns]
         key = [col["name"] for col in sorted((col for col in columns if col.get("primaryKey")), key=lambda col: col.get("primaryKeyPosition") or 0)]
+        if c["envelope"]["format"] == "json":
+            shape = (*KAFKA_LEAD[:3], JSON_PAYLOAD, *KAFKA_LINEAGE)
+            required = [col["name"] for col in columns if col["name"] == JSON_PAYLOAD[0] and col.get("required")]
+            if tuple(typed) != shape or tuple(key) != KAFKA_KEY or required:
+                yield _finding("connectors.kafka-bronze-shape", d.at(f"{t}.odcs.yaml"), f"$.schema[0].properties: a json kafka product's bronze table holds exactly {', '.join(f'{n} {ty}' for n, ty in shape)}, payload not required (a value that is not UTF-8 is staged null and fails parses); primaryKey kafka_partition then kafka_offset; as kafka.py stages them; it has {', '.join(f'{n} {ty}' for n, ty in typed)} keyed by {', '.join(key) or 'nothing'}{', required ' + ', '.join(required) if required else ''}")
+            continue
         lead, envelope, lineage = typed[:len(KAFKA_LEAD)], typed[len(KAFKA_LEAD):len(typed) - len(KAFKA_LINEAGE)], typed[len(typed) - len(KAFKA_LINEAGE):]
         reserved = {n for n, _ in (*KAFKA_LEAD, *KAFKA_LINEAGE)} | set(_LANDING)
         required = [col["name"] for col in columns[len(KAFKA_LEAD) - 1:len(columns) - len(KAFKA_LINEAGE)] if col.get("required")]
@@ -129,10 +154,13 @@ def _kafka(d: Any, c: dict[str, Any], at: str, path: str, contracts: set[str], h
                 or any(n in reserved for n, _ in envelope) or required):
             want = ", ".join(f"{n} {ty}" for n, ty in KAFKA_LEAD) + ", then each envelope column, then " + ", ".join(f"{n} {ty}" for n, ty in KAFKA_LINEAGE)
             yield _finding("connectors.kafka-bronze-shape", d.at(f"{t}.odcs.yaml"), f"$.schema[0].properties: a kafka product's bronze table holds {want}: at least one envelope column, named as its field and never a landing or lineage column, schema_id and each envelope column not required (a frame that does not decode is staged with them null and fails parses); primaryKey kafka_partition then kafka_offset; as kafka.py stages them; it has {', '.join(f'{n} {ty}' for n, ty in typed)} keyed by {', '.join(key) or 'nothing'}{', required ' + ', '.join(required) if required else ''}")
-    if c["envelope"]["contract"] not in contracts:
+    if c.get("onMalformed") == "set-aside" and d.domain not in SET_ASIDE_DOMAINS:
+        yield _finding("connectors.set-aside-outside-governance", path, f"{at}.onMalformed: set-aside publishes a batch without the records that are not JSON objects, which only the platform's own telemetry ({', '.join(SET_ASIDE_DOMAINS)}) may do: its topic is open to the internal network and kept 48 hours; {d.domain}'s data stops on a bad record, so declare fail or leave it out")
+    if "contract" in c["envelope"] and c["envelope"]["contract"] not in contracts:
         yield _finding("connectors.envelope-unresolved", path, f"{at}.envelope.contract: no contract in the set has id {c['envelope']['contract']}; name the table contract that declares the envelope's fields")
     named = [(f"{at}.brokers", b.rsplit(":", 1)[0]) for b in c["brokers"].split(",")]
-    named.append((f"{at}.registry", urllib.parse.urlsplit(c["registry"]).hostname or ""))
+    if "registry" in c:  # avro-confluent's; the schema refuses one under json
+        named.append((f"{at}.registry", urllib.parse.urlsplit(c["registry"]).hostname or ""))
     for pointer, host in named:
         if hosts is None:
             yield _finding("connectors.host-outside-stack", path, f"{pointer}: the set has no {model.COMPOSE} to find {host} in; a kafka connector reads the stack's own broker")
@@ -141,8 +169,10 @@ def _kafka(d: Any, c: dict[str, Any], at: str, path: str, contracts: set[str], h
 
 
 def _fetch(c: dict[str, Any], at: str, path: str) -> Iterator[Finding]:
-    if c["kind"] == "public-api" and c["pagination"] != "none":
-        yield _finding("connectors.pagination-unsupported", path, f"{at}.pagination: {c['pagination']} cannot be described yet: the contract has no field for where the next link sits in a body (fetch.py reads the Link header only) or for the page parameter's name and first value (fetch.py sends page=1, 2, ...); use none, one page per run, until it does")
+    if c["kind"] == "public-api" and c["pagination"] == "next-link":
+        yield _finding("connectors.pagination-unsupported", path, f"{at}.pagination: next-link cannot be described yet: the contract has no field for where the next link sits in a body (fetch.py reads the Link header only); use none, one page per run, or page (page=1, 2, ...) until it does")
+    if c["kind"] == "public-api" and c["records"].startswith("/") and not POINTER.fullmatch(c["records"]):
+        yield _finding("connectors.records-pointer-invalid", path, f"{at}.records: {c['records']} begins with / so it is a JSON pointer (RFC 6901), and it is not one: escape each ~ as ~0 and each / inside a name as ~1 (/1 is the second element of an array page); or name an object page's member without the /")
     if "authHeaderEnv" in c:
         yield _finding("connectors.auth-unsupported", path, f"{at}.authHeaderEnv: the fetch container holds no secret and refuses a connector that names one; fetch a public source, or leave it out")
     if "url" in c and "allowHosts" in c:

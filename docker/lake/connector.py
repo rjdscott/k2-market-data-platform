@@ -10,7 +10,11 @@ A pipeline whose connector kind is kafka runs kafka.py's flows instead (task_of;
 no spool, the topic in place of the landing bucket. Everything below is the https-file kind's, and
 the public-api kind's with three differences. Its fetch.json lists pages, {"fetchedAt", "pages":
 [{"page", "url", "finalUrl", "sha256", "bytes", "fetchedAt", "httpStatus", ..., "raw"}]}, and each
-page's own fields are read; a run must hold exactly one, page 1 at raw.1.json, landed as .json.
+page's own fields are read; a `none` run must hold exactly one, page 1 at raw.1.json, landed as .json.
+A `page` run (I-10's note of 2026-11-30, B1-P3) lands each kept page (raw not null) but its last,
+the stop page, as its own object with its own landing_files row, and stages every page's rows,
+rows.<n>.jsonl, in one commit, each row at its own page's sha256 and fetchedAt; the stop page holds
+no records, so it is listed in fetch.json and in the load's result (stopPage) and never landed.
 Its batch is an observation, the bytes at the page's fetchedAt: every staged row gets fetched_at
 too, set here and never by the parser, and every check and dedupe is scoped by source_file_sha256
 and fetched_at both. So a response seen again after another (A, B, A) lands no second object, is
@@ -141,6 +145,10 @@ class Run:
         return self.pipeline["connector"]["kind"] == "public-api"
 
     @property
+    def paged(self) -> bool:
+        return self.api and self.pipeline["connector"].get("pagination") == "page"
+
+    @property
     def bronze(self) -> dict:
         # ponytail: one bronze table per file product, since rows.jsonl is one list of rows; a
         # parser that feeds two tables needs the rows tagged by table first.
@@ -203,12 +211,34 @@ class Run:
         return record, data, verify(record, data)
 
 
+    def pages(self) -> tuple[list, int]:
+        """A `page` run's `([(page record, bytes, verified sha256, its rows' lines or None when the
+        parse failed)] for each kept page but the stop page, the stop page's number)`. Refused
+        unless rows.jsonl, when written, is exactly those pages' rows in order: so the stop page
+        holds none, and every row staged is a landed page's."""
+        listed = json.loads(self.read("fetch.json")).get("pages")
+        if not isinstance(listed, list) or not listed or not all(isinstance(p, dict) for p in listed):
+            raise Refused("fetch.json lists no pages")
+        *walked, stop = listed
+        whole = self.lines()
+        out = []
+        for page in walked:
+            if page.get("raw") is None:  # unchanged since the DAG's newest earlier fetch, which landed it
+                continue
+            if page.get("raw") != f"raw.{page.get('page')}.json":
+                raise Refused(f"fetch.json's page {page.get('page')!r} is not spooled as raw.<its number>.json")
+            data = self.read(page["raw"])
+            lines = None if whole is None else self.read(f"rows.{page['page']}.jsonl").decode("utf-8").splitlines()
+            out.append((page, data, verify(page, data), lines))
+        if whole is not None and [line for *_, lines in out for line in lines] != whole:
+            raise Refused(f"rows.jsonl is not the rows of the pages landed: the stop page, page {stop.get('page')!r}, "
+                          "holds rows, or a page's rows.<n>.jsonl differs")
+        return out, stop.get("page")
+
+
 def one_page(record: dict) -> dict:
-    """The one page a public API's fetch.json lists, refused unless it is page 1 at raw.1.json."""
+    """The one page a `none` run's fetch.json lists, refused unless it is page 1 at raw.1.json."""
     pages = record.get("pages")
-    # ponytail: one page per run, which pagination `none` fetches and all k2gen compiles today. Lift it
-    # when a product declares pagination other than `none`: land each changed page and stage each
-    # page's rows at its own fetchedAt, which needs rows.jsonl to say which page a row came from.
     if not isinstance(pages, list) or len(pages) != 1:
         raise Refused(f"fetch.json lists {len(pages) if isinstance(pages, list) else 'no'} pages; "
                       "a public-api run lands exactly one")
@@ -295,17 +325,32 @@ def check_names(bronze: dict) -> list[str]:
             *(f"in_domain:{c}" for c in sorted(bronze["patterns"])), *values, *bronze["audits"]]
 
 
+def pages_sql(pages: list, alias: str = "") -> tuple[str, dict]:
+    """The SQL that selects a `page` batch's rows, each page's lineage and fetched_at, ORed, and its
+    arguments, for `pages` [(sha256, fetched_at)]; aliased for values_unchanged's two sides. A batch
+    of no page selects nothing."""
+    a = f"{alias}." if alias else ""
+    terms = [f"({a}{name(LINEAGE)} = :sha{i} AND {a}{name(FETCHED_AT)} = :fetched_at{i})" for i in range(len(pages))]
+    args = {k: v for i, (sha, at) in enumerate(pages) for k, v in ((f"sha{i}", sha), (f"fetched_at{i}", at))}
+    return (f"({' OR '.join(terms)})" if terms else "false"), args
+
+
 def check_sql(bronze: dict, snapshot, sha: str, parsed: int,
-              fetched_at: datetime | None = None) -> list[tuple[str, str, dict, int]]:
+              fetched_at: datetime | None = None, pages: list | None = None) -> list[tuple[str, str, dict, int]]:
     """`(check, sql, args, wanted)` for each declared check that runs in SQL: the query returns
     one count, which must equal `wanted`. Every query reads the batch's rows alone (lineage =
     the batch's sha256, and for a public API its fetched_at) at the one snapshot audited, never
     the whole branch (SPIKE-RUNCOST F12).
-    Names come from the pipeline through name() and rel(); values only as bound parameters."""
+    Names come from the pipeline through name() and rel(); values only as bound parameters. With
+    `pages`, a `page` batch's [(sha256, fetched_at)], the batch is those pages' rows (pages_sql)."""
     t, lin = rel(bronze["table"]), name(LINEAGE)
     at = f"VERSION AS OF {snapshot_id(snapshot)}"
-    observation, args = at_fetch(fetched_at)
-    src, args = f"{t} {at} WHERE {lin} = :sha{observation}", {"sha": sha, **args}
+    if pages is None:
+        observation, args = at_fetch(fetched_at)
+        src, args = f"{t} {at} WHERE {lin} = :sha{observation}", {"sha": sha, **args}
+    else:
+        scope, args = pages_sql(pages)
+        src = f"{t} {at} WHERE {scope}"
     keys = ", ".join(name(c) for c in bronze["key"])
     out = [("row_count", f"SELECT count(*) FROM {src}", args, parsed),
            ("keys_unique", f"SELECT count(*) FROM (SELECT 1 FROM {src} GROUP BY {keys} HAVING count(*) > 1)",
@@ -321,9 +366,13 @@ def check_sql(bronze: dict, snapshot, sha: str, parsed: int,
         # A public API's key holds fetched_at (observed_at), so its rows compare within one fetch.
         on = " AND ".join(f"b.{name(c)} = o.{name(c)}" for c in business_key(bronze))
         same = " AND ".join(f"b.{name(c)} <=> o.{name(c)}" for c in bronze["values"])
+        where, wargs = f"b.{lin} = :sha AND o.{lin} <> :sha", {"sha": sha}
+        if pages is not None:
+            (where, wargs), (other, _) = pages_sql(pages, "b"), pages_sql(pages, "o")
+            where = f"{where} AND NOT {other}"
         out.append(("values_unchanged",
                     f"SELECT count(*) FROM {t} {at} AS b JOIN {t} {at} AS o ON {on} "
-                    f"WHERE b.{lin} = :sha AND o.{lin} <> :sha AND NOT ({same})", {"sha": sha}, 0))
+                    f"WHERE {where} AND NOT ({same})", wargs, 0))
     return out
 
 
@@ -349,8 +398,22 @@ def pending_batch(lake, table: str, refs: dict) -> str | None:
 # --- The tasks: pure flows over a store and a lake --------------------------------------------
 
 
+def log_landed(run: Run, lake, record: dict, uri: str, sha: str, size: int, parsed: bool) -> None:
+    """The object's landing_files row, unless logged already: a retry of this task logs the object
+    once; a public API logs each observation of it."""
+    log, fetched = run.pipeline["landing"]["log"], datetime.fromisoformat(record["fetchedAt"])
+    if not lake.has_object(log, uri, fetched if run.api else None):
+        row = {"object_key": uri, "sha256": sha, "bytes": size, "url": record["url"],
+               "final_url": record["finalUrl"], "http_status": record["httpStatus"],
+               "fetched_at": fetched, "landed_at": now(), "parsed": parsed,
+               "batch_id": run.run_id, "run_id": run.run_id, "release_id": run.release}
+        lake.append(log, [row], summary(run, sha))
+
+
 def load(run: Run, store, lake) -> tuple[int, dict]:
     """Lands the spooled file and logs it in landing_files, then stages its rows on `audit`."""
+    if run.paged:
+        return load_pages(run, store, lake)
     try:
         record, data, sha = run.spooled()
         lines = run.lines()
@@ -365,14 +428,7 @@ def load(run: Run, store, lake) -> tuple[int, dict]:
     except Refused as e:
         print(f"load refused: {e}", file=sys.stderr)
         return EXIT_REFUSED, {"objectKey": uri}
-    log, fetched = run.pipeline["landing"]["log"], datetime.fromisoformat(record["fetchedAt"])
-    # a retry of this task logs the object once; a public API logs each observation of it
-    if not lake.has_object(log, uri, fetched if run.api else None):
-        row = {"object_key": uri, "sha256": sha, "bytes": len(data), "url": record["url"],
-               "final_url": record["finalUrl"], "http_status": record["httpStatus"],
-               "fetched_at": fetched, "landed_at": now(), "parsed": parsed,
-               "batch_id": run.run_id, "run_id": run.run_id, "release_id": run.release}
-        lake.append(log, [row], summary(run, sha))
+    log_landed(run, lake, record, uri, sha, len(data), parsed)
     print(f"load: {'landed' if wrote else 'already landed'} {uri}, {len(data)} bytes, parsed {parsed}")
     landed = {"objectKey": uri, "bytes": len(data), "rows": 0}
     if not parsed:
@@ -383,14 +439,49 @@ def load(run: Run, store, lake) -> tuple[int, dict]:
     except Refused as e:
         print(f"load refused: {e}; its file is landed, nothing staged", file=sys.stderr)
         return EXIT_REFUSED, landed
-    return stage(run, lake, lines, sha, landed, at)
+    return stage(run, lake, [(lines, sha, at)], landed)
 
 
-def stage(run: Run, lake, lines: list[str], sha: str, result: dict,
-          fetched_at: datetime | None = None) -> tuple[int, dict]:
+def load_pages(run: Run, store, lake) -> tuple[int, dict]:
+    """A `page` run's load: each kept page but the stop page landed and logged as load() lands its
+    one file, then every page's rows staged in one commit, each at its page's sha256 and fetchedAt."""
+    try:
+        pages, stop = run.pages()
+    except Refused as e:
+        print(f"load refused: {e}; nothing landed", file=sys.stderr)
+        return EXIT_REFUSED, {}
+    parsed = run.lines() is not None
+    landed = {"pages": [page["page"] for page, *_ in pages], "stopPage": stop,
+              "bytes": sum(len(data) for _, data, _, _ in pages), "rows": 0}
+    for page, data, sha, _ in pages:
+        key = object_key(run.pipeline, page, sha)
+        uri = f"s3://{LANDING_BUCKET}/{key}"
+        try:
+            wrote = land(store, key, data)
+        except Refused as e:
+            print(f"load refused: {e}", file=sys.stderr)
+            return EXIT_REFUSED, landed
+        log_landed(run, lake, page, uri, sha, len(data), parsed)
+        print(f"load: page {page['page']} {'landed' if wrote else 'already landed'} {uri}, {len(data)} bytes, "
+              f"parsed {parsed}")
+    print(f"load: the walk ended at page {stop}, which holds no records and is not landed")
+    if not parsed:
+        print("load: the parse failed, so nothing is staged; the audit fails the batch")
+        return EXIT_OK, landed
+    try:
+        batch = [(lines, sha, observed_at(run, page)) for page, _, sha, lines in pages]
+    except Refused as e:
+        print(f"load refused: {e}; its pages are landed, nothing staged", file=sys.stderr)
+        return EXIT_REFUSED, landed
+    return stage(run, lake, batch, landed)
+
+
+def stage(run: Run, lake, pages: list, result: dict) -> tuple[int, dict]:
     """Appends the batch's rows to `audit` unless another batch waits there unpublished (it
     blocks this one: bronze publishes in order), this batch is staged already (a retry), or its
-    bytes are published already (the same file again; for a public API, at this fetched_at)."""
+    bytes are published already (the same file again; for a public API, at this fetched_at).
+    `pages` is the batch as [(lines, sha256, fetched_at)]: one for a file or a `none` run, each
+    landed page of a `page` run, staged in one commit either way."""
     table = run.bronze["table"]
     refs = lake.refs(table)
     result = {**result, "table": table, "snapshotBefore": refs.get(AUDIT)}
@@ -402,16 +493,20 @@ def stage(run: Run, lake, lines: list[str], sha: str, result: dict,
         print(f"load refused: {AUDIT} of {table} holds batch {pending}, unpublished; this batch waits "
               f"behind it (its file is landed)", file=sys.stderr)
         return EXIT_REFUSED, result
-    if lake.published_rows(table, sha, fetched_at):
-        print(f"load: {sha}{'' if fetched_at is None else f' at {fetched_at}'} is published in {table} already; "
-              "nothing staged")
+    if any(lake.published_rows(table, sha, at) for _, sha, at in pages):  # a page run's all are, or none
+        named = "; ".join(f"{sha}{'' if at is None else f' at {at}'}" for _, sha, at in pages)
+        print(f"load: {named} is published in {table} already; nothing staged")
         return EXIT_OK, result
     if AUDIT not in refs:
         lake.create_branch(table)
     elif refs[AUDIT] != refs.get("main"):  # behind main, which maintenance moved on
         lake.reset_branch(table, refs["main"])
-    if lines:
+    lines = [line for page_lines, _, _ in pages for line in page_lines]
+    if lines and len(pages) == 1:
+        [(_, sha, fetched_at)] = pages
         lake.append_rows(table, lines, sha, summary(run, sha), fetched_at)
+    elif lines:
+        lake.append_pages(table, pages, summary(run, ",".join(sha for _, sha, _ in pages)))
     after = lake.refs(table).get(AUDIT)
     print(f"load: {len(lines)} rows staged on {AUDIT} of {table}, snapshot {after}")
     return EXIT_OK, {**result, "rows": len(lines), "snapshotAfter": after}
@@ -419,8 +514,13 @@ def stage(run: Run, lake, lines: list[str], sha: str, result: dict,
 
 def audit(run: Run, store, lake) -> tuple[int, dict]:
     """Runs every check of the batch at `audit`'s head and records each in audit_checks."""
-    record, _, sha = run.spooled()
-    fetched_at = observed_at(run, record)
+    observations = None
+    if run.paged:  # the batch is its landed pages' rows, each page's sha256 at its own fetchedAt
+        observations = [(sha, observed_at(run, page)) for page, _, sha, _ in run.pages()[0]]
+        sha, fetched_at = ",".join(s for s, _ in observations), next((at for _, at in observations), None)
+    else:
+        record, _, sha = run.spooled()
+        fetched_at = observed_at(run, record)
     bronze, lines = run.bronze, run.lines()
     table = bronze["table"]
     refs = lake.refs(table)
@@ -429,7 +529,7 @@ def audit(run: Run, store, lake) -> tuple[int, dict]:
         print(f"audit refused: {AUDIT} of {table} holds batch {pending}, not this one", file=sys.stderr)
         return EXIT_REFUSED, {"table": table}
     head = refs.get(AUDIT, refs.get("main"))
-    results = audit_results(bronze, lines, lake, head, sha, run.audits(), fetched_at)
+    results = audit_results(bronze, lines, lake, head, sha, run.audits(), fetched_at, observations)
     at = now()
     rows = [{"table_name": table, "batch_id": run.run_id, "snapshot_id": head, "check_name": check,
              "passed": passed, "detail": detail[:1000], "checked_at": at, "run_id": run.run_id,
@@ -568,8 +668,8 @@ def parser_audits(declared: list[str], found: dict) -> list[tuple[str, bool, str
     return out
 
 
-def audit_results(bronze: dict, lines: list[str] | None, lake, head, sha: str,
-                  audits: dict, fetched_at: datetime | None = None) -> list[tuple[str, bool, str]]:
+def audit_results(bronze: dict, lines: list[str] | None, lake, head, sha: str, audits: dict,
+                  fetched_at: datetime | None = None, pages: list | None = None) -> list[tuple[str, bool, str]]:
     """`(check, passed, detail)` in check_names order; a batch that did not parse has one row."""
     if lines is None:
         return [("parses", False, "fetch could not parse the file; its bytes are landed")]
@@ -583,7 +683,7 @@ def audit_results(bronze: dict, lines: list[str] | None, lake, head, sha: str,
     if head is None:
         out += [(c, False, f"no snapshot on {AUDIT} to check") for c in check_names(bronze)[2:]]
         return out
-    for check, text, args, wanted in check_sql(bronze, head, sha, len(lines), fetched_at):
+    for check, text, args, wanted in check_sql(bronze, head, sha, len(lines), fetched_at, pages):
         got = lake.count(check, text, args)
         detail = (f"{got} rows on {AUDIT}, the parser wrote {wanted}" if check == "row_count"
                   else f"{got} rows fail it" if got else "")
@@ -758,6 +858,18 @@ class SparkLake:
         (FAILFAST: a value that does not read as its column's type fails the task, nothing
         written), with the lineage column set to the batch's sha256 and, for a public API,
         fetched_at to its page's fetchedAt."""
+        self._write(self._rows(table, lines, sha, fetched_at), f"{rel(table)}.{name('branch_' + AUDIT)}", props)
+
+    def append_pages(self, table: str, pages: list, props: dict) -> None:
+        """A `page` batch's rows onto `audit` in one commit: each page's lines read as append_rows
+        reads them and stamped with that page's sha256 and fetchedAt, the frames unioned."""
+        frames = [self._rows(table, lines, sha, at) for lines, sha, at in pages if lines]
+        frame = frames[0]
+        for other in frames[1:]:
+            frame = frame.unionByName(other)
+        self._write(frame, f"{rel(table)}.{name('branch_' + AUDIT)}", props)
+
+    def _rows(self, table: str, lines: list[str], sha: str, fetched_at: datetime | None):
         from pyspark.sql import functions as F
         from pyspark.sql.types import StructType
 
@@ -769,8 +881,7 @@ class SparkLake:
                  .json(self.spark.sparkContext.parallelize(lines, 1)))
         for column, value in stamped.items():
             frame = frame.withColumn(column, F.lit(value))
-        frame = frame.select(*[F.col(f.name).cast(f.dataType) for f in schema.fields])
-        self._write(frame, f"{rel(table)}.{name('branch_' + AUDIT)}", props)
+        return frame.select(*[F.col(f.name).cast(f.dataType) for f in schema.fields])
 
     def count(self, check: str, text: str, args: dict) -> int:
         return self._sql(text, **args)[0][0]
@@ -841,7 +952,8 @@ def shells(spark, pipeline: dict) -> tuple:
     if pipeline["connector"]["kind"] == "kafka":
         import kafka
 
-        return kafka.SparkKafka(spark, pipeline["connector"]), kafka.SparkLanding(spark, pipeline["connector"]["registry"])
+        # a JSON product has no registry (I-3), and its tasks never ask one
+        return kafka.SparkKafka(spark, pipeline["connector"]), kafka.SparkLanding(spark, pipeline["connector"].get("registry"))
     return Landing(), SparkLake(spark)
 
 

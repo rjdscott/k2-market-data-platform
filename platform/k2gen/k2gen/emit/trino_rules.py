@@ -17,6 +17,10 @@ through re.escape (Trino matches a rule's regex against the whole name), so `t` 
   sets (`SET TIME ZONE`, the X-Trino-Time-Zone header), and on `time(6)` it fails. A connector
   table offers no role: SELECT on an Iceberg table reads every ref and snapshot of it, the bronze
   audit branch's unaudited rows included, so readers reach bronze through a dbt output only.
+- A day slot's view (I-9, `<view>__asof_<i>`): each rule on a dbt or code output's reader view (its
+  readers', the publisher's, PLATFORM_READS') is followed by one copy per slot, in slot order, on
+  that slot's view by exact name (_slotted), so a slot view's principals, privileges, row filter and
+  masks are its view's, evaluated at each read, and nobody else's.
 - A builder `dbt_<fence>` owns `<fence>__base` in its domain's `_build` catalog (every privilege but
   GRANT_SELECT) and reads exactly its own bronze in `lake` and its input ports' tables
   (model.input_relation) through read-only catalogs: SELECT on a table in a writable catalog is the
@@ -30,10 +34,15 @@ through re.escape (Trino matches a rule's regex against the whole name), so `t` 
   Nobody else holds GRANT_SELECT anywhere.
 - svc.platform, the operator (OPERATOR here; svc.operator is the holds' writer): `all` on every `_build` catalog, SELECT in base namespaces there (table
   maintenance), the platform tables' DDL (model.PLATFORM_SQL), every `system` table, viewing and
-  killing any query, system information, every session property. It holds no privilege in a reader namespace.
+  killing any query, system information, every session property. In a reader namespace it holds
+  SELECT on the usage's views alone (PLATFORM_READS), rows it reads in their base already.
 - The builder of model.QUALITY_RESULTS alone also reads each model.test_results_writers product's
   `<domain>.<fence>__base.dq_test_results` (model.TEST_RESULTS), its own included, through the
-  reader catalog at main; svc.catalog reads its views by exact name, as it reads the run record.
+  reader catalog at main.
+- PLATFORM_READS: the governance products' views the platform's own services read by rule, by exact
+  name, as svc.catalog reads the run record (a platform principal takes no grant): svc.catalog the
+  quality results, the usage and the lineage events (the site; I-2, I-4), svc.platform the usage
+  alone (deploy's retirement check, I-7). No grant gives anyone else a row of the two.
 - The platform tables (model.PLATFORM_SQL: the run record and the holds), each by exact name, three
   rules apiece and no other: svc.platform SELECT and OWNERSHIP through `<domain>_build` (it creates
   them at deploy); the table's one writer there, never DELETE or UPDATE, so both stay append-only:
@@ -84,6 +93,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from k2gen.model import (
+    ASOF_SLOTS,
     HOLDS_WRITER,
     LAKE,
     LAKE_BUILDS,
@@ -110,6 +120,7 @@ from k2gen.model import (
     reader_catalog,
     reader_namespace,
     reader_relation,
+    slot_view_relation,
     sql_literal,
     test_results_writers,
 )
@@ -148,6 +159,9 @@ _PLATFORM = [re.search(r"CREATE TABLE (\w+)_build\.(\w+)\.(\w+) ", p.read_text()
 # gets INSERT alone and reads them, as every holds reader does, read-only (k2runs.HOLDS_READ).
 _WRITER = {"run_record": ("svc.runs", ["SELECT", "INSERT"]), "holds": (HOLDS_WRITER, ["INSERT"])}
 _READERS = {"run_record": ["svc.catalog"], "holds": ["svc.catalog", HOLDS_WRITER, OPERATOR, "svc.runs"]}
+# Who reads each governance product's views by rule (I-2, I-4; B1-U6).
+QUERY_USAGE, LINEAGE_EVENTS = "governance.query-usage", "governance.lineage-events"
+PLATFORM_READS = {QUALITY_RESULTS: ("svc.catalog",), QUERY_USAGE: ("svc.catalog", OPERATOR), LINEAGE_EVENTS: ("svc.catalog",)}
 
 
 def exact(names: Iterable[str]) -> str:
@@ -180,6 +194,15 @@ def _filter(t: Table, policy: RolePolicy) -> str | None:
         minutes = sql_literal(str(int(policy.delay.minutes)))
         parts.append(f"{quote_ident(policy.delay.column)} < current_timestamp - INTERVAL {minutes} MINUTE")
     return " AND ".join(f"({p})" for p in parts) if parts else None
+
+
+def _slotted(rule: dict[str, Any], tables: list[str]) -> list[dict[str, Any]]:
+    """`rule`, on views named `tables` by exact name, then a copy on each of their day-slot views
+    (I-9, model.slot_view_relation), one per slot in slot order, adjacent: the same principals,
+    privileges, row filter and column masks, so a slot view is read and served under its view's
+    policy, evaluated at the read. A slot view's name holds `__`, which no table's does, so a copy
+    matches no other relation and no earlier rule can match a slot view first."""
+    return [rule, *({**rule, "table": exact([slot_view_relation(n, i) for n in tables])} for i in range(ASOF_SLOTS))]
 
 
 def _reader_rule(p: Product, t: Table, role: str) -> dict[str, Any]:
@@ -274,7 +297,8 @@ def emit(model: Model) -> dict[str, str]:
                 raise ValueError(f"{t.path}: policies for {stray}, which the table does not offer")
             catalog = reader_relation(t).split(".")[0]
             for r in sorted({r.role for r in t.roles}):
-                readers.append(_reader_rule(p, t, r))
+                rule = _reader_rule(p, t, r)
+                readers += _slotted(rule, [t.name]) if t.build.kind in ("dbt", "code") else [rule]
                 group_catalogs[catalog].add(group(p.name, r))
                 members[group(p.name, r)] |= {u for u, role in roles.items() if role == r}
         built = _built(p)
@@ -301,8 +325,10 @@ def emit(model: Model) -> dict[str, str]:
                 owned.append({"user": exact([dbt]), **_split(relation), "privileges": ["SELECT"]})
         schemas.append({"user": exact([pub]), "catalog": exact([build_catalog(p.domain)]), "schema": exact([reader_namespace(p.name)]), "owner": True})
         names = [t.name for t in built]
-        owned.append({"user": exact([pub]), "catalog": exact([build_catalog(p.domain)]), "schema": exact([reader_namespace(p.name)]),
-                      "table": exact(names), "privileges": ["SELECT", "OWNERSHIP"]})
+        # OWNERSHIP on each slot view's name too: deploy's views steps and the wrapper create, replace
+        # and drop them through the build catalog as the publisher (I-9), as they do its views.
+        owned += _slotted({"user": exact([pub]), "catalog": exact([build_catalog(p.domain)]), "schema": exact([reader_namespace(p.name)]),
+                           "table": exact(names), "privileges": ["SELECT", "OWNERSHIP"]}, names)
         owned.append({"user": exact([pub]), "catalog": exact([reader_catalog(p.domain)]), "schema": exact([base_namespace(p.name)]),
                       "table": exact([*names, *(f"{n}$refs" for n in names)]), "privileges": ["SELECT", "GRANT_SELECT"]})
 
@@ -337,12 +363,15 @@ def emit(model: Model) -> dict[str, str]:
             {"user": exact([writer]), "catalog": exact([f"{rr_domain}_build"]), **where, "privileges": writes},
             {"user": exact(_READERS[rr_table]), "catalog": exact([rr_domain]), **where, "privileges": ["SELECT"]}]
 
-    # svc.catalog reads the quality results' views as it reads the run record: a platform principal
-    # takes no grant (checks.access, access.grant-to-platform), so the rule names it, by exact view.
-    quality = [reader_relation(t) for p in _live(model) if p.id == QUALITY_RESULTS for t in _built(p)]
-    for relation in quality:
-        reach(relation.split(".")[0], "svc.catalog", "read-only")
-    catalog_reads = [{"user": exact(["svc.catalog"]), **_split(r), "privileges": ["SELECT"]} for r in sorted(quality)]
+    # The platform's services read the governance views as svc.catalog reads the run record: a
+    # platform principal takes no grant (checks.access, access.grant-to-platform), so the rule names
+    # each, by exact view.
+    platform_reads = sorted((reader_relation(t), PLATFORM_READS[p.id]) for p in _live(model) if p.id in PLATFORM_READS for t in _built(p))
+    for relation, services in platform_reads:
+        for u in services:
+            reach(relation.split(".")[0], u, "read-only")
+    catalog_reads = [x for r, services in platform_reads
+                     for x in _slotted({"user": exact(services), **_split(r), "privileges": ["SELECT"]}, [r.split(".")[2]])]
 
     reader_groups = sorted({g for gs in group_catalogs.values() for g in gs})
     system_tables: list[dict[str, Any]] = []

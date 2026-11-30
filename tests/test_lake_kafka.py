@@ -1054,3 +1054,430 @@ def test_connector_dispatches_a_kafka_pipeline_to_kafka_py():
     file_pipeline = {**PIPELINE, "connector": {"kind": "https-file"}}
     with pytest.raises(SystemExit):
         C.parse_args([*argv, "--accept-data-loss"], lambda path: file_pipeline)
+
+
+# --- the Avro branch, pinned (B1-J2) ---------------------------------------------------------
+# Kraken's trades run this branch every five minutes on live. These pins were taken from
+# kafka.py before the JSON branch was added and hold after it: the flows' results, what they
+# print, every call they make to the Spark shell with its arguments, and the SQL Spark runs.
+
+
+class Recording(Lake):
+    """The fake lake, each stage and audit call to the Spark shell logged with its arguments."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    def landed(self, landing, snapshot, ranges, keep, bronze):
+        self.calls.append(f"landed {landing} @{snapshot} {sorted(ranges.items())} {keep} {bronze}")
+        return super().landed(landing, snapshot, ranges, keep, bronze)
+
+    def unparsed(self, landing, src, table, snapshot, ranges, keep):
+        self.calls.append(f"unparsed {landing} @{src} {table} @{snapshot} {sorted(ranges.items())} {keep}")
+        return super().unparsed(landing, src, table, snapshot, ranges, keep)
+
+
+def avro_transcript(capsys, monkeypatch):
+    """Three Avro runs: a clean batch the filter thins, a batch whose frames fail parses four
+    ways, and a load blocked behind it. One line per task, then its printed lines and its shell
+    calls; each table's head and k2 summary after each run; bronze's rows and the audit rows at
+    the end. The clock is fixed; run ids and the release are shortened."""
+    from datetime import datetime, timezone  # here, so the Avro tests above stay as they were
+
+    monkeypatch.setattr(C, "now", lambda: datetime(2026, 11, 28, 0, 30, tzinfo=timezone.utc))
+    topic, lake, out = Topic(), Recording(), []
+
+    def task(label, f, *args):
+        code, result = f(*args)
+        printed = capsys.readouterr()
+        out.extend([f"{label}: exit {code} {json.dumps(result, sort_keys=True)}",
+                    *(f"  out {x}" for x in printed.out.splitlines()), *(f"  err {x}" for x in printed.err.splitlines()),
+                    *(f"  call {c}" for c in lake.calls)])
+        lake.calls.clear()
+
+    def tables():
+        for table, ref in ((LANDING, "main"), (BRONZE, "main"), (BRONZE, "audit")):
+            head = lake.refs_[table].get(ref)
+            k2 = sorted((k, v) for k, v in (lake.snaps[head]["summary"] if head else {}).items() if k.startswith("k2."))
+            out.append(f"  {table.rsplit('.', 1)[1]} {ref} @{head} {' '.join(f'{k}={v}' for k, v in k2)}")
+
+    topic.produce(0, frame("trade", symbol="A/B"), "heartbeat", frame("trade", sid=4, symbol="C/D", seq=9))
+    topic.produce(1, "subscriptions", frame("trade", symbol="E/F"))
+    task("load 1", K.load, ctx(1), topic, lake)
+    task("audit 1", K.audit, ctx(1), None, lake)
+    tables()
+    lake.publish()
+    topic.produce(0, None, frame("trade", sid=2), b"\x00\x00\x00\x00\x07body", frame("trade", sid=3, symbol=7), "heartbeat")
+    task("load 2", K.load, ctx(2), topic, lake)
+    task("audit 2", K.audit, ctx(2), None, lake)
+    tables()
+    topic.produce(1, frame("trade", symbol="E/F"))
+    task("load 3", K.load, ctx(3), topic, lake)
+    tables()
+    out.extend(f"  row {json.dumps([r[c] for c in BRONZE_COLUMNS], default=str)}" for r in lake.rows(BRONZE, "audit"))
+    out.extend(f"  check {json.dumps([r[c] for c in C.CHECK_COLUMNS if c != 'detail'], default=str)}" for r in lake.checks)
+    return [x.replace("sample_trades/scheduled__2026-11-28T", "R").replace(RELEASE, "REL") for x in out]
+
+
+AVRO_PINNED = [  # avro_transcript() on kafka.py as it was before the JSON branch
+    'load 1: exit 0 {"backlog": {"test.raw.sample": 0}, "ends": {"test.raw.sample": {"0": 3, "1": 2}}, "landed": 5, "landing": "lake.sample_trades.landing", "offsetGaps": [], "rows": 3, "skipped": 2, "snapshotAfter": 3, "snapshotBefore": null, "srcSnapshot": 2, "starts": {"test.raw.sample": {"0": 0, "1": 0}}, "table": "lake.sample_trades.bronze_trade"}',
+    '  out load: landed 5 records in lake.sample_trades.landing',
+    '  out load: 3 rows staged on audit of lake.sample_trades.bronze_trade from lake.sample_trades.landing snapshot 2, 2 skipped, snapshot 3',
+    "  call landed lake.sample_trades.landing @2 [(0, (0, 3)), (1, (0, 2))] coalesce(`envelope` IS NULL OR `envelope`.`stream` IN ('trade'), false) lake.sample_trades.bronze_trade",
+    'audit 1: exit 0 {"failed": [], "snapshot": 3, "table": "lake.sample_trades.bronze_trade"}',
+    '  out   pass  accounting   3 staged + 2 skipped = 5 landed over 2 partitions',
+    '  out   pass  parses       3 frames parse',
+    '  out   pass  keys_unique  3 keys, each once, none on main',
+    '  out audit: batch R00:01:00+00:00 at audit snapshot 3: passed',
+    "  call unparsed lake.sample_trades.landing @2 lake.sample_trades.bronze_trade @3 [(0, (0, 3)), (1, (0, 2))] coalesce(`envelope` IS NULL OR `envelope`.`stream` IN ('trade'), false)",
+    '  landing main @2 k2.batch-id=R00:01:00+00:00 k2.job=connector k2.kafka-offsets={"test.raw.sample":{"0":3,"1":2}} k2.kafka-starts={"test.raw.sample":{"0":0,"1":0}} k2.release=REL k2.run-id=R00:01:00+00:00',
+    '  bronze_trade main @None ',
+    '  bronze_trade audit @3 k2.batch-id=R00:01:00+00:00 k2.job=connector k2.kafka-offsets={"test.raw.sample":{"0":3,"1":2}} k2.kafka-skipped={"test.raw.sample":{"0":1,"1":1}} k2.release=REL k2.run-id=R00:01:00+00:00 k2.src-snapshot-id=2',
+    'load 2: exit 0 {"backlog": {"test.raw.sample": 0}, "ends": {"test.raw.sample": {"0": 8, "1": 2}}, "landed": 5, "landing": "lake.sample_trades.landing", "offsetGaps": [], "rows": 4, "skipped": 1, "snapshotAfter": 5, "snapshotBefore": 3, "srcSnapshot": 4, "starts": {"test.raw.sample": {"0": 3, "1": 2}}, "table": "lake.sample_trades.bronze_trade"}',
+    '  out load: landed 5 records in lake.sample_trades.landing',
+    '  out load: 4 rows staged on audit of lake.sample_trades.bronze_trade from lake.sample_trades.landing snapshot 4, 1 skipped, snapshot 5',
+    "  call landed lake.sample_trades.landing @4 [(0, (3, 8))] coalesce(`envelope` IS NULL OR `envelope`.`stream` IN ('trade'), false) lake.sample_trades.bronze_trade",
+    'audit 2: exit 3 {"failed": ["parses"], "snapshot": 5, "table": "lake.sample_trades.bronze_trade"}',
+    '  out   pass  accounting   4 staged + 1 skipped = 5 landed over 1 partitions',
+    "  out   FAIL  parses       4 of 4 frames do not parse: test.raw.sample/0 offset 3: not Confluent-framed; test.raw.sample/0 offset 4: its writer schema 2 has no field symbol, which bronze's column symbol takes; test.raw.sample/0 offset 5: schema id 7 is not a registered com.k2.market.v3.RawMessage; test.raw.sample/0 offset 6: its writer schema 3 has field symbol as bigint, which bronze's column symbol (string) does not take",
+    '  out   pass  keys_unique  4 keys, each once, none on main',
+    '  out audit: batch R00:02:00+00:00 at audit snapshot 5: FAILED parses; main not moved',
+    "  call unparsed lake.sample_trades.landing @4 lake.sample_trades.bronze_trade @5 [(0, (3, 8))] coalesce(`envelope` IS NULL OR `envelope`.`stream` IN ('trade'), false)",
+    '  landing main @4 k2.batch-id=R00:02:00+00:00 k2.job=connector k2.kafka-offsets={"test.raw.sample":{"0":8,"1":2}} k2.kafka-starts={"test.raw.sample":{"0":3,"1":2}} k2.release=REL k2.run-id=R00:02:00+00:00',
+    '  bronze_trade main @3 k2.batch-id=R00:01:00+00:00 k2.job=connector k2.kafka-offsets={"test.raw.sample":{"0":3,"1":2}} k2.kafka-skipped={"test.raw.sample":{"0":1,"1":1}} k2.release=REL k2.run-id=R00:01:00+00:00 k2.src-snapshot-id=2',
+    '  bronze_trade audit @5 k2.batch-id=R00:02:00+00:00 k2.job=connector k2.kafka-offsets={"test.raw.sample":{"0":8,"1":2}} k2.kafka-skipped={"test.raw.sample":{"0":1}} k2.release=REL k2.run-id=R00:02:00+00:00 k2.src-snapshot-id=4',
+    'load 3: exit 2 {"backlog": {"test.raw.sample": 0}, "ends": {"test.raw.sample": {"0": 8, "1": 3}}, "landed": 1, "landing": "lake.sample_trades.landing", "offsetGaps": [], "rows": 0, "snapshotBefore": 5, "starts": {"test.raw.sample": {"0": 8, "1": 2}}, "table": "lake.sample_trades.bronze_trade"}',
+    '  out load: landed 1 records in lake.sample_trades.landing',
+    "  err load refused: audit of lake.sample_trades.bronze_trade holds batch R00:02:00+00:00 at 5, unpublished: its newest audit, at 2026-11-28 00:30:00+00:00, failed ['parses'] and lacks nothing. This batch waits behind it (its records are landed); once the cause is fixed an operator clears it as the Spark key (docs/runbooks/file-source-audit-failed.md, step 5): ALTER TABLE lake.sample_trades.bronze_trade REPLACE BRANCH audit AS OF VERSION 3",
+    '  landing main @6 k2.batch-id=R00:03:00+00:00 k2.job=connector k2.kafka-offsets={"test.raw.sample":{"0":8,"1":3}} k2.kafka-starts={"test.raw.sample":{"0":8,"1":2}} k2.release=REL k2.run-id=R00:03:00+00:00',
+    '  bronze_trade main @3 k2.batch-id=R00:01:00+00:00 k2.job=connector k2.kafka-offsets={"test.raw.sample":{"0":3,"1":2}} k2.kafka-skipped={"test.raw.sample":{"0":1,"1":1}} k2.release=REL k2.run-id=R00:01:00+00:00 k2.src-snapshot-id=2',
+    '  bronze_trade audit @5 k2.batch-id=R00:02:00+00:00 k2.job=connector k2.kafka-offsets={"test.raw.sample":{"0":8,"1":2}} k2.kafka-skipped={"test.raw.sample":{"0":1}} k2.release=REL k2.run-id=R00:02:00+00:00 k2.src-snapshot-id=4',
+    '  row [0, 0, "2026-11-28T00:00:00+00:00", 1, "trade", "A/B", "R00:01:00+00:00", "2026-11-28 00:30:00+00:00", "R00:01:00+00:00", "REL"]',
+    '  row [0, 2, "2026-11-28T00:00:02+00:00", 4, "trade", "C/D", "R00:01:00+00:00", "2026-11-28 00:30:00+00:00", "R00:01:00+00:00", "REL"]',
+    '  row [1, 1, "2026-11-28T00:00:01+00:00", 1, "trade", "E/F", "R00:01:00+00:00", "2026-11-28 00:30:00+00:00", "R00:01:00+00:00", "REL"]',
+    '  row [0, 3, "2026-11-28T00:00:03+00:00", null, null, null, "R00:02:00+00:00", "2026-11-28 00:30:00+00:00", "R00:02:00+00:00", "REL"]',
+    '  row [0, 4, "2026-11-28T00:00:04+00:00", 2, "trade", null, "R00:02:00+00:00", "2026-11-28 00:30:00+00:00", "R00:02:00+00:00", "REL"]',
+    '  row [0, 5, "2026-11-28T00:00:05+00:00", 7, null, null, "R00:02:00+00:00", "2026-11-28 00:30:00+00:00", "R00:02:00+00:00", "REL"]',
+    '  row [0, 6, "2026-11-28T00:00:06+00:00", 3, "trade", null, "R00:02:00+00:00", "2026-11-28 00:30:00+00:00", "R00:02:00+00:00", "REL"]',
+    '  check ["lake.sample_trades.bronze_trade", "R00:01:00+00:00", 3, "accounting", true, "2026-11-28 00:30:00+00:00", "R00:01:00+00:00", "REL"]',
+    '  check ["lake.sample_trades.bronze_trade", "R00:01:00+00:00", 3, "parses", true, "2026-11-28 00:30:00+00:00", "R00:01:00+00:00", "REL"]',
+    '  check ["lake.sample_trades.bronze_trade", "R00:01:00+00:00", 3, "keys_unique", true, "2026-11-28 00:30:00+00:00", "R00:01:00+00:00", "REL"]',
+    '  check ["lake.sample_trades.bronze_trade", "R00:02:00+00:00", 5, "accounting", true, "2026-11-28 00:30:00+00:00", "R00:02:00+00:00", "REL"]',
+    '  check ["lake.sample_trades.bronze_trade", "R00:02:00+00:00", 5, "parses", false, "2026-11-28 00:30:00+00:00", "R00:02:00+00:00", "REL"]',
+    '  check ["lake.sample_trades.bronze_trade", "R00:02:00+00:00", 5, "keys_unique", true, "2026-11-28 00:30:00+00:00", "R00:02:00+00:00", "REL"]',
+]
+
+
+def test_the_avro_branch_is_pinned_byte_for_byte(capsys, monkeypatch):
+    assert avro_transcript(capsys, monkeypatch) == AVRO_PINNED
+
+
+def test_the_avro_branchs_spark_sql_is_pinned():
+    assert K.keep_sql(PIPELINE["connector"]["filter"]) == (
+        "coalesce(`envelope` IS NULL OR `envelope`.`stream` IN ('trade'), false)")
+    assert K.decoded_sql(["stream", "symbol"]) == (
+        "CASE WHEN `envelope`.`stream` IS NULL AND `envelope`.`symbol` IS NULL THEN NULL ELSE `envelope` END")
+    assert K.project_sql({"stream": "string", "seq": "int"}, {"stream": "string", "seq": "bigint", "symbol": "string"}) == [
+        "CAST(`envelope`.`stream` AS string) AS `stream`", "CAST(`envelope`.`seq` AS bigint) AS `seq`",
+        "CAST(NULL AS string) AS `symbol`"]
+    assert K.range_sql({1: (0, 4), 0: (2, 3)}) == (
+        "(kafka_partition = :p0 AND kafka_offset >= :s0 AND kafka_offset < :e0) OR "
+        "(kafka_partition = :p1 AND kafka_offset >= :s1 AND kafka_offset < :e1)", {"p0": 0, "s0": 2, "e0": 3, "p1": 1, "s1": 0, "e1": 4})
+    assert K.CHECKS == ("accounting", "parses", "keys_unique") and K.BRONZE_LEAD[-1] == "schema_id"
+
+
+# --- the JSON payload (I-3, B1-J2) -----------------------------------------------------------
+# The landing, the plan, the accounting and keys_unique are the Avro tests' above, format-free;
+# these hold what JSON changes: the stage's payload and parses.
+
+JSON_PIPELINE = {**PIPELINE, "connector": {
+    "kind": "kafka", "brokers": "redpanda:9092", "topic": TOPIC, "envelope": {"format": "json"}, "payload": "json",
+    "startFrom": "earliest-retained", "maxOffsetsPerPartition": 100}}  # no registry, no filter, no contract
+JSON_BRONZE = ["kafka_partition", "kafka_offset", "kafka_timestamp", "payload", *K.LANDING_RUN]  # I-3's, in order
+
+
+def jctx(n=0):
+    return ctx(n, pipeline=JSON_PIPELINE)
+
+
+def jproduce(topic, partition, *values):
+    """Each value's bytes as given; None is a null value."""
+    for v in values:
+        offset = topic.end(partition)
+        topic.records[partition][offset] = ("json", f"k{offset}".encode(), v)
+
+
+class JsonLake(Lake):
+    """The fake lake of a JSON product, as SparkLanding.landed_json, malformed_rows and
+    unparsed_json have it: the payload kafka.utf8 of the value, the checks kafka.malformed and
+    kafka.json_audit. The Avro branch's two shell calls fail the test if reached: the registry, the
+    filter and the decode are never touched."""
+
+    def landed(self, *args):
+        raise AssertionError("a JSON product's stage took the Avro branch")
+
+    def unparsed(self, *args):
+        raise AssertionError("a JSON product's audit took the Avro branch")
+
+    def landed_json(self, landing, snapshot, ranges, aside=()):
+        assert landing == LANDING
+        return [{**r, K.PAYLOAD: K.utf8(r["record_value"]), K.KEPT: (r["kafka_partition"], r["kafka_offset"]) not in aside}
+                for r in self._in(snapshot, ranges)]
+
+    def malformed_rows(self, landing, snapshot, ranges):
+        assert landing == LANDING
+        return sorted((r["kafka_partition"], r["kafka_offset"], why) for r in self._in(snapshot, ranges)
+                      if (why := K.malformed(r["record_value"])))
+
+    def stage_rows(self, table, frames, props):
+        rows = [{k: f[k] for k in JSON_BRONZE} for f in frames if f[K.KEPT]]  # by name, as Spark's select
+        self.refs_[table]["audit"] = self._commit(table, self.refs_[table].get("audit"), rows,
+                                                  {**props, "added-records": str(len(rows))})
+        return len(rows)
+
+    def unparsed_json(self, landing, src, table, snapshot, ranges, set_aside=False):
+        """The left join with `set_aside`, the inner one without, as the shell's."""
+        assert landing == LANDING and table == BRONZE
+        staged = {(r["kafka_partition"], r["kafka_offset"]): r[K.PAYLOAD] for r in self._in(snapshot, ranges)}
+        rows = [(r["kafka_partition"], r["kafka_offset"], r["record_value"], staged.get(key), key in staged)
+                for r in self._in(src, ranges) if (key := (r["kafka_partition"], r["kafka_offset"])) in staged or set_aside]
+        return K.json_audit(rows)
+
+
+def jaudited(lake, n):
+    code, _ = K.audit(jctx(n), None, lake)
+    return code, {r["check_name"]: (r["passed"], r["detail"]) for r in lake.checks[-len(K.CHECKS):]}
+
+
+GOOD = [b'{"queryId": "q-1", "n": 1}', '{"café": "ü☃\U0001f600"}'.encode(), b' {"a": [1, {"b": null}]}\n']
+
+
+def test_a_json_product_stages_every_record_as_its_text_audits_and_publishes_once():
+    topic, lake = Topic(), JsonLake()
+    jproduce(topic, 0, GOOD[0], GOOD[1])
+    jproduce(topic, 1, GOOD[2])
+    code, result = K.load(jctx(1), topic, lake)
+    assert code == C.EXIT_OK and (result["landed"], result["rows"], result["skipped"]) == (3, 3, 0)
+    rows = lake.rows(BRONZE, "audit")
+    assert all(list(r) == JSON_BRONZE for r in rows)  # no schema_id, no record_key, no record_value
+    assert [(r["kafka_partition"], r["kafka_offset"], r["payload"]) for r in rows] == [
+        (0, 0, GOOD[0].decode()), (0, 1, GOOD[1].decode()), (1, 0, GOOD[2].decode())]
+    assert all(r["record_value"] == topic.records[r["kafka_partition"]][r["kafka_offset"]][2] for r in lake.rows(LANDING))
+    props = newest_summary(lake, BRONZE, "audit")
+    assert O.decode(props[K.KAFKA_SKIPPED]) == {TOPIC: {0: 0, 1: 0}}  # no filter: every record of the range
+    assert O.decode(props["k2.kafka-offsets"]) == O.decode(newest_summary(lake, LANDING)["k2.kafka-offsets"])
+    assert props["k2.src-snapshot-id"] == str(lake.refs_[LANDING]["main"])
+    code, checks = jaudited(lake, 1)
+    assert code == C.EXIT_OK and checks == {
+        "accounting": (True, "3 staged + 0 skipped = 3 landed over 2 partitions"), "parses": (True, "3 frames parse"),
+        "keys_unique": (True, "3 keys, each once, none on main")}
+    lake.publish()
+    jproduce(topic, 0, GOOD[2])
+    assert K.load(jctx(2), topic, lake)[1]["rows"] == 1 and jaudited(lake, 2)[0] == C.EXIT_OK  # only what is new
+    lake.publish()
+    assert offsets_of(lake.rows(BRONZE)) == [(0, 0), (0, 1), (0, 2), (1, 0)]
+
+
+def test_a_json_batch_landed_and_never_staged_is_staged_by_the_next_run_each_record_once():
+    topic, lake = Topic(partitions=1), JsonLake()
+    jproduce(topic, 0, *GOOD[:2])
+    K.land(jctx(1), topic, lake)  # killed after its landing commit
+    jproduce(topic, 0, GOOD[2])
+    code, result = K.load(jctx(2), topic, lake)
+    assert code == C.EXIT_OK and (result["landed"], result["rows"]) == (1, 3) and jaudited(lake, 2)[0] == C.EXIT_OK
+    assert [r["payload"] for r in lake.rows(BRONZE, "audit")] == [g.decode() for g in GOOD]
+
+
+BAD = {  # a value, why parses fails it, and what the stage writes to payload
+    "not UTF-8": (b'\xff{"SECRET": 1}', "its value is not UTF-8", None),
+    "overlong": (b'{"SECRET": "\xc0\xaf"}', "its value is not UTF-8", None),
+    "a surrogate": (b'{"SECRET": "\xed\xa0\x80"}', "its value is not UTF-8", None),
+    "an array": (b'[{"SECRET": 1}]', "its value is an array, not a JSON object", '[{"SECRET": 1}]'),
+    "a string": (b'"SECRET"', "its value is a string, not a JSON object", '"SECRET"'),
+    "a number": (b"42", "its value is a number, not a JSON object", "42"),
+    "JSON null": (b"null", "its value is JSON null, not a JSON object", "null"),
+    "a boolean": (b"true", "its value is a boolean, not a JSON object", "true"),
+    "a null value": (None, "its value is null", None),
+    "NaN": (b'{"SECRET": NaN}', "its value is not JSON", '{"SECRET": NaN}'),
+    "trailing text": (b'{"SECRET": 1} SECRET', "its value is not JSON", '{"SECRET": 1} SECRET'),
+    "single quotes": (b"{'SECRET': 1}", "its value is not JSON", "{'SECRET': 1}"),
+    "a raw control character": (b'{"SECRET": "a\tb"}', "its value is not JSON", '{"SECRET": "a\tb"}'),
+    "empty": (b"", "its value is not JSON", ""),
+}
+
+
+def test_a_non_utf8_value_an_array_a_scalar_and_a_null_fail_parses_naming_partition_and_offset_only():
+    topic, lake = Topic(partitions=1), JsonLake()
+    jproduce(topic, 0, GOOD[0], *(v for v, _, _ in BAD.values()))
+    K.load(jctx(1), topic, lake)
+    assert [r["payload"] for r in lake.rows(BRONZE, "audit")] == [GOOD[0].decode(), *(p for _, _, p in BAD.values())]
+    code, checks = jaudited(lake, 1)
+    named = "; ".join(f"{TOPIC}/0 offset {o}: {why}" for o, (_, why, _) in enumerate(list(BAD.values())[:K.LISTED], 1))
+    assert code == C.EXIT_FAILED and checks["parses"] == (
+        False, f"{len(BAD)} of {len(BAD) + 1} frames do not parse: {named}; {len(BAD) - K.LISTED} more")
+    assert checks["accounting"][0] and checks["keys_unique"][0]  # every record staged: none is skipped unseen
+    assert not any("SECRET" in r["detail"] for r in lake.checks)
+    assert K.load(jctx(2), topic, lake)[0] == C.EXIT_REFUSED  # and it blocks bronze, as a failed Avro batch does
+
+
+@pytest.mark.parametrize("staged", [None, '{"queryId": "q-2"}', '{"queryId": "q-1"} '])
+def test_a_payload_bronze_holds_other_than_its_value_fails_parses(staged):
+    """The stage's Spark SQL decoding a valid value to NULL, or to other text, never publishes."""
+    topic, lake = Topic(partitions=1), JsonLake()
+    jproduce(topic, 0, b'{"queryId": "q-1"}')
+    K.load(jctx(1), topic, lake)
+    lake.rows(BRONZE, "audit")[0]["payload"] = staged
+    assert jaudited(lake, 1)[1]["parses"] == (
+        False, f"1 of 1 frames do not parse: {TOPIC}/0 offset 0: bronze staged a payload other than its value")
+
+
+def test_utf8_is_the_strict_decoder_and_json_failure_passes_only_one_json_object():
+    assert K.utf8(b"\xe2\x98\x83") == "☃" and K.utf8(bytearray(b"{}")) == "{}"  # Spark hands a UDF bytearray
+    assert K.utf8(None) is None and K.utf8(b"\xe2\x98") is None and K.utf8(b"\xf4\x90\x80\x80") is None  # past U+10FFFF
+    assert K.json_failure(b'{"a": 1e400, "b": "\\ud800"}', '{"a": 1e400, "b": "\\ud800"}') is None  # RFC 8259's grammar
+    assert K.json_failure(b"\xef\xbb\xbf{}", "﻿{}") == "its value is not JSON"  # a BOM: not RFC 8259's text
+    assert K.json_failure(b'{"a": Infinity}', '{"a": Infinity}') == "its value is not JSON"
+    deep = "[" * 100000 + "]" * 100000
+    assert K.json_failure(deep.encode(), deep) == "its value is not JSON"  # RecursionError: fails, never raises
+
+
+def test_the_payload_sql_and_the_branch():
+    assert K.payload_sql() == (
+        "CASE WHEN encode(decode(`record_value`, 'UTF-8'), 'UTF-8') = `record_value` THEN decode(`record_value`, 'UTF-8') END")
+    with pytest.raises(ValueError):
+        K.payload_sql("record_value) OR (true")
+    assert K.is_json(JSON_PIPELINE) and not K.is_json(PIPELINE)
+    assert not K.is_json({"connector": {"kind": "kafka"}})  # no envelope: the Avro branch, as before
+
+
+def test_a_json_products_shells_never_need_a_registry():
+    source, lake = C.shells(None, JSON_PIPELINE)  # connector.py's dispatch: a JSON connector has no registry
+    assert isinstance(lake, K.SparkLanding) and lake.registry is None and source.brokers == "redpanda:9092"
+    assert C.shells(None, PIPELINE)[1].registry == "http://redpanda:8081"
+
+
+# --- set aside, not failed (B1-J4, I-3's note of 2026-11-30) ---------------------------------
+# A json connector declaring onMalformed set-aside (the governance telemetry products alone, by
+# k2gen) lands a malformed record, leaves it out of bronze as skipped, counts it and names it in
+# the passed parses row; every other check, and every other product, as above.
+
+ASIDE_PIPELINE = {**JSON_PIPELINE, "connector": {**JSON_PIPELINE["connector"], "onMalformed": "set-aside"}}
+
+
+def actx(n=0, accept=False):
+    return ctx(n, accept, ASIDE_PIPELINE)
+
+
+def aaudited(lake, n):
+    code, _ = K.audit(actx(n), None, lake)
+    return code, {r["check_name"]: (r["passed"], r["detail"]) for r in lake.checks[-len(K.CHECKS):]}
+
+
+@pytest.mark.parametrize("bad", BAD)
+def test_a_malformed_record_between_two_good_ones_is_landed_counted_and_left_out_of_bronze(bad, capsys):
+    value, why, _ = BAD[bad]
+    topic, lake = Topic(partitions=1), JsonLake()
+    jproduce(topic, 0, GOOD[0], value, GOOD[1])
+    code, result = K.load(actx(1), topic, lake)
+    assert code == C.EXIT_OK and (result["landed"], result["rows"], result["skipped"], result["setAside"]) == (3, 2, 1, 1)
+    assert offsets_of(lake.rows(LANDING)) == [(0, 0), (0, 1), (0, 2)]  # the evidence: every record landed
+    assert lake.rows(LANDING)[1]["record_value"] == value
+    assert [(r["kafka_offset"], r["payload"]) for r in lake.rows(BRONZE, "audit")] == [(0, GOOD[0].decode()), (2, GOOD[1].decode())]
+    props = newest_summary(lake, BRONZE, "audit")
+    assert O.decode(props[K.KAFKA_SKIPPED]) == {TOPIC: {0: 1}} and O.decode(props["k2.kafka-offsets"]) == {TOPIC: {0: 3}}
+    assert f"1 set aside, landed and not staged: {TOPIC}/0 offset 1: {why}" in capsys.readouterr().err
+    code, checks = aaudited(lake, 1)
+    assert code == C.EXIT_OK and checks == {
+        "accounting": (True, "2 staged + 1 skipped = 3 landed over 1 partitions"),
+        "parses": (True, f"2 frames parse; 1 set aside, landed and not staged: {TOPIC}/0 offset 1: {why}"),
+        "keys_unique": (True, "2 keys, each once, none on main")}
+    assert not any("SECRET" in r["detail"] for r in lake.checks)
+    lake.publish()
+    main, landing = lake.refs_[BRONZE]["main"], lake.refs_[LANDING]["main"]
+    code, again = K.load(actx(2), topic, lake)  # a rerun: nothing new, nothing read again, nothing set aside again
+    assert code == C.EXIT_OK and again["landed"] == 0 and "setAside" not in again
+    assert (lake.refs_[BRONZE]["main"], lake.refs_[LANDING]["main"]) == (main, landing)
+    assert offsets_of(lake.rows(BRONZE)) == [(0, 0), (0, 2)]
+
+
+@pytest.mark.parametrize("kill", ["after", "before"])
+def test_a_set_aside_batch_killed_before_or_after_its_landing_commit_resumes_exactly_once(kill):
+    topic, lake = Topic(partitions=2), JsonLake()
+    jproduce(topic, 0, GOOD[0], BAD["an array"][0], GOOD[1])
+    jproduce(topic, 1, None, GOOD[2])
+    if kill == "after":
+        K.land(actx(1), topic, lake)  # its landing commit made, never staged
+    jproduce(topic, 0, BAD["not UTF-8"][0], GOOD[2])  # killed before: nothing of run 1 landed at all
+    code, result = K.load(actx(2), topic, lake)
+    assert code == C.EXIT_OK and (result["rows"], result["setAside"]) == (4, 3)  # 7 records: 4 good, 3 not
+    assert result["landed"] == (2 if kill == "after" else 7)
+    assert offsets_of(lake.rows(LANDING)) == [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (1, 0), (1, 1)]  # no hole, once each
+    assert offsets_of(lake.rows(BRONZE, "audit")) == [(0, 0), (0, 2), (0, 4), (1, 1)]
+    code, checks = aaudited(lake, 2)
+    assert code == C.EXIT_OK and checks["accounting"] == (True, "4 staged + 3 skipped = 7 landed over 2 partitions")
+    assert checks["parses"][1].startswith("4 frames parse; 3 set aside, landed and not staged: "
+                                          f"{TOPIC}/0 offset 1: its value is an array, not a JSON object; "
+                                          f"{TOPIC}/0 offset 3: its value is not UTF-8; {TOPIC}/1 offset 0: its value is null")
+    lake.publish()
+    assert O.decode(newest_summary(lake, BRONZE)["k2.kafka-offsets"]) == {TOPIC: {0: 5, 1: 2}}  # through every record
+    assert K.load(actx(3), topic, lake)[1]["landed"] == 0 and offsets_of(lake.rows(BRONZE)) == [(0, 0), (0, 2), (0, 4), (1, 1)]
+
+
+def test_a_well_formed_record_the_stage_left_out_fails_parses_though_the_counts_balance(monkeypatch):
+    """The stage's own count says skipped, so accounting balances: only parses, reading each landing
+    record against bronze, can tell a good record was left out. It fails the batch."""
+    topic, lake = Topic(partitions=1), JsonLake()
+    jproduce(topic, 0, GOOD[0], GOOD[1])
+    monkeypatch.setattr(lake, "malformed_rows", lambda *a: [(0, 1, "a stage that is wrong")])
+    K.load(actx(1), topic, lake)
+    code, checks = aaudited(lake, 1)
+    assert code == C.EXIT_FAILED and checks["accounting"][0] and checks["keys_unique"][0]
+    assert checks["parses"] == (False, f"1 of 1 frames do not parse: {TOPIC}/0 offset 1: a well-formed record was not staged")
+
+
+def test_a_malformed_record_the_stage_kept_still_fails_parses(monkeypatch):
+    topic, lake = Topic(partitions=1), JsonLake()
+    jproduce(topic, 0, GOOD[0], b"[1]")
+    monkeypatch.setattr(lake, "malformed_rows", lambda *a: [])  # a stage that set nothing aside
+    K.load(actx(1), topic, lake)
+    assert aaudited(lake, 1)[1]["parses"] == (
+        False, f"1 of 2 frames do not parse: {TOPIC}/0 offset 1: its value is an array, not a JSON object")
+
+
+def test_a_hole_a_repeat_or_a_lost_row_is_never_set_aside():
+    topic, lake = Topic(partitions=1), JsonLake()
+    jproduce(topic, 0, GOOD[0], b"nope", GOOD[1])
+    K.load(actx(1), topic, lake)
+    landing = lake.snaps[lake.refs_[LANDING]["main"]]["rows"]
+    landing[2] = {**landing[1]}  # offset 2 gone from the landing, offset 1 twice
+    assert aaudited(lake, 1)[1]["accounting"][0] is False
+    landing[2] = {**landing[1], "kafka_offset": 2, "record_value": GOOD[1]}  # restored
+    rows = lake.snaps[lake.refs_[BRONZE]["audit"]]["rows"]
+    rows.append({**rows[0]})  # a key twice in bronze
+    code, checks = aaudited(lake, 1)
+    assert code == C.EXIT_FAILED and checks["keys_unique"][0] is False
+    rows.pop()
+    rows.pop()  # a good row lost from bronze: one fewer staged than the commit says
+    assert aaudited(lake, 1)[1]["accounting"][0] is False
+
+
+def test_set_aside_is_json_and_declared_only_and_fail_mode_results_are_as_before():
+    assert K.sets_aside(ASIDE_PIPELINE) and not K.sets_aside(JSON_PIPELINE)
+    assert not K.sets_aside({**JSON_PIPELINE, "connector": {**JSON_PIPELINE["connector"], "onMalformed": "fail"}})
+    assert not K.sets_aside({**PIPELINE, "connector": {**PIPELINE["connector"], "onMalformed": "set-aside"}})  # Avro: never
+    topic, lake = Topic(partitions=1), JsonLake()
+    jproduce(topic, 0, GOOD[0], b"[1]")
+    code, result = K.load(jctx(1), topic, lake)  # fail, the default: staged, and parses fails it
+    assert code == C.EXIT_OK and "setAside" not in result and result["rows"] == 2
+    assert jaudited(lake, 1)[0] == C.EXIT_FAILED
+    assert K.malformed(GOOD[0]) is None and K.malformed(None) == "its value is null"
+    assert K.set_aside_note(TOPIC, 12, [(0, 1, "x")]) == f"12 set aside, landed and not staged: {TOPIC}/0 offset 1: x; 11 more"
+
+
+def test_a_set_aside_batch_names_at_most_listed_records_and_counts_the_rest():
+    topic, lake = Topic(partitions=1), JsonLake()
+    jproduce(topic, 0, GOOD[0], *[b"[]"] * (K.LISTED + 2))
+    assert K.load(actx(1), topic, lake)[1]["setAside"] == K.LISTED + 2
+    passed, detail = aaudited(lake, 1)[1]["parses"]
+    assert passed and detail.count(" offset ") == K.LISTED and detail.endswith("; 2 more") and len(detail) <= K.DETAIL_MAX

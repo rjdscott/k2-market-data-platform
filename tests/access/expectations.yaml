@@ -21,13 +21,13 @@ expectations:
   # Readers see the tagged rows only, each with its role's policy.
   - principal: p.canary-full
     table: governance.access_canary.events
-    via: [sql]
+    via: [sql, rest]
     visible: [id, region, note, event_ts]
     mustNotAppear: "id NOT IN (1, 2, 3, 4, 5)"
     mustAppear: {where: "id IN (1, 2, 3, 4, 5)", minRows: 5}
   - principal: p.canary-delayed
     table: governance.access_canary.events
-    via: [sql]
+    via: [sql, rest]
     visible: [id, region, note, event_ts]
     masked: [note]
     minRowAgeMinutes: 20
@@ -35,7 +35,7 @@ expectations:
     mustAppear: {where: "id IN (1, 2, 4)", minRows: 3}
   - principal: p.canary-scoped
     table: governance.access_canary.events
-    via: [sql]
+    via: [sql, rest]
     visible: [id, region, note, event_ts]
     mustNotAppear: "id NOT IN (1, 2, 3)"
     mustAppear: {where: "id IN (1, 2, 3)", minRows: 3}
@@ -77,9 +77,44 @@ expectations:
   # A reader sees the view's columns, never how it is built.
   - {principal: p.canary-full, sql: "SHOW CREATE VIEW governance.access_canary.events", expect: denied}
 
-  # No time travel on the view (h1.09) and no statistics for readers (h1.20, h1.23, h1.24).
+  # No time travel through a view, the reader view or a day slot's (h1.09): a past day is a slot
+  # view of its own over a tag of its own (I-9), never a version of a view. And no statistics for
+  # readers (h1.20, h1.23, h1.24).
   - {principal: p.canary-full, sql: "SELECT * FROM governance.access_canary.events FOR VERSION AS OF 1", expect: error}
   - {principal: p.canary-full, sql: "SELECT * FROM governance.access_canary.events FOR TIMESTAMP AS OF current_timestamp - INTERVAL '1' SECOND", expect: error}
+  - {principal: p.canary-full, sql: "SELECT * FROM governance.access_canary.events__asof_newest FOR VERSION AS OF 1", expect: error}
+  - {principal: p.canary-full, sql: "SELECT * FROM governance.access_canary.events__asof_newest FOR TIMESTAMP AS OF current_timestamp - INTERVAL '1' SECOND", expect: error}
+  # The newest day slot's view (I-9): `__asof_newest` and `'asof_newest'` stand for the slot of the
+  # newest marker the canary's base holds within eight days, which access-verify resolves at each run
+  # (model.SLOT_NEWEST), so these rows hold on any day, on the stack from the canary's first publish
+  # after a deploy. Read by each reader under the reader
+  # view's policy as it stands at the read: whatever day the slot holds, the full reader the seed's
+  # five rows, the scoped reader the north ones, the delayed reader at least the three a build makes
+  # twenty minutes old or more (the slot's other two are as old as the slot) with note masked and
+  # none younger than the delay. Its base by the slot's tag is refused as by `audited`, and the
+  # slot view as every view to the pipeline's operator.
+  - principal: p.canary-full
+    table: governance.access_canary.events__asof_newest
+    via: [sql]
+    visible: [id, region, note, event_ts]
+    mustNotAppear: "id NOT IN (1, 2, 3, 4, 5)"
+    mustAppear: {where: "id IN (1, 2, 3, 4, 5)", minRows: 5}
+  - principal: p.canary-delayed
+    table: governance.access_canary.events__asof_newest
+    via: [sql]
+    visible: [id, region, note, event_ts]
+    masked: [note]
+    minRowAgeMinutes: 20
+    mustNotAppear: "id NOT IN (1, 2, 3, 4, 5)"
+    mustAppear: {where: "id IN (1, 2, 4)", minRows: 3}
+  - principal: p.canary-scoped
+    table: governance.access_canary.events__asof_newest
+    via: [sql]
+    visible: [id, region, note, event_ts]
+    mustNotAppear: "id NOT IN (1, 2, 3)"
+    mustAppear: {where: "id IN (1, 2, 3)", minRows: 3}
+  - {principal: p.canary-full, sql: "SELECT * FROM governance.access_canary__base.events FOR VERSION AS OF 'asof_newest'", expect: denied}
+  - {principal: svc.platform, table: governance.access_canary.events__asof_newest, denied: true}
   - {principal: p.canary-full, sql: "SHOW STATS FOR governance.access_canary.events", expect: noBounds}
   - {principal: p.canary-delayed, sql: "SET SESSION governance.statistics_enabled = true", expect: denied}
   - {principal: p.canary-delayed, sql: "SELECT count(*) FROM governance.access_canary.events", session: {governance.statistics_enabled: "true"}, expect: denied}
@@ -137,6 +172,44 @@ expectations:
   - {principal: p.canary-full, table: lake.currency_master.landing_files, denied: true}  # the product's landing
   - {principal: p.canary-full, table: governance.quality_results.test_results, denied: true}  # reader view, no role offered (svc.catalog's by rule)
   - {principal: p.canary-full, table: governance.quality_results__base.test_results, denied: true}  # base (ADR-061)
+  # governance.query-usage (B1-U4, I-2): platform-team only, no grant. svc.catalog (the site's counts)
+  # and svc.platform (deploy's retirement preflight, I-7) read the reader view by rule; every reader,
+  # k2-api and a partner are refused it, and everyone is refused the base through the reader catalog,
+  # bronze and the landing.
+  - {principal: p.canary-full, table: governance.query_usage.query_usage, denied: true}  # reader view, no role offered
+  - {principal: p.canary-full, table: governance.query_usage__base.query_usage, denied: true}  # base (ADR-061)
+  - {principal: p.canary-full, table: lake.query_usage.bronze_query_event, denied: true}  # bronze, which offers no role
+  - {principal: p.canary-full, table: lake.query_usage.landing, denied: true}  # the product's landing
+  - {principal: svc.catalog, sql: "SELECT count(*) FROM governance.query_usage.query_usage", expect: ok}  # counts on the site (W2-5b)
+  - {principal: svc.platform, sql: "SELECT count(*) FROM governance.query_usage.query_usage", expect: ok}  # deploy's preflight (I-7)
+  - {principal: svc.catalog, table: governance.query_usage__base.query_usage, denied: true}  # the view alone
+  - {principal: svc.catalog, table: lake.query_usage.bronze_query_event, denied: true}  # bronze, by a principal the lake catalog lets in
+  - {principal: svc.catalog, table: lake.query_usage.landing, denied: true}  # and the landing
+  - {principal: svc.platform, table: governance.query_usage__base.query_usage, denied: true}  # the base through the reader catalog
+  - {principal: svc.platform, table: lake.query_usage.bronze_query_event, denied: true}
+  - {principal: svc.api, table: governance.query_usage.query_usage, denied: true}  # k2-api serves no governance row
+  - {principal: svc.partner-dashboard, table: governance.query_usage.query_usage, denied: true}  # a partner
+  # Pinned as the rules are, which I-2's text is not: svc.platform's table maintenance (SELECT on
+  # every base namespace through <domain>_build, which Iceberg's expiry and compaction read through)
+  # reaches this base too. Its build-catalog read is the operator's, as it is for every product's base.
+  - {principal: svc.platform, sql: "SELECT count(*) FROM governance_build.query_usage__base.query_usage", expect: ok}
+  # governance.lineage-events (B1-L8, I-4): svc.catalog alone reads the reader view; everyone else,
+  # svc.platform included, is refused it, and everyone the base through the reader catalog, bronze
+  # and the landing.
+  - {principal: p.canary-full, table: governance.lineage_events.run_event, denied: true}  # reader view, no role offered
+  - {principal: p.canary-full, table: governance.lineage_events__base.run_event, denied: true}  # base (ADR-061)
+  - {principal: p.canary-full, table: lake.lineage_events.bronze_run_event, denied: true}  # bronze, which offers no role
+  - {principal: p.canary-full, table: lake.lineage_events.landing, denied: true}  # the product's landing
+  - {principal: svc.catalog, sql: "SELECT count(*) FROM governance.lineage_events.run_event", expect: ok}  # the run facts (I-4)
+  - {principal: svc.platform, table: governance.lineage_events.run_event, denied: true}  # I-4: svc.catalog alone
+  - {principal: svc.catalog, table: governance.lineage_events__base.run_event, denied: true}
+  - {principal: svc.catalog, table: lake.lineage_events.bronze_run_event, denied: true}
+  - {principal: svc.catalog, table: lake.lineage_events.landing, denied: true}
+  - {principal: svc.platform, table: governance.lineage_events__base.run_event, denied: true}  # the base through the reader catalog
+  - {principal: svc.api, table: governance.lineage_events.run_event, denied: true}  # k2-api serves no governance row
+  # Pinned as the rules are, which I-4's text is not: svc.platform's table maintenance reaches the
+  # base through governance_build, as above.
+  - {principal: svc.platform, sql: "SELECT count(*) FROM governance_build.lineage_events__base.run_event", expect: ok}
   # fx-reference.ecb-fx-rates (step W2-9): p.analyst-a holds full_reader, offered by gold alone
   # with no policy, so it reads gold's reader view whole and nothing else of the product. The read
   # row asserts columns, not rows (no mustAppear): a lab lake may hold no ECB rows yet.
@@ -185,8 +258,8 @@ expectations:
   - {principal: p.canary-full, table: market_analytics.candles__base.ohlcv_1d, denied: true}  # no grant yet: nobody holds a role on it
   - {principal: p.canary-full, table: market_analytics.candles_eur.ohlcv_1d_eur, denied: true}  # no grant yet: nobody holds a role on it
   - {principal: p.canary-full, table: market_analytics.candles_eur__base.ohlcv_1d_eur, denied: true}  # no grant yet: nobody holds a role on it
-  - {principal: p.canary-full, table: fx_reference.fx_crosses.fx_rates_daily, denied: true}  # no grant yet: nobody holds a role on it
-  - {principal: p.canary-full, table: fx_reference.fx_crosses__base.fx_rates_daily, denied: true}  # no grant yet: nobody holds a role on it
+  - {principal: p.canary-full, table: fx_reference.fx_crosses.fx_rates_daily, denied: true}  # a non-holder is refused the crosses
+  - {principal: p.canary-full, table: fx_reference.fx_crosses__base.fx_rates_daily, denied: true}  # and their base
   # svc.partner-dashboard (plan 004) holds no role until the owner records Kraken's terms, so it is
   # refused everything. These denials stay true once it holds delayed_reader on silver_trade, and
   # are the ones k2gen check then asks of a holder: the base, the held table, bronze, the landing;
@@ -229,8 +302,13 @@ expectations:
   - {principal: dbt_candles, sql: "INSERT INTO market_analytics_build.canonical_trades__base.trades SELECT * FROM market_analytics.canonical_trades__base.trades WHERE false", expect: denied}  # nor writes its input
   # Phase 005's two products, by principals the catalog rules let in, so the table rules decide
   # (review A-M1, owner 2026-11-29): the canary's rows above are refused at the catalog.
-  - {principal: p.analyst-a, table: fx_reference.fx_crosses.fx_rates_daily, denied: true}  # holds the ECB input's role, not this product's
-  - {principal: p.analyst-a, table: fx_reference.fx_crosses__base.fx_rates_daily, denied: true}  # nor its base
+  # fx-reference.fx-crosses (B1-A2): p.analyst-a holds full_reader, offered by fx_rates_daily with no
+  # policy, after the owner recorded the ECB's terms against the product with its modification
+  # stated. The read asserts columns, not rows: a lab lake may hold no crosses yet.
+  - {principal: p.analyst-a, table: fx_reference.fx_crosses.fx_rates_daily, via: [sql, rest], visible: [rate_date, base_currency, quote_currency, rate, is_carried, carried_days, rate_available_at]}  # every column
+  - {principal: p.analyst-a, table: fx_reference.fx_crosses__base.fx_rates_daily, denied: true}  # the base (ADR-061), even to the holder
+  - {principal: p.analyst-a, table: "fx_reference.fx_crosses__base.fx_rates_daily$files", denied: true}  # metadata table: paths, column bounds
+  - {principal: p.analyst-a, sql: "SELECT * FROM fx_reference.fx_crosses__base.fx_rates_daily FOR VERSION AS OF 'audited'", expect: denied}  # the base by its tag
   - {principal: dbt_candles, table: market_analytics.candles_eur.ohlcv_1d_eur, denied: true}  # another product's builder, in the same catalog
   - {principal: dbt_candles, table: market_analytics.candles_eur__base.ohlcv_1d_eur, denied: true}  # nor its base
   - {principal: dbt_candles_eur, sql: "SELECT count(*) FROM market_analytics.candles__base.ohlcv_1d", expect: ok}  # its input port

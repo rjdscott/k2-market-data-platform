@@ -11,12 +11,12 @@
       "allow": "all"
     },
     {
-      "user": "pub_access_canary|pub_quality_results",
+      "user": "pub_access_canary|pub_lineage_events|pub_quality_results|pub_query_usage",
       "catalog": "governance",
       "allow": "all"
     },
     {
-      "user": "dbt_access_canary|dbt_quality_results|pub_access_canary|pub_quality_results|svc\\.operator|svc\\.platform|svc\\.runs",
+      "user": "dbt_access_canary|dbt_lineage_events|dbt_quality_results|dbt_query_usage|pub_access_canary|pub_lineage_events|pub_quality_results|pub_query_usage|svc\\.operator|svc\\.platform|svc\\.runs",
       "catalog": "governance_build",
       "allow": "all"
     },
@@ -61,7 +61,7 @@
       "allow": "read-only"
     },
     {
-      "user": "dbt_currency_master|dbt_ecb_fx_rates|dbt_kraken_instruments|dbt_kraken_trades|svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
+      "user": "dbt_currency_master|dbt_ecb_fx_rates|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_query_usage|svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
       "catalog": "lake",
       "allow": "read-only"
     },
@@ -81,7 +81,7 @@
       "allow": "read-only"
     },
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master|svc\\.platform",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master|svc\\.platform",
       "catalog": "system",
       "allow": "read-only"
     },
@@ -158,6 +158,18 @@
       "owner": true
     },
     {
+      "user": "dbt_lineage_events",
+      "catalog": "governance_build",
+      "schema": "lineage_events__base",
+      "owner": true
+    },
+    {
+      "user": "pub_lineage_events",
+      "catalog": "governance_build",
+      "schema": "lineage_events",
+      "owner": true
+    },
+    {
       "user": "dbt_quality_results",
       "catalog": "governance_build",
       "schema": "quality_results__base",
@@ -167,6 +179,18 @@
       "user": "pub_quality_results",
       "catalog": "governance_build",
       "schema": "quality_results",
+      "owner": true
+    },
+    {
+      "user": "dbt_query_usage",
+      "catalog": "governance_build",
+      "schema": "query_usage__base",
+      "owner": true
+    },
+    {
+      "user": "pub_query_usage",
+      "catalog": "governance_build",
+      "schema": "query_usage",
       "owner": true
     },
     {
@@ -291,7 +315,7 @@
     {
       "user": "svc\\.platform",
       "catalog": "governance_build",
-      "schema": "access_canary__base|quality_results__base",
+      "schema": "access_canary__base|lineage_events__base|quality_results__base|query_usage__base",
       "privileges": [
         "SELECT"
       ]
@@ -321,7 +345,7 @@
       ]
     },
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master",
       "catalog": "system",
       "schema": "metadata",
       "table": "analyze_properties|catalogs|column_properties|materialized_view_properties|materialized_views|schema_properties|table_comments|table_properties",
@@ -389,6 +413,86 @@
     },
     {
       "user": "pub_ecb_fx_rates",
+      "catalog": "fx_reference_build",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_0|silver_rates__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_ecb_fx_rates",
+      "catalog": "fx_reference_build",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_1|silver_rates__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_ecb_fx_rates",
+      "catalog": "fx_reference_build",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_2|silver_rates__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_ecb_fx_rates",
+      "catalog": "fx_reference_build",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_3|silver_rates__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_ecb_fx_rates",
+      "catalog": "fx_reference_build",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_4|silver_rates__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_ecb_fx_rates",
+      "catalog": "fx_reference_build",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_5|silver_rates__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_ecb_fx_rates",
+      "catalog": "fx_reference_build",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_6|silver_rates__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_ecb_fx_rates",
+      "catalog": "fx_reference_build",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_7|silver_rates__asof_7",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_ecb_fx_rates",
       "catalog": "fx_reference",
       "schema": "ecb_fx_rates__base",
       "table": "gold_eur_rates_daily|gold_eur_rates_daily\\$refs|silver_rates|silver_rates\\$refs",
@@ -430,6 +534,86 @@
     },
     {
       "user": "pub_fx_crosses",
+      "catalog": "fx_reference_build",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_fx_crosses",
+      "catalog": "fx_reference_build",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_fx_crosses",
+      "catalog": "fx_reference_build",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_fx_crosses",
+      "catalog": "fx_reference_build",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_fx_crosses",
+      "catalog": "fx_reference_build",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_fx_crosses",
+      "catalog": "fx_reference_build",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_fx_crosses",
+      "catalog": "fx_reference_build",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_fx_crosses",
+      "catalog": "fx_reference_build",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_7",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_fx_crosses",
       "catalog": "fx_reference",
       "schema": "fx_crosses__base",
       "table": "fx_rates_daily|fx_rates_daily\\$refs",
@@ -462,9 +646,210 @@
     },
     {
       "user": "pub_access_canary",
+      "catalog": "governance_build",
+      "schema": "access_canary",
+      "table": "events__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_access_canary",
+      "catalog": "governance_build",
+      "schema": "access_canary",
+      "table": "events__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_access_canary",
+      "catalog": "governance_build",
+      "schema": "access_canary",
+      "table": "events__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_access_canary",
+      "catalog": "governance_build",
+      "schema": "access_canary",
+      "table": "events__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_access_canary",
+      "catalog": "governance_build",
+      "schema": "access_canary",
+      "table": "events__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_access_canary",
+      "catalog": "governance_build",
+      "schema": "access_canary",
+      "table": "events__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_access_canary",
+      "catalog": "governance_build",
+      "schema": "access_canary",
+      "table": "events__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_access_canary",
+      "catalog": "governance_build",
+      "schema": "access_canary",
+      "table": "events__asof_7",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_access_canary",
       "catalog": "governance",
       "schema": "access_canary__base",
       "table": "events|events\\$refs",
+      "privileges": [
+        "SELECT",
+        "GRANT_SELECT"
+      ]
+    },
+    {
+      "user": "dbt_lineage_events",
+      "catalog": "governance_build",
+      "schema": "lineage_events__base",
+      "privileges": [
+        "SELECT",
+        "INSERT",
+        "DELETE",
+        "UPDATE",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "dbt_lineage_events",
+      "catalog": "lake",
+      "schema": "lineage_events",
+      "table": "bronze_run_event",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "pub_lineage_events",
+      "catalog": "governance_build",
+      "schema": "lineage_events",
+      "table": "run_event",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_lineage_events",
+      "catalog": "governance_build",
+      "schema": "lineage_events",
+      "table": "run_event__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_lineage_events",
+      "catalog": "governance_build",
+      "schema": "lineage_events",
+      "table": "run_event__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_lineage_events",
+      "catalog": "governance_build",
+      "schema": "lineage_events",
+      "table": "run_event__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_lineage_events",
+      "catalog": "governance_build",
+      "schema": "lineage_events",
+      "table": "run_event__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_lineage_events",
+      "catalog": "governance_build",
+      "schema": "lineage_events",
+      "table": "run_event__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_lineage_events",
+      "catalog": "governance_build",
+      "schema": "lineage_events",
+      "table": "run_event__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_lineage_events",
+      "catalog": "governance_build",
+      "schema": "lineage_events",
+      "table": "run_event__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_lineage_events",
+      "catalog": "governance_build",
+      "schema": "lineage_events",
+      "table": "run_event__asof_7",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_lineage_events",
+      "catalog": "governance",
+      "schema": "lineage_events__base",
+      "table": "run_event|run_event\\$refs",
       "privileges": [
         "SELECT",
         "GRANT_SELECT"
@@ -512,7 +897,25 @@
     {
       "user": "dbt_quality_results",
       "catalog": "governance",
+      "schema": "lineage_events__base",
+      "table": "dq_test_results",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "dbt_quality_results",
+      "catalog": "governance",
       "schema": "quality_results__base",
+      "table": "dq_test_results",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "dbt_quality_results",
+      "catalog": "governance",
+      "schema": "query_usage__base",
       "table": "dq_test_results",
       "privileges": [
         "SELECT"
@@ -602,9 +1005,210 @@
     },
     {
       "user": "pub_quality_results",
+      "catalog": "governance_build",
+      "schema": "quality_results",
+      "table": "test_results__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_quality_results",
+      "catalog": "governance_build",
+      "schema": "quality_results",
+      "table": "test_results__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_quality_results",
+      "catalog": "governance_build",
+      "schema": "quality_results",
+      "table": "test_results__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_quality_results",
+      "catalog": "governance_build",
+      "schema": "quality_results",
+      "table": "test_results__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_quality_results",
+      "catalog": "governance_build",
+      "schema": "quality_results",
+      "table": "test_results__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_quality_results",
+      "catalog": "governance_build",
+      "schema": "quality_results",
+      "table": "test_results__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_quality_results",
+      "catalog": "governance_build",
+      "schema": "quality_results",
+      "table": "test_results__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_quality_results",
+      "catalog": "governance_build",
+      "schema": "quality_results",
+      "table": "test_results__asof_7",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_quality_results",
       "catalog": "governance",
       "schema": "quality_results__base",
       "table": "test_results|test_results\\$refs",
+      "privileges": [
+        "SELECT",
+        "GRANT_SELECT"
+      ]
+    },
+    {
+      "user": "dbt_query_usage",
+      "catalog": "governance_build",
+      "schema": "query_usage__base",
+      "privileges": [
+        "SELECT",
+        "INSERT",
+        "DELETE",
+        "UPDATE",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "dbt_query_usage",
+      "catalog": "lake",
+      "schema": "query_usage",
+      "table": "bronze_query_event",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "pub_query_usage",
+      "catalog": "governance_build",
+      "schema": "query_usage",
+      "table": "query_usage",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_query_usage",
+      "catalog": "governance_build",
+      "schema": "query_usage",
+      "table": "query_usage__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_query_usage",
+      "catalog": "governance_build",
+      "schema": "query_usage",
+      "table": "query_usage__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_query_usage",
+      "catalog": "governance_build",
+      "schema": "query_usage",
+      "table": "query_usage__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_query_usage",
+      "catalog": "governance_build",
+      "schema": "query_usage",
+      "table": "query_usage__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_query_usage",
+      "catalog": "governance_build",
+      "schema": "query_usage",
+      "table": "query_usage__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_query_usage",
+      "catalog": "governance_build",
+      "schema": "query_usage",
+      "table": "query_usage__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_query_usage",
+      "catalog": "governance_build",
+      "schema": "query_usage",
+      "table": "query_usage__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_query_usage",
+      "catalog": "governance_build",
+      "schema": "query_usage",
+      "table": "query_usage__asof_7",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_query_usage",
+      "catalog": "governance",
+      "schema": "query_usage__base",
+      "table": "query_usage|query_usage\\$refs",
       "privileges": [
         "SELECT",
         "GRANT_SELECT"
@@ -636,6 +1240,86 @@
       "catalog": "market_analytics_build",
       "schema": "candles",
       "table": "ohlcv_1d|ohlcv_1h|ohlcv_1m|ohlcv_5m",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles",
+      "catalog": "market_analytics_build",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_0|ohlcv_1h__asof_0|ohlcv_1m__asof_0|ohlcv_5m__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles",
+      "catalog": "market_analytics_build",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_1|ohlcv_1h__asof_1|ohlcv_1m__asof_1|ohlcv_5m__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles",
+      "catalog": "market_analytics_build",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_2|ohlcv_1h__asof_2|ohlcv_1m__asof_2|ohlcv_5m__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles",
+      "catalog": "market_analytics_build",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_3|ohlcv_1h__asof_3|ohlcv_1m__asof_3|ohlcv_5m__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles",
+      "catalog": "market_analytics_build",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_4|ohlcv_1h__asof_4|ohlcv_1m__asof_4|ohlcv_5m__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles",
+      "catalog": "market_analytics_build",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_5|ohlcv_1h__asof_5|ohlcv_1m__asof_5|ohlcv_5m__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles",
+      "catalog": "market_analytics_build",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_6|ohlcv_1h__asof_6|ohlcv_1m__asof_6|ohlcv_5m__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles",
+      "catalog": "market_analytics_build",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_7|ohlcv_1h__asof_7|ohlcv_1m__asof_7|ohlcv_5m__asof_7",
       "privileges": [
         "SELECT",
         "OWNERSHIP"
@@ -711,6 +1395,86 @@
     },
     {
       "user": "pub_candles_eur",
+      "catalog": "market_analytics_build",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles_eur",
+      "catalog": "market_analytics_build",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles_eur",
+      "catalog": "market_analytics_build",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles_eur",
+      "catalog": "market_analytics_build",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles_eur",
+      "catalog": "market_analytics_build",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles_eur",
+      "catalog": "market_analytics_build",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles_eur",
+      "catalog": "market_analytics_build",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles_eur",
+      "catalog": "market_analytics_build",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_7",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_candles_eur",
       "catalog": "market_analytics",
       "schema": "candles_eur__base",
       "table": "ohlcv_1d_eur|ohlcv_1d_eur\\$refs",
@@ -752,6 +1516,86 @@
     },
     {
       "user": "pub_canonical_trades",
+      "catalog": "market_analytics_build",
+      "schema": "canonical_trades",
+      "table": "trades__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_canonical_trades",
+      "catalog": "market_analytics_build",
+      "schema": "canonical_trades",
+      "table": "trades__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_canonical_trades",
+      "catalog": "market_analytics_build",
+      "schema": "canonical_trades",
+      "table": "trades__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_canonical_trades",
+      "catalog": "market_analytics_build",
+      "schema": "canonical_trades",
+      "table": "trades__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_canonical_trades",
+      "catalog": "market_analytics_build",
+      "schema": "canonical_trades",
+      "table": "trades__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_canonical_trades",
+      "catalog": "market_analytics_build",
+      "schema": "canonical_trades",
+      "table": "trades__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_canonical_trades",
+      "catalog": "market_analytics_build",
+      "schema": "canonical_trades",
+      "table": "trades__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_canonical_trades",
+      "catalog": "market_analytics_build",
+      "schema": "canonical_trades",
+      "table": "trades__asof_7",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_canonical_trades",
       "catalog": "market_analytics",
       "schema": "canonical_trades__base",
       "table": "trades|trades\\$refs",
@@ -786,6 +1630,86 @@
       "catalog": "market_capture_build",
       "schema": "kraken_instruments",
       "table": "silver_listing",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_instruments",
+      "catalog": "market_capture_build",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_instruments",
+      "catalog": "market_capture_build",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_instruments",
+      "catalog": "market_capture_build",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_instruments",
+      "catalog": "market_capture_build",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_instruments",
+      "catalog": "market_capture_build",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_instruments",
+      "catalog": "market_capture_build",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_instruments",
+      "catalog": "market_capture_build",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_instruments",
+      "catalog": "market_capture_build",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_7",
       "privileges": [
         "SELECT",
         "OWNERSHIP"
@@ -843,6 +1767,86 @@
     },
     {
       "user": "pub_kraken_trades",
+      "catalog": "market_capture_build",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_0|silver_trade_rejected__asof_0|silver_trade_unresolved__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_trades",
+      "catalog": "market_capture_build",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_1|silver_trade_rejected__asof_1|silver_trade_unresolved__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_trades",
+      "catalog": "market_capture_build",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_2|silver_trade_rejected__asof_2|silver_trade_unresolved__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_trades",
+      "catalog": "market_capture_build",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_3|silver_trade_rejected__asof_3|silver_trade_unresolved__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_trades",
+      "catalog": "market_capture_build",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_4|silver_trade_rejected__asof_4|silver_trade_unresolved__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_trades",
+      "catalog": "market_capture_build",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_5|silver_trade_rejected__asof_5|silver_trade_unresolved__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_trades",
+      "catalog": "market_capture_build",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_6|silver_trade_rejected__asof_6|silver_trade_unresolved__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_trades",
+      "catalog": "market_capture_build",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_7|silver_trade_rejected__asof_7|silver_trade_unresolved__asof_7",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_kraken_trades",
       "catalog": "market_capture",
       "schema": "kraken_trades__base",
       "table": "silver_trade|silver_trade\\$refs|silver_trade_rejected|silver_trade_rejected\\$refs|silver_trade_unresolved|silver_trade_unresolved\\$refs",
@@ -868,6 +1872,86 @@
       "catalog": "reference_data_build",
       "schema": "calendars",
       "table": "target_days",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_calendars",
+      "catalog": "reference_data_build",
+      "schema": "calendars",
+      "table": "target_days__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_calendars",
+      "catalog": "reference_data_build",
+      "schema": "calendars",
+      "table": "target_days__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_calendars",
+      "catalog": "reference_data_build",
+      "schema": "calendars",
+      "table": "target_days__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_calendars",
+      "catalog": "reference_data_build",
+      "schema": "calendars",
+      "table": "target_days__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_calendars",
+      "catalog": "reference_data_build",
+      "schema": "calendars",
+      "table": "target_days__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_calendars",
+      "catalog": "reference_data_build",
+      "schema": "calendars",
+      "table": "target_days__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_calendars",
+      "catalog": "reference_data_build",
+      "schema": "calendars",
+      "table": "target_days__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_calendars",
+      "catalog": "reference_data_build",
+      "schema": "calendars",
+      "table": "target_days__asof_7",
       "privileges": [
         "SELECT",
         "OWNERSHIP"
@@ -909,6 +1993,86 @@
       "catalog": "reference_data_build",
       "schema": "currency_master",
       "table": "currency",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_currency_master",
+      "catalog": "reference_data_build",
+      "schema": "currency_master",
+      "table": "currency__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_currency_master",
+      "catalog": "reference_data_build",
+      "schema": "currency_master",
+      "table": "currency__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_currency_master",
+      "catalog": "reference_data_build",
+      "schema": "currency_master",
+      "table": "currency__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_currency_master",
+      "catalog": "reference_data_build",
+      "schema": "currency_master",
+      "table": "currency__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_currency_master",
+      "catalog": "reference_data_build",
+      "schema": "currency_master",
+      "table": "currency__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_currency_master",
+      "catalog": "reference_data_build",
+      "schema": "currency_master",
+      "table": "currency__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_currency_master",
+      "catalog": "reference_data_build",
+      "schema": "currency_master",
+      "table": "currency__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_currency_master",
+      "catalog": "reference_data_build",
+      "schema": "currency_master",
+      "table": "currency__asof_7",
       "privileges": [
         "SELECT",
         "OWNERSHIP"
@@ -959,6 +2123,86 @@
       "catalog": "reference_data_build",
       "schema": "security_master",
       "table": "asset|instrument|venue_symbol|venue_symbol_claim|venue_symbol_held",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_security_master",
+      "catalog": "reference_data_build",
+      "schema": "security_master",
+      "table": "asset__asof_0|instrument__asof_0|venue_symbol__asof_0|venue_symbol_claim__asof_0|venue_symbol_held__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_security_master",
+      "catalog": "reference_data_build",
+      "schema": "security_master",
+      "table": "asset__asof_1|instrument__asof_1|venue_symbol__asof_1|venue_symbol_claim__asof_1|venue_symbol_held__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_security_master",
+      "catalog": "reference_data_build",
+      "schema": "security_master",
+      "table": "asset__asof_2|instrument__asof_2|venue_symbol__asof_2|venue_symbol_claim__asof_2|venue_symbol_held__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_security_master",
+      "catalog": "reference_data_build",
+      "schema": "security_master",
+      "table": "asset__asof_3|instrument__asof_3|venue_symbol__asof_3|venue_symbol_claim__asof_3|venue_symbol_held__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_security_master",
+      "catalog": "reference_data_build",
+      "schema": "security_master",
+      "table": "asset__asof_4|instrument__asof_4|venue_symbol__asof_4|venue_symbol_claim__asof_4|venue_symbol_held__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_security_master",
+      "catalog": "reference_data_build",
+      "schema": "security_master",
+      "table": "asset__asof_5|instrument__asof_5|venue_symbol__asof_5|venue_symbol_claim__asof_5|venue_symbol_held__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_security_master",
+      "catalog": "reference_data_build",
+      "schema": "security_master",
+      "table": "asset__asof_6|instrument__asof_6|venue_symbol__asof_6|venue_symbol_claim__asof_6|venue_symbol_held__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_security_master",
+      "catalog": "reference_data_build",
+      "schema": "security_master",
+      "table": "asset__asof_7|instrument__asof_7|venue_symbol__asof_7|venue_symbol_claim__asof_7|venue_symbol_held__asof_7",
       "privileges": [
         "SELECT",
         "OWNERSHIP"
@@ -1034,8 +2278,242 @@
     {
       "user": "svc\\.catalog",
       "catalog": "governance",
+      "schema": "lineage_events",
+      "table": "run_event",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "lineage_events",
+      "table": "run_event__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "lineage_events",
+      "table": "run_event__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "lineage_events",
+      "table": "run_event__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "lineage_events",
+      "table": "run_event__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "lineage_events",
+      "table": "run_event__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "lineage_events",
+      "table": "run_event__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "lineage_events",
+      "table": "run_event__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "lineage_events",
+      "table": "run_event__asof_7",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
       "schema": "quality_results",
       "table": "test_results",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "quality_results",
+      "table": "test_results__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "quality_results",
+      "table": "test_results__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "quality_results",
+      "table": "test_results__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "quality_results",
+      "table": "test_results__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "quality_results",
+      "table": "test_results__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "quality_results",
+      "table": "test_results__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "quality_results",
+      "table": "test_results__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
+      "schema": "quality_results",
+      "table": "test_results__asof_7",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog|svc\\.platform",
+      "catalog": "governance",
+      "schema": "query_usage",
+      "table": "query_usage",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog|svc\\.platform",
+      "catalog": "governance",
+      "schema": "query_usage",
+      "table": "query_usage__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog|svc\\.platform",
+      "catalog": "governance",
+      "schema": "query_usage",
+      "table": "query_usage__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog|svc\\.platform",
+      "catalog": "governance",
+      "schema": "query_usage",
+      "table": "query_usage__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog|svc\\.platform",
+      "catalog": "governance",
+      "schema": "query_usage",
+      "table": "query_usage__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog|svc\\.platform",
+      "catalog": "governance",
+      "schema": "query_usage",
+      "table": "query_usage__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog|svc\\.platform",
+      "catalog": "governance",
+      "schema": "query_usage",
+      "table": "query_usage__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog|svc\\.platform",
+      "catalog": "governance",
+      "schema": "query_usage",
+      "table": "query_usage__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog|svc\\.platform",
+      "catalog": "governance",
+      "schema": "query_usage",
+      "table": "query_usage__asof_7",
       "privileges": [
         "SELECT"
       ]
@@ -1087,9 +2565,45 @@
     },
     {
       "user": "svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
+      "catalog": "lake",
+      "schema": "lineage_events",
+      "table": "bronze_run_event\\$refs",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
+      "catalog": "governance",
+      "schema": "lineage_events__base",
+      "table": "run_event\\$refs",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
       "catalog": "governance",
       "schema": "quality_results__base",
       "table": "test_results\\$refs",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
+      "catalog": "lake",
+      "schema": "query_usage",
+      "table": "bronze_query_event\\$refs",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
+      "catalog": "governance",
+      "schema": "query_usage__base",
+      "table": "query_usage\\$refs",
       "privileges": [
         "SELECT"
       ]
@@ -1284,10 +2798,154 @@
       ]
     },
     {
+      "group": "ecb_fx_rates__full_reader",
+      "catalog": "fx_reference",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "ecb_fx_rates__full_reader",
+      "catalog": "fx_reference",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "ecb_fx_rates__full_reader",
+      "catalog": "fx_reference",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "ecb_fx_rates__full_reader",
+      "catalog": "fx_reference",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "ecb_fx_rates__full_reader",
+      "catalog": "fx_reference",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "ecb_fx_rates__full_reader",
+      "catalog": "fx_reference",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "ecb_fx_rates__full_reader",
+      "catalog": "fx_reference",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "ecb_fx_rates__full_reader",
+      "catalog": "fx_reference",
+      "schema": "ecb_fx_rates",
+      "table": "gold_eur_rates_daily__asof_7",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
       "group": "fx_crosses__full_reader",
       "catalog": "fx_reference",
       "schema": "fx_crosses",
       "table": "fx_rates_daily",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "fx_crosses__full_reader",
+      "catalog": "fx_reference",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "fx_crosses__full_reader",
+      "catalog": "fx_reference",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "fx_crosses__full_reader",
+      "catalog": "fx_reference",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "fx_crosses__full_reader",
+      "catalog": "fx_reference",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "fx_crosses__full_reader",
+      "catalog": "fx_reference",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "fx_crosses__full_reader",
+      "catalog": "fx_reference",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "fx_crosses__full_reader",
+      "catalog": "fx_reference",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "fx_crosses__full_reader",
+      "catalog": "fx_reference",
+      "schema": "fx_crosses",
+      "table": "fx_rates_daily__asof_7",
       "privileges": [
         "SELECT"
       ]
@@ -1309,6 +2967,134 @@
       ]
     },
     {
+      "group": "access_canary__delayed_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_0",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"event_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
+      "group": "access_canary__delayed_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_1",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"event_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
+      "group": "access_canary__delayed_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_2",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"event_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
+      "group": "access_canary__delayed_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_3",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"event_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
+      "group": "access_canary__delayed_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_4",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"event_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
+      "group": "access_canary__delayed_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_5",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"event_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
+      "group": "access_canary__delayed_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_6",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"event_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
+      "group": "access_canary__delayed_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_7",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"event_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
       "group": "access_canary__full_reader",
       "catalog": "governance",
       "schema": "access_canary",
@@ -1318,10 +3104,162 @@
       ]
     },
     {
+      "group": "access_canary__full_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "access_canary__full_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "access_canary__full_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "access_canary__full_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "access_canary__full_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "access_canary__full_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "access_canary__full_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "access_canary__full_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_7",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
       "group": "access_canary__public_reader",
       "catalog": "governance",
       "schema": "access_canary",
       "table": "events",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north'))"
+    },
+    {
+      "group": "access_canary__public_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_0",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north'))"
+    },
+    {
+      "group": "access_canary__public_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_1",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north'))"
+    },
+    {
+      "group": "access_canary__public_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_2",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north'))"
+    },
+    {
+      "group": "access_canary__public_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_3",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north'))"
+    },
+    {
+      "group": "access_canary__public_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_4",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north'))"
+    },
+    {
+      "group": "access_canary__public_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_5",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north'))"
+    },
+    {
+      "group": "access_canary__public_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_6",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north'))"
+    },
+    {
+      "group": "access_canary__public_reader",
+      "catalog": "governance",
+      "schema": "access_canary",
+      "table": "events__asof_7",
       "privileges": [
         "SELECT"
       ],
@@ -1344,6 +3282,134 @@
       ]
     },
     {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_0",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_1",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_2",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_3",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_4",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_5",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_6",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_7",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
       "group": "candles__full_reader",
       "catalog": "market_analytics",
       "schema": "candles",
@@ -1353,6 +3419,78 @@
       ]
     },
     {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1d__asof_7",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
       "group": "candles__delayed_reader",
       "catalog": "market_analytics",
       "schema": "candles",
@@ -1369,10 +3507,210 @@
       ]
     },
     {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_0",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_1",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_2",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_3",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_4",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_5",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_6",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_7",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
       "group": "candles__full_reader",
       "catalog": "market_analytics",
       "schema": "candles",
       "table": "ohlcv_1h",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1h__asof_7",
       "privileges": [
         "SELECT"
       ]
@@ -1394,10 +3732,210 @@
       ]
     },
     {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_0",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_1",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_2",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_3",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_4",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_5",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_6",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_7",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
       "group": "candles__full_reader",
       "catalog": "market_analytics",
       "schema": "candles",
       "table": "ohlcv_1m",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_1m__asof_7",
       "privileges": [
         "SELECT"
       ]
@@ -1419,10 +3957,210 @@
       ]
     },
     {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_0",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_1",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_2",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_3",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_4",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_5",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_6",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "candles__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_7",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "through_load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
       "group": "candles__full_reader",
       "catalog": "market_analytics",
       "schema": "candles",
       "table": "ohlcv_5m",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles",
+      "table": "ohlcv_5m__asof_7",
       "privileges": [
         "SELECT"
       ]
@@ -1438,10 +4176,162 @@
       "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)"
     },
     {
+      "group": "candles_eur__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_0",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)"
+    },
+    {
+      "group": "candles_eur__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_1",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)"
+    },
+    {
+      "group": "candles_eur__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_2",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)"
+    },
+    {
+      "group": "candles_eur__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_3",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)"
+    },
+    {
+      "group": "candles_eur__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_4",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)"
+    },
+    {
+      "group": "candles_eur__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_5",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)"
+    },
+    {
+      "group": "candles_eur__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_6",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)"
+    },
+    {
+      "group": "candles_eur__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_7",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"window_end\" < current_timestamp - INTERVAL '20' MINUTE)"
+    },
+    {
       "group": "candles_eur__full_reader",
       "catalog": "market_analytics",
       "schema": "candles_eur",
       "table": "ohlcv_1d_eur",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles_eur__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles_eur__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles_eur__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles_eur__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles_eur__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles_eur__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles_eur__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "candles_eur__full_reader",
+      "catalog": "market_analytics",
+      "schema": "candles_eur",
+      "table": "ohlcv_1d_eur__asof_7",
       "privileges": [
         "SELECT"
       ]
@@ -1467,6 +4357,166 @@
       ]
     },
     {
+      "group": "canonical_trades__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_0",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "canonical_trades__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_1",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "canonical_trades__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_2",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "canonical_trades__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_3",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "canonical_trades__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_4",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "canonical_trades__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_5",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "canonical_trades__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_6",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
+      "group": "canonical_trades__delayed_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_7",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "load_seq",
+          "mask": "CAST(NULL AS bigint)"
+        }
+      ]
+    },
+    {
       "group": "canonical_trades__full_reader",
       "catalog": "market_analytics",
       "schema": "canonical_trades",
@@ -1476,10 +4526,154 @@
       ]
     },
     {
+      "group": "canonical_trades__full_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "canonical_trades__full_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "canonical_trades__full_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "canonical_trades__full_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "canonical_trades__full_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "canonical_trades__full_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "canonical_trades__full_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "canonical_trades__full_reader",
+      "catalog": "market_analytics",
+      "schema": "canonical_trades",
+      "table": "trades__asof_7",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
       "group": "kraken_instruments__full_reader",
       "catalog": "market_capture",
       "schema": "kraken_instruments",
       "table": "silver_listing",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_instruments__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_instruments__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_instruments__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_instruments__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_instruments__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_instruments__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_instruments__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_instruments__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_instruments",
+      "table": "silver_listing__asof_7",
       "privileges": [
         "SELECT"
       ]
@@ -1513,10 +4707,306 @@
       ]
     },
     {
+      "group": "kraken_trades__delayed_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_0",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "conn_id",
+          "mask": "CAST(NULL AS varchar)"
+        },
+        {
+          "name": "conn_msg_seq",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "received_at",
+          "mask": "CAST(NULL AS timestamp(6) with time zone)"
+        }
+      ]
+    },
+    {
+      "group": "kraken_trades__delayed_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_1",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "conn_id",
+          "mask": "CAST(NULL AS varchar)"
+        },
+        {
+          "name": "conn_msg_seq",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "received_at",
+          "mask": "CAST(NULL AS timestamp(6) with time zone)"
+        }
+      ]
+    },
+    {
+      "group": "kraken_trades__delayed_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_2",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "conn_id",
+          "mask": "CAST(NULL AS varchar)"
+        },
+        {
+          "name": "conn_msg_seq",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "received_at",
+          "mask": "CAST(NULL AS timestamp(6) with time zone)"
+        }
+      ]
+    },
+    {
+      "group": "kraken_trades__delayed_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_3",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "conn_id",
+          "mask": "CAST(NULL AS varchar)"
+        },
+        {
+          "name": "conn_msg_seq",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "received_at",
+          "mask": "CAST(NULL AS timestamp(6) with time zone)"
+        }
+      ]
+    },
+    {
+      "group": "kraken_trades__delayed_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_4",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "conn_id",
+          "mask": "CAST(NULL AS varchar)"
+        },
+        {
+          "name": "conn_msg_seq",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "received_at",
+          "mask": "CAST(NULL AS timestamp(6) with time zone)"
+        }
+      ]
+    },
+    {
+      "group": "kraken_trades__delayed_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_5",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "conn_id",
+          "mask": "CAST(NULL AS varchar)"
+        },
+        {
+          "name": "conn_msg_seq",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "received_at",
+          "mask": "CAST(NULL AS timestamp(6) with time zone)"
+        }
+      ]
+    },
+    {
+      "group": "kraken_trades__delayed_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_6",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "conn_id",
+          "mask": "CAST(NULL AS varchar)"
+        },
+        {
+          "name": "conn_msg_seq",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "received_at",
+          "mask": "CAST(NULL AS timestamp(6) with time zone)"
+        }
+      ]
+    },
+    {
+      "group": "kraken_trades__delayed_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_7",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"trade_ts\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "conn_id",
+          "mask": "CAST(NULL AS varchar)"
+        },
+        {
+          "name": "conn_msg_seq",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "kafka_offset",
+          "mask": "CAST(NULL AS bigint)"
+        },
+        {
+          "name": "received_at",
+          "mask": "CAST(NULL AS timestamp(6) with time zone)"
+        }
+      ]
+    },
+    {
       "group": "kraken_trades__full_reader",
       "catalog": "market_capture",
       "schema": "kraken_trades",
       "table": "silver_trade",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_trades__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_trades__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_trades__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_trades__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_trades__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_trades__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_trades__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "kraken_trades__full_reader",
+      "catalog": "market_capture",
+      "schema": "kraken_trades",
+      "table": "silver_trade__asof_7",
       "privileges": [
         "SELECT"
       ]
@@ -1531,10 +5021,154 @@
       ]
     },
     {
+      "group": "calendars__full_reader",
+      "catalog": "reference_data",
+      "schema": "calendars",
+      "table": "target_days__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "calendars__full_reader",
+      "catalog": "reference_data",
+      "schema": "calendars",
+      "table": "target_days__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "calendars__full_reader",
+      "catalog": "reference_data",
+      "schema": "calendars",
+      "table": "target_days__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "calendars__full_reader",
+      "catalog": "reference_data",
+      "schema": "calendars",
+      "table": "target_days__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "calendars__full_reader",
+      "catalog": "reference_data",
+      "schema": "calendars",
+      "table": "target_days__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "calendars__full_reader",
+      "catalog": "reference_data",
+      "schema": "calendars",
+      "table": "target_days__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "calendars__full_reader",
+      "catalog": "reference_data",
+      "schema": "calendars",
+      "table": "target_days__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "calendars__full_reader",
+      "catalog": "reference_data",
+      "schema": "calendars",
+      "table": "target_days__asof_7",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
       "group": "currency_master__full_reader",
       "catalog": "reference_data",
       "schema": "currency_master",
       "table": "currency",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "currency_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "currency_master",
+      "table": "currency__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "currency_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "currency_master",
+      "table": "currency__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "currency_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "currency_master",
+      "table": "currency__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "currency_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "currency_master",
+      "table": "currency__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "currency_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "currency_master",
+      "table": "currency__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "currency_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "currency_master",
+      "table": "currency__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "currency_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "currency_master",
+      "table": "currency__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "currency_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "currency_master",
+      "table": "currency__asof_7",
       "privileges": [
         "SELECT"
       ]
@@ -1552,7 +5186,151 @@
       "group": "security_master__full_reader",
       "catalog": "reference_data",
       "schema": "security_master",
+      "table": "asset__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "asset__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "asset__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "asset__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "asset__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "asset__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "asset__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "asset__asof_7",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
       "table": "instrument",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "instrument__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "instrument__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "instrument__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "instrument__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "instrument__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "instrument__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "instrument__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "instrument__asof_7",
       "privileges": [
         "SELECT"
       ]
@@ -1565,11 +5343,83 @@
       "privileges": [
         "SELECT"
       ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "venue_symbol__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "venue_symbol__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "venue_symbol__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "venue_symbol__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "venue_symbol__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "venue_symbol__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "venue_symbol__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "security_master__full_reader",
+      "catalog": "reference_data",
+      "schema": "security_master",
+      "table": "venue_symbol__asof_7",
+      "privileges": [
+        "SELECT"
+      ]
     }
   ],
   "system_session_properties": [
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_quality_results|pub_security_master|svc\\.catalog|svc\\.platform|svc\\.runs",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_lineage_events|pub_quality_results|pub_query_usage|pub_security_master|svc\\.catalog|svc\\.platform|svc\\.runs",
       "allow": true
     }
   ],
@@ -1579,7 +5429,7 @@
       "allow": true
     },
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_quality_results|pub_security_master|svc\\.catalog|svc\\.runs",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_lineage_events|pub_quality_results|pub_query_usage|pub_security_master|svc\\.catalog|svc\\.runs",
       "property": "statistics_enabled",
       "allow": true
     }
@@ -1594,7 +5444,7 @@
       ]
     },
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_quality_results|dbt_security_master|k2_release_000000000000|p\\.analyst\\-a|p\\.canary\\-delayed|p\\.canary\\-full|p\\.canary\\-scoped|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_quality_results|pub_security_master|svc\\.api|svc\\.catalog|svc\\.operator|svc\\.partner\\-dashboard|svc\\.runs",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master|k2_release_000000000000|p\\.analyst\\-a|p\\.canary\\-delayed|p\\.canary\\-full|p\\.canary\\-scoped|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_lineage_events|pub_quality_results|pub_query_usage|pub_security_master|svc\\.api|svc\\.catalog|svc\\.operator|svc\\.partner\\-dashboard|svc\\.runs",
       "allow": [
         "execute"
       ]

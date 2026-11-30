@@ -229,6 +229,40 @@ def test_a_missing_row_names_what_to_add() -> None:
     assert "sensor_net.station_readings.silver_readings" in found[0].message and "delayed_reader" in found[0].message
 
 
+SLOT = "sensor_net.station_readings.silver_readings__asof_3"
+NEWEST = "sensor_net.station_readings.silver_readings__asof_newest"
+EXPECTATIONS = "tests/access/expectations.yaml"
+
+
+@pytest.mark.parametrize("slot", [SLOT, NEWEST])
+def test_a_slot_view_needs_no_row_and_one_written_asserts_its_main_views_policy(slot: str) -> None:
+    """I-9: the good set names no slot view and is clean (test_the_good_set_is_clean), since the
+    main view's rows cover its slots; a read row on a slot view by a delayed reader is held to the
+    delayed policy, its mask, delay and scope, as the main view's rows are; so is one on the
+    newest slot's stand-in (model.SLOT_NEWEST), which access-verify resolves at each run."""
+    delayed = model.parse(EXPECTATIONS, good()[EXPECTATIONS])["expectations"][1]
+    assert delayed["principal"] == "p.analyst-delayed" and delayed["masked"]
+    full = {**delayed, "table": slot}
+    assert codes(changed([{"file": EXPECTATIONS, "append": "expectations", "value": full}])) == set()
+    for drop in ("masked", "minRowAgeMinutes", "mustNotAppear"):
+        weak = {k: v for k, v in full.items() if k != drop}
+        found = access.check(docset(changed([{"file": EXPECTATIONS, "append": "expectations", "value": weak}])), None)
+        assert [f.code for f in found] == ["access.expectation-weak"] and slot in found[0].message, (drop, found)
+
+
+@pytest.mark.parametrize("slot", [SLOT, NEWEST])
+def test_a_denial_on_a_slot_view_is_not_the_planted_view_row(slot: str) -> None:
+    """h1.31 asks for a view under a name no table has; a slot view's name is one its rules grant,
+    and the newest slot's stand-in names one."""
+    foreign = {"file": EXPECTATIONS, "remove": "expectations/19"}
+    assert model.parse(EXPECTATIONS, good()[EXPECTATIONS])["expectations"][19]["table"].endswith(".foreign_view")
+    as_slot = [foreign, {"file": EXPECTATIONS, "append": "expectations", "value": {"principal": "p.analyst-full", "table": slot, "denied": True}}]
+    assert codes(changed(as_slot)) == {"access.expectation-missing"}
+    past_the_slots = [foreign, {"file": EXPECTATIONS, "append": "expectations",
+                                "value": {"principal": "p.analyst-full", "table": SLOT.replace("_3", "_8"), "denied": True}}]
+    assert codes(changed(past_the_slots)) == set()
+
+
 def test_a_sibling_in_input_contracts_is_followed_to_what_it_derives_from() -> None:
     # gold lists its sibling silver, which derives from the input X: gold inherits X's policy
     def port(cid: str, *inputs: str) -> dict[str, Any]:

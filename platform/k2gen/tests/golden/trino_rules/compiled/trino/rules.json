@@ -170,6 +170,86 @@
     },
     {
       "user": "pub_daily_load",
+      "catalog": "ops_insight_build",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_daily_load",
+      "catalog": "ops_insight_build",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_daily_load",
+      "catalog": "ops_insight_build",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_daily_load",
+      "catalog": "ops_insight_build",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_daily_load",
+      "catalog": "ops_insight_build",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_daily_load",
+      "catalog": "ops_insight_build",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_daily_load",
+      "catalog": "ops_insight_build",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_daily_load",
+      "catalog": "ops_insight_build",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_7",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_daily_load",
       "catalog": "ops_insight",
       "schema": "daily_load__base",
       "table": "gold_daily_load|gold_daily_load\\$refs",
@@ -204,6 +284,86 @@
       "catalog": "sensor_net_build",
       "schema": "station_readings",
       "table": "silver_readings",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_station_readings",
+      "catalog": "sensor_net_build",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_station_readings",
+      "catalog": "sensor_net_build",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_station_readings",
+      "catalog": "sensor_net_build",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_station_readings",
+      "catalog": "sensor_net_build",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_station_readings",
+      "catalog": "sensor_net_build",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_station_readings",
+      "catalog": "sensor_net_build",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_station_readings",
+      "catalog": "sensor_net_build",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_station_readings",
+      "catalog": "sensor_net_build",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_7",
       "privileges": [
         "SELECT",
         "OWNERSHIP"
@@ -256,6 +416,78 @@
       ]
     },
     {
+      "group": "daily_load__full_reader",
+      "catalog": "ops_insight",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "daily_load__full_reader",
+      "catalog": "ops_insight",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "daily_load__full_reader",
+      "catalog": "ops_insight",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "daily_load__full_reader",
+      "catalog": "ops_insight",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "daily_load__full_reader",
+      "catalog": "ops_insight",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "daily_load__full_reader",
+      "catalog": "ops_insight",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "daily_load__full_reader",
+      "catalog": "ops_insight",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "daily_load__full_reader",
+      "catalog": "ops_insight",
+      "schema": "daily_load",
+      "table": "gold_daily_load__asof_7",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
       "group": "station_readings__delayed_reader",
       "catalog": "sensor_net",
       "schema": "station_readings",
@@ -272,10 +504,210 @@
       ]
     },
     {
+      "group": "station_readings__delayed_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_0",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north', 'south')) AND (\"read_at\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "operator_note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
+      "group": "station_readings__delayed_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_1",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north', 'south')) AND (\"read_at\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "operator_note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
+      "group": "station_readings__delayed_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_2",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north', 'south')) AND (\"read_at\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "operator_note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
+      "group": "station_readings__delayed_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_3",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north', 'south')) AND (\"read_at\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "operator_note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
+      "group": "station_readings__delayed_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_4",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north', 'south')) AND (\"read_at\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "operator_note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
+      "group": "station_readings__delayed_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_5",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north', 'south')) AND (\"read_at\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "operator_note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
+      "group": "station_readings__delayed_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_6",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north', 'south')) AND (\"read_at\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "operator_note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
+      "group": "station_readings__delayed_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_7",
+      "privileges": [
+        "SELECT"
+      ],
+      "filter": "(\"region\" IN ('north', 'south')) AND (\"read_at\" < current_timestamp - INTERVAL '20' MINUTE)",
+      "columns": [
+        {
+          "name": "operator_note",
+          "mask": "CAST(NULL AS varchar)"
+        }
+      ]
+    },
+    {
       "group": "station_readings__full_reader",
       "catalog": "sensor_net",
       "schema": "station_readings",
       "table": "silver_readings",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "station_readings__full_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "station_readings__full_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "station_readings__full_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "station_readings__full_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "station_readings__full_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "station_readings__full_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "station_readings__full_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "station_readings__full_reader",
+      "catalog": "sensor_net",
+      "schema": "station_readings",
+      "table": "silver_readings__asof_7",
       "privileges": [
         "SELECT"
       ]

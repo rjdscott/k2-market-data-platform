@@ -15,6 +15,7 @@ import json
 import random
 import re
 import shutil
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -34,9 +35,11 @@ BRONZE = "contracts/sensor-net/station-readings/bronze_readings.odcs.yaml"
 CANARY = "contracts/governance/access-canary/product.odps.yaml"
 
 IDENT = r'"(?:[^"]|"")+"'
-# The base twice: read at the tag, and its `$refs` named in the guard (ADR-061's Outcome of 2026-11-26).
-VIEW = re.compile(rf"SELECT ({IDENT}(?:, {IDENT})*) FROM ({IDENT})\.({IDENT})\.({IDENT}) FOR VERSION AS OF 'audited' "
-                  rf"WHERE EXISTS \(SELECT 1 FROM \2\.\3\.({IDENT}) WHERE \"name\" = 'audited' AND \"type\" = 'TAG'\)")
+# The base twice: read at the tag, and its `$refs` named in the guard (ADR-061's Outcome of 2026-11-26);
+# the tag twice, `audited` or a day slot's (I-9).
+VIEW = re.compile(rf"SELECT ({IDENT}(?:, {IDENT})*) FROM ({IDENT})\.({IDENT})\.({IDENT}) FOR VERSION AS OF '(audited|asof_[0-7])' "
+                  rf"WHERE EXISTS \(SELECT 1 FROM \2\.\3\.({IDENT}) WHERE \"name\" = '\5' AND \"type\" = 'TAG'\)")
+SLOT_PATH = re.compile(r"compiled/trino/views/(.+?)(?:__asof_([0-7]))?\.sql")
 CREATE = re.compile(rf"CREATE OR REPLACE VIEW ({IDENT})\.({IDENT})\.({IDENT}) SECURITY DEFINER AS (.+)")
 TOKEN = re.compile(r"""\s+|"(?:[^"]|"")*"|'(?:[^']|'')*'|[0-9]+|[A-Za-z_][A-Za-z0-9_]*|[(),.<>;=]""")
 # The only bare words each kind of emitted SQL may hold: keywords, types, transforms. A name is
@@ -98,13 +101,14 @@ def tokens(sql: str) -> list[str]:
     return [t for t in out if not t.isspace()]
 
 
-def view_parts(sql: str) -> tuple[list[str], str]:
-    """The view SQL's columns and base, unquoted; AssertionError unless it is exactly the one shape."""
+def view_parts(sql: str, tag: str = "audited") -> tuple[list[str], str]:
+    """The view SQL's columns and base, unquoted; AssertionError unless it is exactly the one shape
+    over `tag`."""
     m = VIEW.fullmatch(sql)
-    assert m, sql
+    assert m and m[5] == tag, sql
     cols = re.findall(IDENT, m[1])
     assert ", ".join(cols) == m[1], sql  # the column list splits back into exactly those names
-    assert unquote(m[5]) == unquote(m[4]) + "$refs", sql  # the guard reads the base's own refs
+    assert unquote(m[6]) == unquote(m[4]) + "$refs", sql  # the guard reads the base's own refs
     return [unquote(c) for c in cols], ".".join(unquote(p) for p in m.groups()[1:4])
 
 
@@ -119,12 +123,14 @@ def held_to_their_shape(out: dict[str, str], m: Model) -> None:
     tables = {model.reader_relation(t): t for p in m.products for t in p.tables if t.build.kind in model.LAKE_BUILDS}
     for path, text in out.items():
         if path.startswith("compiled/trino/views/"):
-            t = tables[path.removeprefix("compiled/trino/views/").removesuffix(".sql")]
+            relation, slot = SLOT_PATH.fullmatch(path).groups()  # type: ignore[union-attr]
+            t = tables[relation]
+            tag = "audited" if slot is None else f"asof_{slot}"  # spelt out, not slot_tag
             assert text.endswith("\n") and text.count("\n") == 1, path
-            cols, base = view_parts(text.removesuffix("\n"))
+            cols, base = view_parts(text.removesuffix("\n"), tag)
             domain, product, table = t.contract_id.split(".")  # spelt out here, not through the emitter's helpers
             assert cols == [c.name for c in t.columns] and base == f"{domain.replace('-', '_')}.{product.replace('-', '_')}__base.{table}", path
-            sql, words, literals = text, VIEW_WORDS, {"'audited'", "'TAG'"}
+            sql, words, literals = text, VIEW_WORDS, {f"'{tag}'", "'TAG'"}
         elif path.startswith("compiled/lake/ddl/spark/"):
             head = "\n".join(lake.SPARK_SESSION) + "\n"
             assert text.startswith(head + "CREATE TABLE "), path
@@ -162,6 +168,59 @@ def test_the_good_set_compiles_to_its_golden_files() -> None:
         ("ops_insight.daily_load.gold_daily_load", "ops_insight.daily_load__base.gold_daily_load", "pub_daily_load"),
         ("sensor_net.station_readings.silver_readings", "sensor_net.station_readings__base.silver_readings", "pub_station_readings")]
     compare_with_golden(out, GOLDEN)
+
+
+def test_each_view_has_eight_day_slots_under_their_own_key_and_views_is_unchanged() -> None:
+    """I-9: `views` holds exactly the four fields it always has, so the wrapper's map by base and the
+    access suite's stage read it as before; `slots` holds each view's eight, sorted, each the view's
+    own base, columns and owner over its own tag."""
+    out = lake.emit(load(good()))
+    doc = json.loads(out[model.VIEWS])
+    assert {tuple(sorted(v)) for v in doc["views"]} == {("base", "columns", "owner", "relation")}
+    by_relation = {v["relation"]: v for v in doc["views"]}
+    assert [s["relation"] for s in doc["slots"]] == sorted(f"{r}__asof_{i}" for r in by_relation for i in range(8))
+    for s in doc["slots"]:
+        main = by_relation[s["slotOf"]]
+        assert s == {**main, "relation": f"{main['relation']}__asof_{s['slot']}", "slotOf": main["relation"], "slot": s["slot"]}
+        sql = out[model.view_sql_path(s["relation"])]
+        assert sql == out[model.view_sql_path(main["relation"])].replace("'audited'", f"'asof_{s['slot']}'")
+    s = doc["slots"][3]
+    slot = model.View(s["relation"], s["base"], tuple(s["columns"]), s["owner"], s["slot"], s["slotOf"])
+    assert lake.create_view(slot).startswith('CREATE OR REPLACE VIEW "ops_insight_build"."daily_load"."gold_daily_load__asof_3" SECURITY DEFINER AS ')
+    for bad in (8, -1, True, "3"):
+        with pytest.raises(ValueError, match="is not one of 0 to 7"):
+            lake.view_sql(dataclasses.replace(slot, slot=bad))
+
+
+def test_the_day_slot_names() -> None:
+    # 2026-11-30 is epoch day 20787, 20787 mod 8 = 3; eight days in a row take each slot once
+    assert model.slot_of(date(1970, 1, 1)) == 0 and model.slot_of(date(2026, 11, 30)) == 3
+    assert sorted(model.slot_of(date(2026, 11, 30) - timedelta(days=d)) for d in range(8)) == list(range(8))
+    assert model.slot_of(date(2026, 12, 8)) == 3  # eight days on: the same slot again
+    assert model.slot_tag(3) == "asof_3" and model.slot_marker(3, date(2026, 11, 30)) == "asof_3_20261130"
+    assert model.slot_marker(0, date(2027, 1, 5)) == "asof_0_20270105"
+    assert model.slot_view_relation("d.p.t", 7) == "d.p.t__asof_7" and model.ASOF_SLOTS == 8
+
+
+def test_a_slot_lives_until_its_marker_is_more_than_eight_utc_days_old() -> None:
+    """B1-S9 and I-5: one definition. A marker of exactly today - 8 still stands; one day older is past."""
+    today = date(2026, 11, 30)
+    assert model.ASOF_MAX_AGE_DAYS == 8
+    assert not model.slot_stale(today - timedelta(days=8), today) and model.slot_stale(today - timedelta(days=9), today)
+    assert not model.slot_stale(today, today) and not model.slot_stale(today + timedelta(days=1), today)
+    assert model.slot_stale(date(2026, 2, 20), date(2026, 3, 1)) and not model.slot_stale(date(2026, 2, 21), date(2026, 3, 1))  # across February
+    assert model.marker_day("asof_3_20261130") == (3, today) and model.marker_day(model.slot_marker(5, date(2026, 12, 2))) == (5, date(2026, 12, 2))
+    for bad in ("asof_4_20261130", "asof_3_20261131", "asof_8_20261208", "asof_3", "asof_03_20261130", "asof_3_2026113"):
+        assert model.marker_day(bad) is None, bad
+
+
+def test_a_table_name_too_long_for_its_day_slot_views_is_refused() -> None:
+    def named(n: int) -> Model:
+        return with_names(load(good()), "view table", ["s" * n])
+
+    assert model.view_sql_path("sensor_net.station_readings." + "s" * 55 + "__asof_7") in lake.emit(named(55))
+    with pytest.raises(ValueError, match="day-slot view .* passes model.MAX_IDENTIFIER .* at most 55 characters"):
+        lake.emit(named(56))
 
 
 def test_the_repository_set_with_the_canary_compiles_to_its_golden_files() -> None:
@@ -336,7 +395,7 @@ def test_a_column_dropped_then_added_back_with_another_type_never_breaks_a_read(
 # Names the schema takes that are keywords, functions or the view's own words, unquoted.
 HOSTILE_SLUGS = ["select", "from", "for-version-as-of", "current-user", "audited", "union-all", "drop-table",
                  "a" * 40, "x9", "a1-b2-c3", "lakehouse", "security-definer"]
-HOSTILE_TABLES = ["version", "of", "audited", "timestamp", "user", "view", "security", "definer", "a" * 63, "x1_y2"]
+HOSTILE_TABLES = ["version", "of", "audited", "asof_0", "timestamp", "user", "view", "security", "definer", "a" * 55, "x1_y2"]
 HOSTILE_COLUMNS = ["version", "of", "audited", "user", "timestamp", "zone", "at", "a__base", "x__", "security", "definer",
                    "invoker", "replace", "view", "nulls", "first", "row", "map", "array", "date", "interval", "tag",
                    "a" * 63, "b" * 62 + "_"]
@@ -379,7 +438,7 @@ def test_hostile_names_that_pass_the_schema_stay_one_quoted_token(seed: int) -> 
     m = load(docs)  # every document still passes its schemas: these are names the schema takes
     out = lake.emit(m)
     held_to_their_shape(out, m)
-    assert len([p for p in out if p.startswith("compiled/trino/views/")]) == 2
+    assert len([p for p in out if p.startswith("compiled/trino/views/")]) == 2 * (1 + model.ASOF_SLOTS)
     assert view_parts(out[view].removesuffix("\n"))[0][-4:] == extra
 
 
@@ -694,7 +753,8 @@ def test_a_retired_product_has_no_reader_view() -> None:
         dataclasses.replace(p, status="retired") if p.name == "daily-load" else p for p in m.products))
     out = lake.emit(gone)
     assert [v["relation"] for v in json.loads(out[model.VIEWS])["views"]] == ["sensor_net.station_readings.silver_readings"]
-    assert model.view_sql_path("ops_insight.daily_load.gold_daily_load") not in out
+    assert {s["slotOf"] for s in json.loads(out[model.VIEWS])["slots"]} == {"sensor_net.station_readings.silver_readings"}
+    assert not [p for p in out if p.startswith("compiled/trino/views/ops_insight.daily_load.gold_daily_load")]
 
 
 def test_a_seeds_table_is_retained_at_the_floor() -> None:

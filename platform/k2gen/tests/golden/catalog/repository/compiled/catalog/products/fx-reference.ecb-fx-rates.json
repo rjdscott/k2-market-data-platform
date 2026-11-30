@@ -260,7 +260,142 @@
         "from": "reference-data.calendars.target_days",
         "to": "fx-reference.ecb-fx-rates.gold_eur_rates_daily"
       }
-    ]
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "fx-reference.ecb-fx-rates.bronze_daily",
+          "product": "fx-reference.ecb-fx-rates",
+          "domain": "fx-reference",
+          "relation": "lake.ecb_fx_rates.bronze_daily",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "product": "fx-reference.ecb-fx-rates",
+          "domain": "fx-reference",
+          "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "fx-reference.ecb-fx-rates.silver_rates",
+          "product": "fx-reference.ecb-fx-rates",
+          "domain": "fx-reference",
+          "relation": "fx_reference.ecb_fx_rates.silver_rates",
+          "layer": "silver",
+          "build": "dbt"
+        },
+        {
+          "id": "reference-data.calendars.target_days",
+          "product": "reference-data.calendars",
+          "domain": "reference-data",
+          "relation": "reference_data.calendars.target_days",
+          "layer": "gold",
+          "build": "dbt"
+        }
+      ],
+      "edges": [
+        {
+          "from": "fx-reference.ecb-fx-rates.bronze_daily",
+          "to": "fx-reference.ecb-fx-rates.silver_rates",
+          "kind": "declared"
+        },
+        {
+          "from": "fx-reference.ecb-fx-rates.silver_rates",
+          "to": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "kind": "declared"
+        },
+        {
+          "from": "reference-data.calendars.target_days",
+          "to": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "kind": "declared"
+        },
+        {
+          "from": "reference-data.calendars.target_days",
+          "to": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "kind": "read"
+        }
+      ]
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "fx-reference.ecb-fx-rates.bronze_daily",
+          "product": "fx-reference.ecb-fx-rates",
+          "domain": "fx-reference",
+          "relation": "lake.ecb_fx_rates.bronze_daily",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "product": "fx-reference.ecb-fx-rates",
+          "domain": "fx-reference",
+          "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "fx-reference.ecb-fx-rates.silver_rates",
+          "product": "fx-reference.ecb-fx-rates",
+          "domain": "fx-reference",
+          "relation": "fx_reference.ecb_fx_rates.silver_rates",
+          "layer": "silver",
+          "build": "dbt"
+        },
+        {
+          "id": "fx-reference.fx-crosses.fx_rates_daily",
+          "product": "fx-reference.fx-crosses",
+          "domain": "fx-reference",
+          "relation": "fx_reference.fx_crosses.fx_rates_daily",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles-eur.ohlcv_1d_eur",
+          "product": "market-analytics.candles-eur",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles_eur.ohlcv_1d_eur",
+          "layer": "gold",
+          "build": "dbt"
+        }
+      ],
+      "edges": [
+        {
+          "from": "fx-reference.ecb-fx-rates.bronze_daily",
+          "to": "fx-reference.ecb-fx-rates.silver_rates",
+          "kind": "declared"
+        },
+        {
+          "from": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "to": "fx-reference.fx-crosses.fx_rates_daily",
+          "kind": "declared"
+        },
+        {
+          "from": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "to": "fx-reference.fx-crosses.fx_rates_daily",
+          "kind": "read"
+        },
+        {
+          "from": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "to": "market-analytics.candles-eur.ohlcv_1d_eur",
+          "kind": "declared"
+        },
+        {
+          "from": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "to": "market-analytics.candles-eur.ohlcv_1d_eur",
+          "kind": "read"
+        },
+        {
+          "from": "fx-reference.ecb-fx-rates.silver_rates",
+          "to": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "kind": "declared"
+        }
+      ]
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }

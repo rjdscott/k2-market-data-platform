@@ -1,5 +1,6 @@
-# fx_rates_daily offers full_reader, held by nobody yet: a grant outside fx-reference-team waits for
-# the owner to record this product's terms (the ECB's, which apply to what is derived from its
-# rates; docs.terms-missing refuses the grant before) and for its read row in
-# tests/access/expectations.yaml.
-grants: []
+# The second reader outside fx-reference-team, after the owner recorded the ECB's terms in the
+# product file with this product's modification stated (ADR-055 part 5): p.analyst-a, who reads
+# the ECB product's gold, reads its crosses whole. fx_rates_daily alone offers a role.
+grants:
+  - principal: p.analyst-a
+    role: full_reader

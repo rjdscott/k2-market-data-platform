@@ -105,7 +105,9 @@ exist for (`access.expectation-missing`):
   policy, every such row asserts it, masked columns listed, `minRowAgeMinutes` at least the delay,
   a `mustNotAppear` for a row scope, and at least one of them a `mustAppear`, the positive
   assertion a table that built no rows fails (`access.expectation-weak`);
-- each reader view of a dbt or code output that nobody holds a role on: some row naming it;
+- each reader view of a dbt or code output that nobody holds a role on: some row naming it; no
+  row for its day-slot views (I-9, `<view>__asof_<i>`), which carry its policy: its rows cover
+  them, and a read row written on one is held to that policy as the view's rows are;
 - each such output's base (`model.input_relation`), each seed's table in the base
   (`<domain>.<fence>__base.<stem>`, model.dbt_seed), each bronze table that offers no role, and
   each connector product's landing (`landing_files`, `landing` for kafka): a denied row, by a
@@ -113,7 +115,7 @@ exist for (`access.expectation-missing`):
   only the absence of a grant;
 - once a set has a reader catalog: the statistics property denied by `SET SESSION` (gate h1.23) and
   by the session header (h1.24); a view planted in a product's reader namespace under a name no
-  table has, denied (the foreign definer view, h1.31); `CREATE OR REPLACE VIEW` on a view's build
+  table or day slot has, denied (the foreign definer view, h1.31); `CREATE OR REPLACE VIEW` on a view's build
   name denied to the product's builder (h1.12) and to `svc.platform` (h1.33).
 
 A row's principal must be declared (`access.expectation-unknown-principal`), unless the row expects
@@ -601,6 +603,7 @@ def _coverage(principals: list[str], products: dict[str, _Product], rows: list[d
             build, relation, policies = _build(t), model.reader_relation(_table(t)), _policies(t)
             reader_catalogs |= build in _READER_CATALOG_BUILDS
             granted = sorted({r for r in holders.values() if r in _offered(t)})
+            slots = {model.slot_view_relation(relation, i) for i in (*range(model.ASOF_SLOTS), model.SLOT_NEWEST)} if build in _VIEW_BUILDS else set()
             for role in granted:
                 reads = [r for r in rows if "visible" in r and r["table"] == relation and holders.get(r["principal"]) == role]
                 if not reads:
@@ -610,6 +613,9 @@ def _coverage(principals: list[str], products: dict[str, _Product], rows: list[d
                                     f"columns it sees{' and asserting its policy' if role in policies else ''}"))
                 for r in reads:
                     out += _weak(r, t, role, policies.get(role))
+                for r in rows:  # a day slot's view: no row asked for, its main view's cover it; one written asserts that policy
+                    if "visible" in r and r["table"] in slots and holders.get(r["principal"]) == role:
+                        out += _weak(r, t, role, policies.get(role))
                 if reads and policies.get(role) and not any("mustAppear" in r for r in reads):
                     out.append(_err("expectation-weak", path,
                                     f"no read row of {relation} by a holder of {role} has a mustAppear: every other part of a read "
@@ -656,8 +662,12 @@ def _gate_rows(products: dict[str, _Product], rows: list[dict[str, Any]]) -> lis
     stat = model.STATISTICS_PROPERTY
     views = {p.name: {model.view_build_relation(p.domain, p.name, t["name"]) for t in p.tables.values() if _build(t) in _VIEW_BUILDS}
              for p in products.values()}
-    namespaces = {f"{model.reader_catalog(p.domain)}.{model.reader_namespace(p.name)}": {t["name"] for t in p.tables.values()}
-                  for p in products.values() if views[p.name]}
+    # The names a product's reader namespace holds by right: its tables' and each view's day slots (I-9),
+    # so a denial on a slot view is never the planted view h1.31 asks for.
+    namespaces = {f"{model.reader_catalog(p.domain)}.{model.reader_namespace(p.name)}": {
+        n for t in p.tables.values() for n in (t["name"], *(model.slot_view_relation(t["name"], i) for i in (*range(model.ASOF_SLOTS), model.SLOT_NEWEST)
+                                                           if _build(t) in _VIEW_BUILDS))}
+        for p in products.values() if views[p.name]}
 
     def replaces(principal: str, product: str | None) -> bool:
         for r in statements:

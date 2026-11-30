@@ -1,0 +1,1 @@
+SELECT "rate_date", "currency", "rate", "is_carried", "carried_days", "rate_available_at" FROM "fx_reference"."ecb_fx_rates__base"."gold_eur_rates_daily" FOR VERSION AS OF 'asof_3' WHERE EXISTS (SELECT 1 FROM "fx_reference"."ecb_fx_rates__base"."gold_eur_rates_daily$refs" WHERE "name" = 'asof_3' AND "type" = 'TAG')

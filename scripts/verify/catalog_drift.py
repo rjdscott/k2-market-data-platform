@@ -25,6 +25,9 @@ container (scripts/lib/throwaway-lake.sh py).
   columns that the tagged snapshot holds (ADR-061 part 5; while a publish is between its two
   statements, the columns main holds as well), and `trino.run-as-owner` (a definer view) equal to
   the product's publisher; nothing else, so a planted view is named whatever owner it claims;
+- each day-slot view of views.json's `slots` (I-9) held to the same, over the columns its slot's
+  tag `asof_<i>` holds; PENDING while its base holds no such tag (the view then fails closed at
+  its guard: a base a full refresh or a restore recreated has lost its slots);
 - each such view's base carrying an `audited` tag (a tag, not a branch) on a snapshot that was
   once the table's own main (in its snapshot log) and whose manifest list lies under the table's
   own location, so a snapshot grafted from another table is named. A product whose outputs have
@@ -34,8 +37,13 @@ container (scripts/lib/throwaway-lake.sh py).
   <domain>_build.<fence>__base.<table>), so a tag moved by anyone but a recorded publish is named.
   drift() is given that reader by the dbt wrapper's reconcile (docker/dbt-runner/k2_dbt.py), which
   checks its own product's namespaces only (drift's `only`: a product running beside it is
-  mid-change for a moment), and the CLI's --runs gives one as svc.runs (runs_reader); run without one, each tag prints a SKIP line saying so,
-  never a pass, and every namespace of the release is checked.
+  mid-change for a moment), and the CLI's --runs gives one as svc.runs (runs_readers); run without one, each tag prints a SKIP line saying so,
+  never a pass, and every namespace of the release is checked;
+- on a base with day slots, every ref named `asof_*` one of I-9's two forms: a slot's tag
+  `asof_<i>` (a tag, its files the table's own) on a snapshot some audited run record of the base
+  names (audited_snapshots, the same reader's; SKIP without it), PENDING while no marker names its
+  day; or that slot's one marker `asof_<i>_<yyyymmdd>`, a tag on the slot tag's snapshot, dated a
+  real UTC day of slot i (model.slot_of) no later than today.
 
 --left-by names a release deployed or attempted since the one that is live (scripts/deploy.py's
 left_by(), from the deploy log; $K2_DRIFT_LEFT_BY, comma-separated, when none is given, so the
@@ -72,6 +80,7 @@ import urllib.parse
 import urllib.request
 from collections import defaultdict
 from collections.abc import Callable, Collection
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +93,7 @@ NOTHING_READS = ("nothing reads it under the live rules: they name relations by 
 NOT_NAMED = ("no table rule of the live release grants a privilege on it (rules name relations by exact name and "
              "deny the rest), so no principal reads it")
 _TOKEN = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|[A-Za-z0-9_$]+|\S")
+_MARKER = re.compile(r"(asof_[0-9]+)_([0-9]{8})")  # a day slot's marker, model.slot_marker (I-9)
 
 
 class Unreachable(Exception):
@@ -220,9 +230,12 @@ def columns_at(meta: dict[str, Any], snapshot_id: int) -> list[str]:
     return [f["name"] for f in next(s for s in meta["schemas"] if s["schema-id"] == sid)["fields"]]
 
 
-def tag_problems(meta: dict[str, Any], tag: str) -> list[str]:
+def tag_problems(meta: dict[str, Any], tag: str, logged: bool = True) -> list[str]:
     """What is wrong with `tag` on a base table: absent, not a tag, or on a snapshot this table
-    never had as its main or whose files are another table's (a graft)."""
+    never had as its main (logged: in its snapshot log) or whose files are another table's (a
+    graft). A day slot's tag is not held to the log: the Iceberg table spec drops every log entry
+    before an expired snapshot, so a slot some days old leaves the log while its tag keeps the
+    snapshot; its run records hold it instead (I-9)."""
     ref = (meta.get("refs") or {}).get(tag)
     if ref is None:
         return [f"no {tag!r} tag"]
@@ -231,7 +244,7 @@ def tag_problems(meta: dict[str, Any], tag: str) -> list[str]:
     snap = next((s for s in meta.get("snapshots", []) if s["snapshot-id"] == sid), None)
     if snap is None:
         return [*out, f"{tag!r} names snapshot {sid}, which the table does not hold"]
-    if sid not in {e["snapshot-id"] for e in meta.get("snapshot-log", [])}:
+    if logged and sid not in {e["snapshot-id"] for e in meta.get("snapshot-log", [])}:
         out.append(f"{tag!r} names snapshot {sid}, never this table's main (not in its snapshot log): a moved or grafted tag")
     location = meta["location"].rstrip("/") + "/"
     if not str(snap.get("manifest-list", "")).startswith(location):
@@ -274,14 +287,23 @@ def expected(release: Path) -> dict[str, Any]:
                 tables[key].add(path.removesuffix(".csv"))
                 pending_tables[key].add(path.removesuffix(".csv"))
     views: dict[tuple[str, str], dict[str, Any]] = defaultdict(dict)
-    for v in compiled[model.VIEWS]["views"]:
-        view = model.View(v["relation"], v["base"], tuple(v["columns"]), v["owner"])
-        catalog, ns, name = view.relation.split(".")
-        _, base_ns, base_t = view.base.split(".")
-        record = f"{model.build_catalog(catalog)}.{base_ns}.{base_t}"  # where the builder writes it (catalog is a fence)
-        views[warehouse_of[catalog], ns][name] = {"view": view, "base": (base_ns, base_t), "record": record}
-        pending_tables[warehouse_of[catalog], base_ns].add(base_t)
-    return {"namespaces": namespaces, "tables": tables, "views": views, "pending_tables": pending_tables,
+    slots: dict[tuple[str, str], dict[str, Any]] = defaultdict(dict)  # I-9's day-slot views, keyed as views are
+    listed = compiled[model.VIEWS]
+    for out, entries in ((views, listed["views"]), (slots, listed.get("slots", []))):  # a release before I-9 has no slots
+        for v in entries:
+            # deploy runs this file from its checkout with the release's own k2gen, whose View may predate the
+            # slot fields (a rollback to a release before I-9): a reader view is built from its four alone
+            slot = (v["slot"], v["slotOf"]) if out is slots else ()
+            view = model.View(v["relation"], v["base"], tuple(v["columns"]), v["owner"], *slot)
+            catalog, ns, name = view.relation.split(".")
+            _, base_ns, base_t = view.base.split(".")
+            record = f"{model.build_catalog(catalog)}.{base_ns}.{base_t}"  # where the builder writes it (catalog is a fence)
+            out[warehouse_of[catalog], ns][name] = {"view": view, "base": (base_ns, base_t), "record": record}
+            if out is views:
+                pending_tables[warehouse_of[catalog], base_ns].add(base_t)
+            else:
+                out[warehouse_of[catalog], ns][name]["tag"] = model.slot_tag(view.slot)
+    return {"namespaces": namespaces, "tables": tables, "views": views, "slots": slots, "pending_tables": pending_tables,
             "results": results, "sql": generated_sql, "release": release.name, "reached": rule_reach(release)}
 
 
@@ -313,8 +335,9 @@ def left_by(release: Path) -> dict[str, Any]:
 
     if not (release / "manifest.json").is_file():
         raise ValueError(f"--left-by {release}: not a release directory")
-    views = read(model.VIEWS, {"views": []})["views"]
-    namespaces = {(w["name"], ns) for w in read(model.STORAGE_PLAN, {"warehouses": []})["warehouses"] for ns in w["namespaces"]}
+    listed = read(model.VIEWS, {"views": []})
+    views = listed["views"] + listed.get("slots", [])  # a day slot's view (I-9) is LEFT as a reader view is
+    namespaces ={(w["name"], ns) for w in read(model.STORAGE_PLAN, {"warehouses": []})["warehouses"] for ns in w["namespaces"]}
     tables = {tuple(x.split(".")) for x in read(model.RETENTION, {})} | {tuple(v["base"].split(".")) for v in views}
     tables |= {(w, ns, RESULTS_TABLE) for w, ns in namespaces if ns.endswith(model.BASE_SUFFIX)}
     return {"id": release.name, "namespaces": namespaces, "tables": tables,
@@ -322,7 +345,8 @@ def left_by(release: Path) -> dict[str, Any]:
 
 
 def drift(uri: str, want: dict[str, Any], newest_audited: Callable[[str], int | None] | None = None,
-          only: Collection[tuple[str, str]] | None = None, left: list[dict[str, Any]] | None = None) -> dict[str, list[str]]:
+          only: Collection[tuple[str, str]] | None = None, left: list[dict[str, Any]] | None = None,
+          audited_snapshots: Callable[[str], set[int]] | None = None, today: date | None = None) -> dict[str, list[str]]:
     """Every difference between the catalog and `want` (expected()), as named lines. With
     newest_audited (a table's newest audited run record, k2runs.newest_audited), each tag is held
     to it; without, each tag is a SKIP line. `only` limits the check to those (warehouse,
@@ -330,11 +354,16 @@ def drift(uri: str, want: dict[str, Any], newest_audited: Callable[[str], int | 
     product's run, concurrent with it, plants dbt's transient tables in its base namespace, moves
     its tags before their audited rows and holds its views narrowed between the tag commit and the
     widen, each a difference here for that moment. None checks the whole release (release-verify). `left`: left_by() of each release deployed
-    or attempted since the live one; None reads them from $K2_DRIFT_LEFT_BY."""
+    or attempted since the live one; None reads them from $K2_DRIFT_LEFT_BY. With audited_snapshots
+    (every snapshot a table's audited run records name, k2runs.audited_snapshots), each day slot's
+    tag is held to them; without, each is a SKIP line. `today`, the UTC date no marker may pass,
+    defaults to the clock's."""
     found: dict[str, list[str]] = {"differences": [], "pending": [], "skipped": [], "left": []}
     reach = want.get("reached") or (lambda w, ns, t: True)  # unknown rules: every relation reached, so never LEFT
     if left is None:
         left = [left_by(Path(p)) for p in os.environ.get(LEFT_ENV, "").split(",") if p]
+    today = today or datetime.now(timezone.utc).date()
+    slotted = {(sw, spec["base"]) for (sw, _), specs in want.get("slots", {}).items() for spec in specs.values()}
 
     def diff(line: str) -> None:
         found["differences"].append(line)
@@ -367,6 +396,78 @@ def drift(uri: str, want: dict[str, Any], newest_audited: Callable[[str], int | 
 
     def mine(w: str, ns: str) -> bool:
         return only is None or (w, ns) in only
+
+    def definer(view: Any, s: dict[str, Any]) -> None:
+        if s["owner"] != view.owner:
+            diff(f"DRIFT view {view.relation}: {OWNER_PROPERTY} {s['owner']!r}, the release says {view.owner!r}"
+                 + ("" if s["owner"] else " (an invoker view, or none)"))
+        if s["dialects"] != ["trino"]:
+            diff(f"DRIFT view {view.relation}: representations {s['dialects']}, the release says one, ['trino']")
+
+    def sql_matches(view: Any, s: dict[str, Any], meta: dict[str, Any], sid: int) -> None:
+        """The view's SQL is the release's over the contract's columns snapshot `sid` (its tag's)
+        holds, or, while a publish is between its two statements, those main holds as well."""
+        tagged = columns_at(meta, sid)
+        main = (meta.get("refs") or {}).get("main")
+        allowed = [want["sql"](view, [c for c in view.columns if c in tagged], sid)]
+        if main:
+            on_main = columns_at(meta, main["snapshot-id"])
+            mid = [c for c in view.columns if c in tagged and c in on_main]
+            if mid:
+                allowed.append(want["sql"](view, mid, sid))
+        if not any(tokens(sql) == tokens(a) for sql in s["sql"][:1] for a in allowed) or len(s["sql"]) != 1:
+            diff(f"DRIFT view {view.relation}: SQL {' | '.join(s['sql'])!r}, the release says {allowed[0]!r}")
+
+    def slot_refs(where: str, meta: dict[str, Any], record: str) -> None:
+        """I-9: each `asof_` ref of a base with day slots is a slot's tag `asof_<i>`, on a snapshot an
+        audited run record of the base names, or that slot's one marker `asof_<i>_<yyyymmdd>`, on the
+        tag's snapshot, dated a real day of slot i no later than today. Reached only for a release
+        with slots, whose k2gen has I-9's names."""
+        from k2gen import model
+
+        refs = meta.get("refs") or {}
+        tags = {model.slot_tag(i): i for i in range(model.ASOF_SLOTS)}
+        markers: dict[int, list[str]] = defaultdict(list)
+        recorded: set[int] | None = None
+        for name in sorted(r for r in refs if r.startswith("asof_")):
+            sid, m = refs[name]["snapshot-id"], _MARKER.fullmatch(name)
+            if name in tags:
+                for problem in tag_problems(meta, name, logged=False):
+                    diff(f"DRIFT tag {where}: {problem}")
+                if audited_snapshots is None:
+                    found["skipped"].append(f"SKIP tag {where} {name} = {sid} against its audited run records: no "
+                                            "audited-snapshots reader given (k2runs.audited_snapshots)")
+                    continue
+                recorded = audited_snapshots(record) if recorded is None else recorded
+                if sid not in recorded:
+                    diff(f"DRIFT tag {where} {name} = {sid}: no audited run record of {record} names that snapshot; "
+                         "a slot no recorded publish moved")
+            elif m and m[1] in tags:
+                i, slot = tags[m[1]], refs.get(m[1])
+                markers[i].append(name)
+                if refs[name].get("type") != "tag":
+                    diff(f"DRIFT tag {where}: {name!r} is a {refs[name].get('type')}, not a tag")
+                try:
+                    day = date(int(m[2][:4]), int(m[2][4:6]), int(m[2][6:]))
+                except ValueError:
+                    diff(f"DRIFT tag {where}: marker {name!r}: {m[2]} is not a real day")
+                else:
+                    if model.slot_of(day) != i:
+                        diff(f"DRIFT tag {where}: marker {name!r}: {day} is a day of slot {model.slot_of(day)}, not {i}")
+                    if day > today:
+                        diff(f"DRIFT tag {where}: marker {name!r}: {day} is after today, {today}")
+                if slot is None:
+                    diff(f"DRIFT tag {where}: marker {name!r} with no slot tag {m[1]}")
+                elif slot["snapshot-id"] != sid:
+                    diff(f"DRIFT tag {where}: marker {name!r} on snapshot {sid}, its slot tag {m[1]} on {slot['snapshot-id']}")
+            else:
+                diff(f"DRIFT tag {where}: {name!r} is neither a day slot's tag (asof_<i>, i from 0 to {model.ASOF_SLOTS - 1}) "
+                     "nor its marker (asof_<i>_<yyyymmdd>)")
+        for tag, i in tags.items():
+            if len(markers[i]) > 1:
+                diff(f"DRIFT tag {where}: slot {i} has {len(markers[i])} markers ({', '.join(markers[i])}); a slot holds one day")
+            elif tag in refs and not markers[i]:
+                found["pending"].append(f"PENDING tag {where} {tag}: no marker names the day it holds, so k2-api never picks it")
 
     for w in sorted(want["namespaces"]):
         if only is not None and w not in {x for x, _ in only}:
@@ -411,7 +512,8 @@ def drift(uri: str, want: dict[str, Any], newest_audited: Callable[[str], int | 
                 else:
                     diff(f"DRIFT table {w}.{ns}.{t}: missing; the release declares it")
             expect_views = want["views"].get((w, ns), {})
-            for v in sorted(listed - expect_views.keys() - expect):
+            expect_slots = want.get("slots", {}).get((w, ns), {})
+            for v in sorted(listed - expect_views.keys() - expect_slots.keys() - expect):
                 meta = cat.view(ns, v) or {}
                 owner = (meta.get("properties") or {}).get(OWNER_PROPERTY)
                 diff(f"DRIFT view {w}.{ns}.{v}: the release declares no such view (it claims owner {owner!r})")
@@ -424,26 +526,49 @@ def drift(uri: str, want: dict[str, Any], newest_audited: Callable[[str], int | 
                         diff(f"DRIFT view {view.relation} ({w}.{ns}.{name}): missing; its product has published")
                     continue
                 s = view_state(cat.view(ns, name) or {})
-                if s["owner"] != view.owner:
-                    diff(f"DRIFT view {view.relation}: {OWNER_PROPERTY} {s['owner']!r}, the release says {view.owner!r}"
-                         + ("" if s["owner"] else " (an invoker view, or none)"))
-                if s["dialects"] != ["trino"]:
-                    diff(f"DRIFT view {view.relation}: representations {s['dialects']}, the release says one, ['trino']")
+                definer(view, s)
                 meta = metas.get((base_ns, base_t))
                 tag = ((meta or {}).get("refs") or {}).get("audited")
                 if not meta or not tag:
                     diff(f"DRIFT view {view.relation}: its base {w}.{base_ns}.{base_t} has no audited tag to read")
                     continue
-                tagged = columns_at(meta, tag["snapshot-id"])
-                main = (meta.get("refs") or {}).get("main")
-                allowed = [want["sql"](view, [c for c in view.columns if c in tagged], tag["snapshot-id"])]
-                if main:
-                    on_main = columns_at(meta, main["snapshot-id"])
-                    mid = [c for c in view.columns if c in tagged and c in on_main]
-                    if mid:
-                        allowed.append(want["sql"](view, mid, tag["snapshot-id"]))
-                if not any(tokens(sql) == tokens(a) for sql in s["sql"][:1] for a in allowed) or len(s["sql"]) != 1:
-                    diff(f"DRIFT view {view.relation}: SQL {' | '.join(s['sql'])!r}, the release says {allowed[0]!r}")
+                sql_matches(view, s, meta, tag["snapshot-id"])
+            # A day slot's view (I-9): checked as a reader view is, over its own tag. Without the tag it
+            # fails closed at its guard (a base a full refresh or a restore recreated has lost its slots).
+            for name, spec in sorted(expect_slots.items()):
+                view, (base_ns, base_t) = spec["view"], spec["base"]
+                meta = metas.get((base_ns, base_t))
+                tag = ((meta or {}).get("refs") or {}).get(spec["tag"])
+                if not meta or not tag:
+                    found["pending"].append(f"PENDING view {view.relation}: its base {w}.{base_ns}.{base_t} holds no "
+                                            f"{spec['tag']} tag, so the view fails closed at its guard")
+                    continue
+                # reached only for a release with slots, whose k2gen has I-9's names
+                from k2gen import model
+
+                days = [d for r, ref in meta["refs"].items() if (d := model.marker_day(r)) and d[0] == view.slot
+                        and ref["snapshot-id"] == tag["snapshot-id"]]
+                if days and model.slot_stale(max(days)[1], today):
+                    # B1-S9: past its life, maintain drops the view then the refs, and nothing makes the view again
+                    found["pending"].append(f"PENDING view {view.relation}: its day {max(days)[1]} is more than "
+                                            f"{model.ASOF_MAX_AGE_DAYS} days before {today}; maintain drops the slot")
+                    if name not in listed:
+                        continue
+                if not any(c in columns_at(meta, tag["snapshot-id"]) for c in view.columns):
+                    # No view of the contract can read this snapshot (create_view refuses one of no column), and a
+                    # view standing here selects only columns the release's rules no longer name.
+                    why = f"{spec['tag']}'s snapshot {tag['snapshot-id']} holds no column of the contract"
+                    if name in listed:
+                        diff(f"DRIFT view {view.relation}: {why}, so no view of that slot may stand")
+                    else:
+                        found["pending"].append(f"PENDING view {view.relation}: {why}; the slot's next publish moves it")
+                    continue
+                if name not in listed:
+                    diff(f"DRIFT view {view.relation} ({w}.{ns}.{name}): missing; its base holds its slot's tag {spec['tag']}")
+                    continue
+                s = view_state(cat.view(ns, name) or {})
+                definer(view, s)
+                sql_matches(view, s, meta, tag["snapshot-id"])
         for base_ns, outs in sorted(products.items()):
             for _, _, spec in outs:
                 meta, (_, base_t) = metas[spec["base"]], spec["base"]
@@ -464,17 +589,29 @@ def drift(uri: str, want: dict[str, Any], newest_audited: Callable[[str], int | 
                 elif (recorded := newest_audited(spec["record"])) != tag["snapshot-id"]:
                     diff(f"DRIFT tag {where} audited = {tag['snapshot-id']}: the newest audited run record of "
                          f"{spec['record']} says {recorded}; a tag no recorded publish moved")
+        for base_ns, outs in sorted(products.items()):  # the day slots' refs, on each base the release gives slots
+            for _, _, spec in outs:
+                if (w, spec["base"]) in slotted and metas[spec["base"]] is not None:
+                    slot_refs(f"{w}.{base_ns}.{spec['base'][1]}", metas[spec["base"]], spec["record"])
     return found
+
+
+def runs_readers(password_file: str = "/run/k2-secrets/runs.password",
+                 ca: str = "/run/k2-secrets/tls/ca.pem") -> dict[str, Callable[[str], Any]]:
+    """--runs: drift()'s newest_audited and audited_snapshots as svc.runs (k2runs, platform/runs
+    beside scripts/ in the tools image), on $K2_TRINO_HOST:$K2_TRINO_INTERNAL_PORT, so each tag is
+    held to its run records (audit MED 19) and each day slot's tag to them (I-9)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "platform" / "runs"))
+    import k2runs
+    conn = k2runs.connect(user=os.environ.get("K2_RUNS_USER", "svc.runs"), password_file=password_file, ca=ca)
+    return {"newest_audited": lambda table: k2runs.newest_audited(conn, table),
+            "audited_snapshots": lambda table: k2runs.audited_snapshots(conn, table)}
 
 
 def runs_reader(password_file: str = "/run/k2-secrets/runs.password",
                 ca: str = "/run/k2-secrets/tls/ca.pem") -> Callable[[str], int | None]:
-    """--runs: newest_audited as svc.runs (k2runs, platform/runs beside scripts/ in the tools image),
-    on $K2_TRINO_HOST:$K2_TRINO_INTERNAL_PORT, so each tag is held to its run records (audit MED 19)."""
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "platform" / "runs"))
-    import k2runs
-    conn = k2runs.connect(user=os.environ.get("K2_RUNS_USER", "svc.runs"), password_file=password_file, ca=ca)
-    return lambda table: k2runs.newest_audited(conn, table)
+    """newest_audited alone, as runs_readers() reads it (scripts/restore.py's)."""
+    return runs_readers(password_file, ca)["newest_audited"]
 
 
 def main(argv: list[str]) -> int:
@@ -484,13 +621,14 @@ def main(argv: list[str]) -> int:
                     f"(repeatable; default ${LEFT_ENV}, comma-separated)")
     ap.add_argument("--catalog", default=os.environ.get("K2_CATALOG_URI", CATALOG_URI), help="the catalog's REST root, .../catalog")
     ap.add_argument("--out", type=Path, help="write the JSON result here")
-    ap.add_argument("--runs", action="store_true", help="hold each audited tag to its newest audited run record, read as "
-                    "svc.runs ($K2_TRINO_HOST, $K2_TRINO_INTERNAL_PORT, /run/k2-secrets/runs.password); without it each tag is a SKIP line")
+    ap.add_argument("--runs", action="store_true", help="hold each audited tag to its newest audited run record, and each "
+                    "day slot's tag to its audited run records, read as svc.runs ($K2_TRINO_HOST, $K2_TRINO_INTERNAL_PORT, "
+                    "/run/k2-secrets/runs.password); without it each such tag is a SKIP line")
     a = ap.parse_args(argv)
     release = a.release.resolve()
     result: dict[str, Any] = {"release": release.name, "catalog": a.catalog, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     try:
-        found = drift(a.catalog, expected(release), newest_audited=runs_reader() if a.runs else None,
+        found = drift(a.catalog, expected(release), **(runs_readers() if a.runs else {}),
                       left=None if a.left_by is None else [left_by(p.resolve()) for p in a.left_by])
     except Unreachable as e:
         print(f"catalog_drift: the catalog is unreachable at {a.catalog}: {e}", file=sys.stderr)

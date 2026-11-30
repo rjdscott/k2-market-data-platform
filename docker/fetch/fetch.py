@@ -11,7 +11,8 @@ platform/domains/<domain>/parsers/<parser>.py in the release, and write its rows
 
 A public-api connector fetches pages instead (fetch_api()): its url with {{ds}} rendered and its
 params added, then by pagination `none` (that one page), `next-link` (the rel="next" target of each
-page's Link header) or `page` (params plus page=1, 2, ... until a page's `records` field is empty),
+page's Link header) or `page` (params plus page=1, 2, ... until a page holds no records at
+`records`, a member name or a JSON pointer: has_records()),
 at most maxPages pages, a page beyond that failing the run, and minIntervalS seconds after each page
 before the next is asked for. Every request is download()'s, under the guard below, and the run's
 pages share the 64 MiB cap. The spool then holds raw.<n>.json, the bytes as they arrived, for each
@@ -20,7 +21,9 @@ page n (from 1) whose content changed from page n of this DAG's newest earlier f
 every page listed. contentSha256 is the page's canonical JSON with every volatileFields key dropped,
 used for that comparison alone: the bytes written keep every field. A run in which no page changed
 is unchanged (exit 10); one that only lost trailing pages keeps its last page. The parser runs on
-each kept page in order, and rows.jsonl holds their rows.
+each kept page in order, and rows.jsonl holds their rows. A `page` run also writes rows.<n>.jsonl,
+page n's own rows, for each kept page, before rows.jsonl (I-10's note of 2026-11-30, B1-P3): the
+connector lands each page as its own file and stages its rows at its own sha256 and fetchedAt.
 
 Then it runs the parser's audits, the bronze tables' `audits` in pipeline.json (ODCS custom checks
 with engine k2-connector): product code, so they run here and never in Spark beside a storage key.
@@ -43,7 +46,8 @@ Exits (phase-001-interfaces.md, the fetch container's table):
   30  parse failed: raw.<ext> and fetch.json kept, no rows.jsonl and no audits.json
   1   anything else is a task error: an unreachable publisher, an HTTP error, the deadline, a
       spool entry that already exists (never overwritten), a bad argument, more pages than
-      maxPages, a `page` page with no records field
+      maxPages, a `page` page whose records cannot be reached (not JSON, or the pointer broken
+      before its last token)
 
 The guard, on the source URL and on each of at most five redirects, followed by hand: https on
 port 443, no userinfo, no control character; the host, IDNA-normalised, exactly one of
@@ -97,6 +101,7 @@ CONTROL = re.compile(r"[\x00-\x20\x7f]")
 PROXY_VARS = {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}
 PAGINATION = {"none", "next-link", "page"}
 LINK = re.compile(r"<([^>]*)>([^<]*)")  # an RFC 8288 Link header's target and its parameters
+ARRAY_INDEX = re.compile(r"0|[1-9][0-9]*")  # RFC 6901's array-index: no sign, no leading zero, never "-"
 
 
 class Refused(Exception):
@@ -283,12 +288,38 @@ def next_link(header: str | None) -> str | None:
     return None
 
 
-def has_records(data: bytes, field: str) -> bool:
-    """Whether a page holds records in `field`; `page` pagination stops at the first that holds none."""
+def has_records(data: bytes, records: str) -> bool:
+    """Whether a `page` page holds records at `records` (I-10, 2026-11-30): a member name, or,
+    beginning with /, an RFC 6901 pointer (/1: an array page's second element). A non-empty array
+    or object does, so the next page is asked for; [], {} or null, or a last token that the
+    container every earlier token reached does not have, does not, and the run stops at this page.
+    Failed when the page is not JSON, an earlier token does not resolve, or the value is a scalar.
+
+    ponytail: an error body lacking the last member stops the run as an empty page would; the
+    product's completeness audit against the publisher's count is what catches it (I-10)."""
+    tokens = [records]
+    if records.startswith("/"):
+        if re.search(r"~(?![01])", records):
+            raise Failed(f"records {records!r} is not an RFC 6901 pointer")
+        tokens = [t.replace("~1", "/").replace("~0", "~") for t in records.split("/")[1:]]
+    unreachable = Failed(f"a page is not JSON with records at {records!r}")
     try:
-        return bool(json.loads(data)[field])
-    except (ValueError, RecursionError, LookupError, TypeError):
-        raise Failed(f"a page is not a JSON object with field {field!r}") from None
+        value = json.loads(data)
+    except (ValueError, RecursionError):
+        raise unreachable from None
+    for i, token in enumerate(tokens):
+        if isinstance(value, list) and ARRAY_INDEX.fullmatch(token):
+            token = int(token)
+        elif not isinstance(value, dict):  # a scalar, or an array and a token that is no index
+            raise unreachable
+        if token not in (value if isinstance(value, dict) else range(len(value))):
+            if i == len(tokens) - 1:
+                return False
+            raise unreachable
+        value = value[token]
+    if value is not None and not isinstance(value, (list, dict)):
+        raise unreachable
+    return bool(value)
 
 
 def fetch_api(connector: dict, ds: str, tmp: Path, before: list[dict]) -> dict:
@@ -365,25 +396,30 @@ def audit(module, name: str, lines: str) -> dict:
     return {"name": name, "passed": not failures, "failures": len(failures), "detail": detail}
 
 
-def parse(module_path: Path, entry: Path, raws: str | list[str], audits: list[str]) -> int:
+def parse(module_path: Path, entry: Path, raws: str | list[str], audits: list[str], per_page: bool = False) -> int:
     """Runs the registered parser over each spooled file in order and writes their rows to
-    rows.jsonl, then its declared audits and audits.json; exit 0 or 30."""
+    rows.jsonl, then its declared audits and audits.json; exit 0 or 30. With `per_page` (a `page`
+    run) each file raw.<n>.json's rows go to rows.<n>.jsonl first; rows.jsonl, written last, is
+    still every row, so its presence still means the whole parse was written."""
     if isinstance(raws, str):  # one file's name, as scripts/lib/run_path_probe.py passes it
         raws = [raws]
     try:
         spec = importlib.util.spec_from_file_location("k2_parser", module_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        rows = []
+        rows, pages = [], []
         for raw in raws:
             got = module.parse((entry / raw).read_bytes())
             if not isinstance(got, list) or not all(isinstance(r, dict) for r in got):
                 raise TypeError("parse() must return a list of dicts")
             rows += got
-        lines = "".join(json.dumps(r, ensure_ascii=False, allow_nan=False) + "\n" for r in rows)
+            pages.append((raw, "".join(json.dumps(r, ensure_ascii=False, allow_nan=False) + "\n" for r in got)))
+        lines = "".join(text for _, text in pages)
     except (Exception, SystemExit) as e:  # a parser's sys.exit(0) is a failure too, never exit 0
         print(f"fetch: parse failed, the bytes are kept: {type(e).__name__}: {e}", file=sys.stderr)
         return EXIT_PARSE_FAILED
+    for raw, text in pages if per_page else ():
+        write_new(entry / f"rows.{raw.split('.')[1]}.jsonl", text)  # raw.<n>.json's rows
     write_new(entry / "rows.jsonl", lines)
     print(f"fetch: {len(rows)} rows")
     results = [audit(module, name, lines) for name in audits]
@@ -449,7 +485,8 @@ def main(argv: list[str] | None = None) -> int:
         shutil.rmtree(tmp, ignore_errors=True)  # gone already once renamed
     print(f"fetch: spooled {done}")
     audits = list(dict.fromkeys(a for b in pipeline.get("bronze", []) for a in b["audits"]))
-    return parse(root / PARSER.format(domain=pipeline["domain"], parser=connector["parser"]), entry, raws, audits)
+    return parse(root / PARSER.format(domain=pipeline["domain"], parser=connector["parser"]), entry, raws, audits,
+                 kind == "public-api" and connector["pagination"] == "page")
 
 
 if __name__ == "__main__":

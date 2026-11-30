@@ -1,0 +1,56 @@
+{
+  "bronze": [
+    {
+      "audits": [],
+      "branch": "audit",
+      "checks": "lake.query_usage.audit_checks",
+      "decimal": [],
+      "key": [
+        "kafka_partition",
+        "kafka_offset"
+      ],
+      "patterns": {},
+      "table": "lake.query_usage.bronze_query_event",
+      "values": [
+        "kafka_timestamp",
+        "payload"
+      ]
+    }
+  ],
+  "build": {
+    "engine": "dbt",
+    "outputs": [
+      "governance_build.query_usage__base.query_usage"
+    ],
+    "publisher": "pub_query_usage",
+    "selector": "query_usage",
+    "writer": "dbt_query_usage"
+  },
+  "connector": {
+    "brokers": "redpanda:9092",
+    "envelope": {
+      "format": "json"
+    },
+    "kind": "kafka",
+    "maxOffsetsPerPartition": 100000,
+    "onMalformed": "set-aside",
+    "payload": "json",
+    "startFrom": "earliest-retained",
+    "topic": "k2.governance.query-usage"
+  },
+  "dagId": "query_usage",
+  "domain": "governance",
+  "fence": "query_usage",
+  "inputs": [],
+  "landing": {
+    "table": "lake.query_usage.landing"
+  },
+  "maintain": {
+    "cron": "26 3 * * *"
+  },
+  "product": "governance.query-usage",
+  "schedule": {
+    "cron": "13 * * * *"
+  },
+  "status": "active"
+}

@@ -72,7 +72,8 @@ def test_the_app_serves_exactly_the_frozen_routes_each_by_get() -> None:
     # frozen document holds neither; they are exactly these two mounts and nothing else is one.
     assert {r.path for r in api.app.routes if isinstance(r, Mount)} == {"/catalog", "/dbt-docs"}
     served = {route.path: route.methods for route in api.app.routes if not isinstance(route, Mount)}
-    assert set(served) == set(frozen)
+    # A frozen route marked `x-k2-unbuilt: <step>` is not served until that step builds it and drops the mark.
+    assert set(served) == {path for path, ops in frozen.items() if "x-k2-unbuilt" not in ops["get"]}
     assert all(methods == {"GET"} for methods in served.values())
     assert all(set(ops) <= {"get", "parameters"} for ops in frozen.values())
 

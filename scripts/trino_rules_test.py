@@ -919,7 +919,7 @@ def swap(path: Path, original: bytes, change: Any, marker: str) -> bool:
 
 
 def rule_of(rules: dict, group_name: str) -> dict:
-    (rule,) = [r for r in rules["tables"] if r.get("group") == group_name]
+    (rule,) = [r for r in rules["tables"] if r.get("group") == group_name and "__asof_" not in r.get("table", "")]  # the view's own rule, not its day slots' copies
     return rule
 
 

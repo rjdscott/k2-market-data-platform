@@ -20,7 +20,9 @@ first failure:
                  their sha256 goes into the log), a password file for each principal the live suite
                  logs in as among them (a partner's or a person's rows it skips, so never asked);
                  disk and memory floors; no dropped backup entry
-                 over data storage still holds; no stateful service changes unless ALLOW_STATEFUL
+                 over data storage still holds; no product it retires queried by a counted principal in
+                 30 days (I-7: the usage svc.platform reads, only when it retires one: retirement);
+                 no stateful service changes unless ALLOW_STATEFUL
                  names it; no other deploy holds the lock (taken before anything); then, on a
                  throwaway lake from the release, S20's access rows and the tested-data marker (a
                  sealed release's pass is kept by its id)
@@ -41,7 +43,8 @@ first failure:
                  DAG whose product is held (k2runs.held as svc.platform, under the release that runs
                  then; unread holds, or no scheduler, keep them all paused: exit 4). A DAG new in the release is never paused or
                  unpaused by deploy: Airflow creates it at its first parse after the swap
- 4 ddl           the one-shots the plan names (lake-init reads the target's storage plan), the storage plan's missing namespaces, and each table of
+ 4 ddl           the one-shots the plan names (lake-init reads the target's storage plan; also, its per-domain
+                 part alone, when the release names a warehouse the live one does not: new_warehouses), the storage plan's missing namespaces, and each table of
                  needs.ddl compared with the catalog: missing is queued, equal is satisfied, different
                  is refused (never an alter or a drop); Spark's tables created now if Spark runs
  5 views-narrow  before any rule can change, each reader view whose contract columns or SQL change loses
@@ -60,7 +63,9 @@ first failure:
  9 rules-loaded  the release's canary runs SELECT 1 and the previous one is refused: its rules are
                  Trino's; then one more refresh period, for the groups' own timer
    ddl-late      the queued tables whose engine had to start or load the rules first (Trino's always)
-   views-widen   each view up to the new contract's columns the tag holds
+   views-widen   each view up to the new contract's columns the tag holds; each day slot's view (I-9) the
+                 same over its own tag, made where that tag holds an audited snapshot, and at both views
+                 steps every slot view the target does not declare dropped through the catalog (sync_slots)
    verify        every pointer (in the VM and in each container that mounts the root), the files under
                  it, each image digest and health check, every default-profile service running, the
                  drift check in tools (what a release attempted since the live one created, its ddl being
@@ -109,15 +114,17 @@ import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import bcrypt
 import yaml
 from k2gen import diff as k2diff
+from k2gen import docset as k2docset
 from k2gen import model
 from k2gen import release as k2release
+from k2gen.checks import versions as k2versions
 from k2gen.emit.trino_etc import CATALOG_URI, S3_ENDPOINT
 from k2gen.model import Release, View
 
@@ -218,6 +225,11 @@ def ctx_from_env(tmp: Path) -> Ctx:
 
 def now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def today() -> date:
+    """The UTC day a day slot's age is counted to (model.slot_stale)."""
+    return datetime.now(timezone.utc).date()
 
 
 def run(*argv: str, check: bool = True, env: dict[str, str] | None = None, input: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -469,6 +481,7 @@ class Plan:
     skipped: list[str]
     create: list[tuple[str, str, str]] = field(default_factory=list)  # (table, engine, DDL) still to create
     remove: list[str] = field(default_factory=list)  # running, and moved out of the default set by the target
+    lake_init_scope: str = "all"  # lake-init's K2_LAKE_INIT_SCOPE at ddl: "domains" when only new_warehouses runs it
 
 
 def files_of(rel: Release) -> dict[str, bytes]:
@@ -929,6 +942,113 @@ def dropped_storage(ctx: Ctx, old: Release | None, new: Release) -> list[str]:
     return held
 
 
+def warehouses(rel: Release | None) -> set[str]:
+    """The warehouses a release's storage plan names: `k2` and one per data domain of contracts/domains.yaml
+    as compiled (ADR-044), exactly what lake-init makes from it (K2_STORAGE_PLAN)."""
+    if rel is None or model.STORAGE_PLAN not in rel.manifest.files:
+        return set()
+    return {w["name"] for w in json.loads((rel.root / model.STORAGE_PLAN).read_bytes())["warehouses"]}
+
+
+def new_warehouses(p: Plan) -> list[str]:
+    """B1-N1, at preflight: a release naming a warehouse the live release does not (a data domain new in it)
+    runs lake-init at its ddl step, before the namespaces go into the warehouse, in its per-domain scope
+    (K2_LAKE_INIT_SCOPE=domains, docker/lake/init-lake.sh): the warehouses made or skipped and each engine's
+    policy rendered with them, no engine secret set and no policy attached. Its lines for the plan.
+
+    Nothing to do from no live release, or when the plan runs lake-init whole already (its compose
+    definition or image changed). Refused, before anything moves: a release that also drops a warehouse
+    (lake-init renders each policy from the target's warehouses, so it would take the dropped one's prefix
+    from the engines before the swap, and a rollback, which runs no one-shot, would leave the live release
+    unable to read it: deploy the drop and the addition as two releases); and one whose compose has no
+    lake-init running its own script. A rerun after a kill plans the same from the same live release, and
+    lake-init's every step is idempotent, so a second run adds nothing."""
+    live = p.sources[0]
+    added = sorted(warehouses(p.target) - warehouses(live)) if live else []
+    if not added or "lake-init" in p.oneshots:
+        return []
+    if dropped := sorted(warehouses(live) - warehouses(p.target)):
+        raise Refused(f"the release adds warehouse(s) {', '.join(added)} and drops {', '.join(dropped)}: lake-init would "
+                      "narrow the engines' policies before the swap, past what a rollback restores; deploy the drop and "
+                      "the addition as two releases")
+    if "lake-init" not in services(p.target) or LAKE_INIT not in p.target.manifest.files:
+        raise Refused(f"the release adds warehouse(s) {', '.join(added)}, which only lake-init makes, and its compose has "
+                      f"no lake-init service running the release's own {LAKE_INIT}")
+    p.oneshots.append("lake-init")
+    p.lake_init_scope = "domains"
+    return [f"lake-init at ddl, its per-domain part: the release adds warehouse(s) {', '.join(added)}"]
+
+
+# --- the retirement rule at preflight (B1-R2; I-7, docs/development/phase-001-interfaces.md) -----------------
+
+RETIREMENT_WINDOW_DAYS = 30  # no query of a retiring product by a counted principal in this many days (I-7)
+USAGE_VIEW = "governance.query_usage.query_usage"  # I-2's reader relation, one row per query and input table
+USAGE_READER = "svc.platform"  # I-7's reader: SELECT on USAGE_VIEW and nothing else of the product (I-2)
+NOT_MADE = ("CATALOG_NOT_FOUND", "SCHEMA_NOT_FOUND", "TABLE_NOT_FOUND")  # the view not made yet: no history
+PLATFORM_OWN = re.compile(r"(dbt_|pub_).*|k2_release_[0-9a-f]{12}")  # I-2: the platform's own by name
+
+
+def retiring(target: Release, live: Release | None) -> list[str]:
+    """The products `target` retires against the live release: deprecated there, retired here, the one
+    transition into retired (k2gen.checks.versions); none from no live release."""
+    was = {x.id for x in live.manifest.products if x.status == "deprecated"} if live else set()
+    return sorted(x.id for x in target.manifest.products if x.status == "retired" and x.id in was)
+
+
+def utc(epoch: Any) -> str | None:
+    return None if epoch is None else datetime.fromtimestamp(float(epoch), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def usage(ctx: Ctx, live: Release, products: list[str]) -> dict[str, Any]:
+    """I-7's usage file for `products`, read from USAGE_VIEW as USAGE_READER over TLS, readAt taken before the
+    read: historyStart the oldest created_at of every row (null while the view is empty or not made); each
+    product's newestQuery its newest created_at by a counted principal (I-2: a session user not the platform's
+    own, by name or by kind service in the live release's principals). Unreadable usage refuses: no file."""
+    declared = yaml.safe_load((live.root / model.DOCUMENTS_DIR / model.PRINCIPALS).read_bytes()) or {}
+    service = {x["id"] for x in declared.get("principals") or [] if x.get("kind") == "service"}
+    names = {pid.split(".", 1)[1]: pid for pid in products}
+    read_at = now()
+    try:
+        ((start,),) = sql(ctx, USAGE_READER, f'SELECT to_unixtime(min("created_at")) FROM {USAGE_VIEW}')["rows"]
+        rows = sql(ctx, USAGE_READER, f'SELECT "product", "session_user", to_unixtime(max("created_at")) FROM {USAGE_VIEW} '
+                                      f'WHERE "product" IN ({", ".join(map(model.sql_literal, sorted(names)))}) '
+                                      'GROUP BY "product", "session_user"')["rows"]
+    except k2tools.TrinoError as e:
+        if e.name not in NOT_MADE:
+            raise Refused(f"the release retires {', '.join(products)}, but {USAGE_VIEW} could not be read as {USAGE_READER}: {e}") from None
+        start, rows = None, []
+    except FileNotFoundError:
+        missing = model.password_file(USAGE_READER)
+        raise Refused(f"the release retires {', '.join(products)}, whose usage {USAGE_READER} reads, and {missing} is missing "
+                      f"under {ctx.secrets} ({make_for(missing)})") from None
+    except (k2tools.Unreachable, TimeoutError) as e:
+        raise Refused(f"the release retires {', '.join(products)}, but Trino gave no usage: {type(e).__name__}: {e}") from None
+    newest: dict[str, float] = {}
+    for name, user, at in rows:
+        if at is not None and user not in service and not PLATFORM_OWN.fullmatch(user):
+            newest[name] = max(newest.get(name, at), at)
+    return {"windowDays": RETIREMENT_WINDOW_DAYS, "readAt": read_at, "historyStart": utc(start),
+            "products": {pid: {"newestQuery": utc(newest.get(name))} for name, pid in names.items()}}
+
+
+def retirement(ctx: Ctx, target: Release, live: Release | None) -> list[str]:
+    """Each product the target retires held to I-7's usage rule (k2gen.checks.versions.retirement) over the
+    usage file written to deploy's own temporary directory, never a release or the root; an error finding
+    refuses before anything moves. A target that retires nothing reads nothing. Lines for the preflight."""
+    products = retiring(target, live)
+    if not products or live is None:
+        return []
+    path = ctx.tmp / "usage.json"
+    path.write_text(json.dumps(usage(ctx, live, products), indent=2) + "\n")
+    file = json.loads(path.read_text())
+    found = k2versions.retirement(k2docset.read(target.root / model.DOCUMENTS_DIR), k2docset.read(live.root / model.DOCUMENTS_DIR), file)
+    if errors := [f for f in found if f.severity == "error"]:
+        raise Refused(f"the release retires {', '.join(products)}, and usage read as {USAGE_READER} at {file['readAt']} refuses it: "
+                      + "; ".join(f"{f.code} {f.path}: {f.message}" for f in errors))
+    return [f"retirement of {pid}: no counted query in the {RETIREMENT_WINDOW_DAYS} days before {file['readAt']} "
+            f"(usage from {file['historyStart']})" for pid in products]
+
+
 def secrets_health(ctx: Ctx) -> None:
     """Before anything touches the stack: the .env file's mode (scripts/check-env.py --mode-only) and every
     password.db line well formed and known (`make principals-status`, exit 1 on a malformed or stale one)."""
@@ -957,6 +1077,10 @@ def preflight(ctx: Ctx, p: Plan) -> None:
     if held := dropped_storage(ctx, p.sources[0], p.target):
         raise Refused(f"the release's backup set drops {'; '.join(held)}, which storage still holds; "
                       "copy and drop it first with `make drop TARGET=...` (docs/runbooks/drop-and-rebuild.md)")
+    for line in retirement(ctx, p.target, p.sources[0]):
+        ctx.say(f"  {line}")
+    for line in new_warehouses(p):
+        ctx.say(f"  {line}")
     run(*compose(ctx, p.target, "config", "-q"), env=compose_env(ctx))
     for line in release_suite(ctx, p.target):
         ctx.say(f"  {line}")
@@ -1128,10 +1252,12 @@ def live_view(ctx: Ctx, v: View) -> list[str] | None:
 
 
 def tagged(ctx: Ctx, v: View) -> dict[str, str] | None:
-    """The columns and types of the base at its `audited` tag, as the view's owner reads them."""
+    """The columns and types of the base at the view's tag (`audited`, or a day slot's `asof_<i>`), as
+    the view's owner reads them."""
+    tag = model.AUDITED_TAG if v.slot is None else model.slot_tag(v.slot)
     try:
         result = sql(ctx, v.owner, f"SELECT * FROM {model.quote_relation(v.base)} FOR VERSION AS OF "
-                                   f"{model.sql_literal(model.AUDITED_TAG)} LIMIT 0")
+                                   f"{model.sql_literal(tag)} LIMIT 0")
     except k2tools.TrinoError as e:
         if re.search(r"(?i)(tag|ref|version|snapshot).*(not found|does not exist)|cannot find", str(e)):
             return None
@@ -1169,11 +1295,12 @@ except NoCommonColumns as e:
 """
 
 
-def statements(ctx: Ctx, rel: Release, v: View, old: dict[str, str], new: dict[str, str]) -> tuple[str | None, str]:
+def statements(ctx: Ctx, rel: Release, v: View, old: dict[str, str] | None, new: dict[str, str]) -> tuple[str | None, str]:
     """k2gen.emit.lake.view_update's two statements as `rel`'s own k2gen writes them, run in rel's tools
     image: each release's view shape is the one its own rules can read (the guarded view of the review
-    of S12 needs the `$refs` grant only its release's rules give)."""
-    arg = json.dumps({"view": dataclasses.asdict(v), "old": old, "new": new})
+    of S12 needs the `$refs` grant only its release's rules give). A reader view goes as its four fields
+    alone: the View of a release before the day slots (I-9) takes no `slot`, and a rollback runs its k2gen."""
+    arg = json.dumps({"view": {k: x for k, x in dataclasses.asdict(v).items() if x is not None}, "old": old, "new": new})
     out = run("docker", "run", "--rm", "--network", "none", "--memory", "256m", rel.manifest.images["tools"],
               "python3", "-c", STATEMENTS, arg).stdout.strip().splitlines()[-1]
     doc = json.loads(out)
@@ -1203,7 +1330,7 @@ def sync_views(ctx: Ctx, p: Plan, phase: str) -> list[str]:
             lines += _sync_view(ctx, p, phase, source, v, unsure=phase == "narrow" and len(by) < len(p.sources))
         except Exception as e:  # which view could not be synced: after a rollback's swap that is exit 3
             raise Failed(f"view {v.relation} not synced ({phase}): {type(e).__name__}: {e}") from e
-    return lines
+    return lines + sync_slots(ctx, p, phase)
 
 
 def _sync_view(ctx: Ctx, p: Plan, phase: str, source: Release | None, v: View, unsure: bool = False) -> list[str]:
@@ -1246,6 +1373,172 @@ def _sync_view(ctx: Ctx, p: Plan, phase: str, source: Release | None, v: View, u
         lines.append(f"{v.relation}: {', '.join(missing)} failing closed until republished: the contract has "
                      "them, the tested snapshot does not; SKIP reconcile: phase 002 builds the product pipeline")
     return lines
+
+
+# --- steps 5 and 9, the day slots' views (I-9, B1-S5) -----------------------------------------
+#
+# A slot view, `<view>__asof_<i>` of views.json's `slots`, is synced as its reader view is, over its own
+# tag `asof_<i>`, with three differences. Deploy creates it at views-widen, once the target's rules name
+# it, wherever its tag stands (I-9; a roll-forward finds the tags a rollback left; the wrapper makes the
+# rest at each publish), as a reader view is made over `audited`: a slot tag no recorded publish moved is
+# the drift check's to name, with run records (the wrapper's reconcile), never a view deploy drops, which
+# its own verify, without them, calls missing (the rehearsal of 2026-11-30). One whose snapshot holds no column of
+# the contract is dropped, before the swap at views-narrow when the contract drops them. And at both
+# steps every slot view the target does not declare is dropped: a release before I-9 declares none, its
+# rules name none (so no principal can drop one through Trino), and its drift check, the wrapper's
+# reconcile, would call each a view the release does not declare and fail every build. Those drops go
+# through the catalog's own API (DROP_SLOTS, in a tools one-shot on the catalog's network), so they need
+# neither Trino nor a rule. The `asof_*` tags stay: a release before I-9 reads no ref but `main` and
+# `audited` (its drift check, its wrapper, maintain's vanished-ref check), and Iceberg never expires a
+# tagged snapshot, so they hold at most model.ASOF_SLOTS snapshots of each output until a release with
+# slots moves them again.
+
+SLOT_VIEW = re.compile(r"[a-z][a-z0-9_]*__asof_[0-7]")  # model.slot_view_relation's name: no table name holds `__`
+DROP_SLOTS = r"""
+import json, re, sys
+sys.path.insert(0, "/opt/k2/verify")
+from catalog_drift import Catalog, Unreachable, call
+a = json.loads(sys.argv[1])
+slot, keep, drop, gone = re.compile(a["pattern"]), set(a["keep"]), set(a["drop"]), []
+for w, spaces in sorted(a["namespaces"].items()):
+    cat = Catalog(a["uri"], w)
+    for ns in spaces:
+        try:
+            names = cat.views(ns)
+        except Unreachable as e:
+            if "HTTP 404" in str(e):
+                continue  # a namespace no deploy has made yet holds no view
+            raise
+        for v in sorted(names):
+            r = f"{w}.{ns}.{v}"
+            if slot.fullmatch(v) and (r in drop or r not in keep):
+                st, _ = call("DELETE", f"{cat.base}/namespaces/{ns}/views/{v}")
+                if st not in (200, 204, 404):
+                    sys.exit(f"DELETE view {r}: HTTP {st}")
+                gone.append(r)
+print(json.dumps(gone))
+"""
+
+
+def slots_of(rel: Release | None) -> dict[str, View]:
+    """A release's slot views by relation; none for a release before I-9 (no `slots` key)."""
+    if rel is None or model.VIEWS not in rel.manifest.files:
+        return {}
+    return {s["relation"]: View(s["relation"], s["base"], tuple(s["columns"]), s["owner"], s["slot"], s["slotOf"])
+            for s in json.loads((rel.root / model.VIEWS).read_bytes()).get("slots", [])}
+
+
+def changed_slots(p: Plan) -> list[View]:
+    """The target's slot views new or changed against any release the plan moves from, as views are."""
+    target, out = slots_of(p.target), {}
+    for s in p.sources:
+        before = slots_of(s)
+        out |= {r: v for r, v in target.items() if r not in before or before[r].columns != v.columns
+                or s.manifest.files.get(model.view_sql_path(r)) != p.target.manifest.files.get(model.view_sql_path(r))}
+    return [out[r] for r in sorted(out)]
+
+
+def drop_slots(ctx: Ctx, p: Plan, drop: set[str]) -> list[str]:
+    """Every slot view in the reader namespaces of the plan's releases that the target does not declare,
+    and each of `drop`, removed through the catalog's REST API: the checkout's catalog_drift.py (its
+    Catalog and call, stdlib alone) in the target's tools one-shot, as the drift check runs. Idempotent."""
+    spaces: dict[str, set[str]] = {}
+    for rel in (p.target, *p.sources):
+        for r in (*views_of(rel), *slots_of(rel)):
+            w, ns, _ = r.split(".")  # a reader catalog is its domain's warehouse (model.reader_catalog, model.warehouse)
+            spaces.setdefault(w, set()).add(ns)
+    if not spaces:
+        return []
+    arg = json.dumps({"uri": CATALOG_URI, "pattern": SLOT_VIEW.pattern, "keep": sorted(slots_of(p.target)), "drop": sorted(drop),
+                      "namespaces": {w: sorted(ns) for w, ns in spaces.items()}})
+    script = ctx.home / "scripts" / "verify" / "catalog_drift.py"
+    out = tools(ctx, p.target, "-c", DROP_SLOTS, arg, mounts=(f"{script}:/opt/k2/verify/catalog_drift.py:ro",), entry="python3")
+    gone: list[str] = json.loads(out.strip().splitlines()[-1])
+    why = {r: "its tag's snapshot holds no column of the contract, or its slot is past its life" for r in drop}
+    return [f"slot view {r}: dropped through the catalog ({why.get(r, f'{p.target.id} does not declare it')})" for r in gone]
+
+
+def sync_slots(ctx: Ctx, p: Plan, phase: str) -> list[str]:
+    """sync_views' second half: the target's changed slot views, narrowed before the swap and created or
+    widened once its rules load, then drop_slots. Nothing before a first deploy's rules load."""
+    if phase == "narrow" and p.sources == [None]:
+        return []
+    drop: set[str] = set()
+    counts: dict[str, int] = {}
+    refs: dict[str, dict[str, tuple[str, int]]] = {}
+    for v in changed_slots(p):
+        by = [s for s in p.sources if s and v.relation in slots_of(s)]
+        if phase == "narrow" and not by:  # the loaded rules name no such view: nothing readable to narrow
+            continue
+        try:
+            outcome = (_narrow_slot(ctx, p, v, by[0], unsure=len(by) < len(p.sources)) if phase == "narrow"
+                       else _widen_slot(ctx, p, v, refs))
+        except Exception as e:
+            raise Failed(f"slot view {v.relation} not synced ({phase}): {type(e).__name__}: {e}") from e
+        if outcome == "drop":
+            drop.add(v.relation)
+        counts[outcome] = counts.get(outcome, 0) + 1
+    lines = [f"slot views ({phase}): " + ", ".join(f"{n} {what}" for what, n in sorted(counts.items()))] if counts else []
+    return lines + drop_slots(ctx, p, drop)
+
+
+def _narrow_slot(ctx: Ctx, p: Plan, v: View, source: Release, unsure: bool) -> str:
+    """Down to the target's columns that the view and its tag both hold, before any rule can change: in
+    the target's shape if the loaded rules admit it, else the source's (as _sync_view)."""
+    try:
+        live = live_view(ctx, v)
+    except k2tools.TrinoError as e:
+        if not (unsure and e.name == "PERMISSION_DENIED"):
+            raise
+        return "left (the loaded rules refuse its publisher)"
+    tag = tagged(ctx, v) if live else None
+    if live is None or tag is None:
+        return "left (no view or no tag)"
+    old = {c: tag[c] for c in live if c in tag}
+    if not [c for c in v.columns if c in old]:
+        return "drop"
+    narrow = str(statements(ctx, p.target, v, old, tag)[0])
+    stored = stored_view(ctx, v) or ""
+    if tokens(view_body(narrow)) == tokens(stored):
+        return "unchanged"
+    try:
+        sql(ctx, v.owner, narrow)
+    except k2tools.TrinoError as e:
+        if e.name != "PERMISSION_DENIED":
+            raise
+        legacy = str(statements(ctx, source, v, old, tag)[0])
+        if tokens(view_body(legacy)) != tokens(stored):
+            sql(ctx, v.owner, legacy)
+    return "narrowed"
+
+
+def _widen_slot(ctx: Ctx, p: Plan, v: View, refs: dict[str, dict[str, tuple[str, int]]]) -> str:
+    """Created or widened to the target's columns its tag holds, under the target's rules; one whose tag's
+    snapshot holds no column of the contract, or past its life (its marker more than
+    model.ASOF_MAX_AGE_DAYS UTC days old: maintain drops its refs, B1-S9), is dropped. No tag: the view,
+    if one stands, fails closed at its guard and is left."""
+    if v.base not in refs:
+        try:
+            rows = sql(ctx, v.owner, f"SELECT name, type, snapshot_id FROM {model.quote_relation(v.base + '$refs')}")["rows"]
+        except k2tools.TrinoError as e:
+            if e.name not in ("TABLE_NOT_FOUND", "SCHEMA_NOT_FOUND"):
+                raise
+            rows = []  # not built yet: no tag
+        refs[v.base] = {r[0]: (str(r[1]), int(r[2])) for r in rows}
+    ref = refs[v.base].get(model.slot_tag(v.slot)) if v.slot is not None else None
+    if ref is None or ref[0] != "TAG":
+        return "left (no tag)"
+    days = [d for n, (_, sid) in refs[v.base].items() if (d := model.marker_day(n)) and d[0] == v.slot and sid == ref[1]]
+    if days and model.slot_stale(max(days)[1], today()):
+        return "drop"
+    tag = tagged(ctx, v)
+    if not tag or not [c for c in v.columns if c in tag]:
+        return "drop"
+    widen = statements(ctx, p.target, v, None, tag)[1]
+    if tokens(view_body(widen)) == tokens(stored_view(ctx, v) or ""):
+        return "unchanged"
+    sql(ctx, v.owner, widen)
+    return "created or widened"
 
 
 # --- step 6, the canary ------------------------------------------------------------------
@@ -1549,6 +1842,24 @@ def access_live(ctx: Ctx, rel: Release, out: Path) -> subprocess.CompletedProces
     return done
 
 
+def live_waits(target: Release, pending: list[str]) -> list[str]:
+    """The drift check's pending lines the live suite waits for. A day slot not yet published, or aged
+    out (I-9), is no live row's: the live rows read only the canary's newest standing slot
+    (access_verify.resolve), so slot lines wait only while no slot of a canary view stands (the first
+    deploy of a release with slots, until the canary's first publish under it). Every other line waits."""
+    import access_verify  # by name, not _load, as preflight imports it
+    slots = slots_of(target)
+    down = {r for r in slots if any(x.startswith(f"PENDING view {r}:") for x in pending)}
+    out = [x for x in pending if not any(x.startswith(f"PENDING view {r}:") for r in down)
+           and not re.match(r"PENDING tag \S+ asof_[0-9]: ", x)]
+    domain, name = access_verify.CANARY_PRODUCT.split(".", 1)
+    canary = f"{model.reader_catalog(domain)}.{model.reader_namespace(name)}"
+    for view in sorted({v.slot_of for v in slots.values() if v.slot_of and v.slot_of.rsplit(".", 1)[0] == canary}):
+        if all(r in down for r, v in slots.items() if v.slot_of == view):
+            out.append(f"no day slot of {view} stands yet, and the canary's live rows read its newest")
+    return out
+
+
 def s20_checks(ctx: Ctx, target: Release) -> tuple[list[str], list[str]]:
     """(lines, what is wrong): the drift check, then the access suite on the live system
     (`make access-verify LIVE=1`), its rows for every product the drift check finds published."""
@@ -1570,8 +1881,8 @@ def s20_checks(ctx: Ctx, target: Release) -> tuple[list[str], list[str]]:
     else:  # its DRIFT lines, not the output's tail: a SKIP line per tag can push every one out of it
         found = d["doc"].get("differences") or []
         wrong.append(f"catalog drift check exit {d['exit']}: {' | '.join(map(str, found)) if found else d['text']}")
-    if pending:
-        lines.append(f"SKIP access-verify LIVE=1: not yet published, so no live row can read it: {', '.join(pending)}; "
+    if waits := live_waits(target, pending):
+        lines.append(f"SKIP access-verify LIVE=1: not yet published, so no live row can read it: {', '.join(waits)}; "
                      "every row ran on a throwaway lake at release time (preflight); phase 002 publishes them")
         return lines, wrong
     result = verify_dir(ctx) / f"{target.id}.access-live.json"
@@ -1792,7 +2103,8 @@ def ddl(ctx: Ctx, p: Plan) -> list[str]:
     # which still names the previous release, or nothing yet.
     for s in p.oneshots:  # a fresh container each time, so an old exit is never read as this run's
         run(*compose(ctx, p.target, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--force-recreate", s),
-            env={**compose_env(ctx), "K2_STORAGE_PLAN": plan, "K2_LAKE_INIT_RELEASE": p.target.id})
+            env={**compose_env(ctx), "K2_STORAGE_PLAN": plan, "K2_LAKE_INIT_RELEASE": p.target.id,
+                 "K2_LAKE_INIT_SCOPE": p.lake_init_scope})
         out.append(f"one-shot {s} exited 0 in {wait_service(ctx, s, True):.1f} s")
     out += tools(ctx, p.target, "namespaces", CATALOG_URI, plan).splitlines() or ["every namespace exists"]
     return out + compare_ddl(ctx, p) + create_tables(ctx, p, late=False)
@@ -2033,6 +2345,55 @@ def build_images(ctx: Ctx, tree: Path, compose_doc: dict[str, Any]) -> dict[str,
     return refs
 
 
+# make release's three one-shots (B1-C3; I-4, docs/development/phase-001-interfaces.md, "Lineage"): the tag's
+# tools image writes the set's dbt project, the tag's dbt-runner image parses it into dbt's manifest, and tools
+# compiles the set with the manifest's model edges. Each has no network, runs as the host user and hands the next
+# its output on stdin, so the git directory (read-only) and, last, the releases root are all that is mounted:
+# Docker Desktop shares the home directory, not /tmp, and no service but tools writes the root (ADR-058 part 2).
+# Only `k2gen release` without --dbt-manifest (scripts/verify/ci-validate.sh, spine-e2e's offline release
+# stage) compiles a catalog that says modelEdges notCompiled; every release make release seals passed it.
+DBT_TREE = 'k2gen docset --tag "$1" --repo /repo.git --out /tmp/set >&2 && k2gen dbt-tree --set /tmp/set --out /tmp/dbt >&2 && tar -C /tmp/dbt -cf - .'
+DBT_PARSE = ("mkdir /tmp/dbt && tar -x -C /tmp/dbt && dbt parse --project-dir /tmp/dbt --profiles-dir /opt/k2/dbt "
+             "--target-path /tmp/target --log-path /tmp/logs --no-partial-parse >&2 && cat /tmp/target/manifest.json")
+COMPILE = ('printf %s "$K2_IMAGES" > /tmp/images.json && cat > /tmp/manifest.json && '
+           'k2gen docset --tag "$1" --repo /repo.git --out /tmp/set && k2gen release --set /tmp/set --previous "$2" '
+           '--images /tmp/images.json --out /k2/releases --dbt-manifest /tmp/manifest.json')
+# dbt parse renders dbt/profiles.yml, which names a host and a password, and connects to nothing: `k2-dbt docs`'s
+# placeholders (docker/dbt-runner/k2_dbt.py docs_env), a host that never resolves, and its confinement (sites).
+PARSE_FLAGS = ("--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "--cap-drop", "ALL", "--security-opt",
+               "no-new-privileges:true", "--pids-limit", "256", "--cpus", "0.5", "--memory", "768m",
+               "-e", "K2_TRINO_HOST=trino.invalid", "-e", "DBT_ENV_SECRET_K2_TRINO_PASSWORD=unused",
+               "-e", "DBT_SEND_ANONYMOUS_USAGE_STATS=false", "-e", "DBT_USE_COLORS=false", "-e", "LANG=C.UTF-8")
+
+
+def compile_step(image: str, script: str, *args: str, flags: tuple[str, ...] = (), data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+    """One of make release's one-shots: `script` run by sh in `image` with `args`, `data` on its stdin."""
+    return subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
+                           *flags, image, "sh", "-c", script, "sh", *args], input=data, capture_output=True)
+
+
+def step_tail(done: subprocess.CompletedProcess[bytes], n: int = 6) -> str:
+    return " | ".join(done.stderr.decode(errors="replace").strip().splitlines()[-n:])
+
+
+def dbt_manifest(tag: str, refs: dict[str, str], repo: tuple[str, ...]) -> bytes:
+    """dbt's manifest of the tag's dbt project, parsed in the tag's dbt-runner image (built from the tag's tree by
+    build_images, as every local image is, or named by IMAGES=), which mounts nothing; any failure refuses."""
+    tree = compile_step(refs["tools"], DBT_TREE, tag, flags=repo)
+    if tree.returncode:
+        raise Refused(f"{tag}: the tools image could not write its dbt project (k2gen docset, dbt-tree): {step_tail(tree)}")
+    parsed = compile_step(refs["dbt-runner"], DBT_PARSE, flags=PARSE_FLAGS, data=tree.stdout)
+    if parsed.returncode:
+        raise Refused(f"{tag}: dbt parse in {refs['dbt-runner']} exited {parsed.returncode}: {step_tail(parsed)}; nothing compiled")
+    try:
+        manifest = json.loads(parsed.stdout)
+    except ValueError:
+        manifest = None
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("parent_map"), dict):
+        raise Refused(f"{tag}: dbt parse in {refs['dbt-runner']} gave no manifest with a parent_map; nothing compiled")
+    return parsed.stdout
+
+
 def compile_release(ctx: Ctx, tag: str, images: Path | None) -> str:
     if run("git", "-C", str(ctx.home), "cat-file", "-t", f"refs/tags/{tag}", check=False).stdout.strip() != "tag":
         raise Refused(f"{tag}: not an annotated tag in {ctx.home}")
@@ -2046,22 +2407,24 @@ def compile_release(ctx: Ctx, tag: str, images: Path | None) -> str:
     refs = json.loads(images.read_text()) if images else build_images(ctx, tree, doc)
     if "tools" not in refs:
         raise Refused("the tag's compose has no tools service, which compiles and deploys a release")
+    if "dbt-runner" not in refs:
+        raise Refused("the tag's compose has no dbt-runner service" + (f" (or {images} names none)" if images else "")
+                      + ", whose image parses the release's dbt project for the catalog's model edges (I-4)")
     good, _ = resolve(ctx)
     gitdir = Path(run("git", "-C", str(ctx.home), "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
+    repo = ("-v", f"{gitdir}:/repo.git:ro")
+    manifest = dbt_manifest(tag, refs, repo)
     ctx.root.mkdir(parents=True, exist_ok=True)  # created once, here, by the host user: never by docker as root
-    # Only the git directory and the root are mounted: Docker Desktop shares the home directory, not /tmp.
-    out = run("docker", "run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
-              "-v", f"{gitdir}:/repo.git:ro", "-v", f"{ctx.root}:{model.RELEASES_MOUNT}",
-              "-e", f"K2_IMAGES={json.dumps(refs)}", refs["tools"], "sh", "-c",
-              'printf %s "$K2_IMAGES" > /tmp/images.json && k2gen docset --tag "$1" --repo /repo.git --out /tmp/set && '
-              'k2gen release --set /tmp/set --previous "$2" --images /tmp/images.json --out /k2/releases',
-              "sh", tag, f"{model.RELEASES_MOUNT}/{good.id}" if good else "none", check=False)
-    if out.returncode:  # the checks library's findings come first on stderr: name them, not the traceback
-        found = [x for x in out.stderr.splitlines() if x.startswith(("error ", "warning "))]
-        raise Refused(f"{tag} does not compile: " + ("; ".join(found) or tail(out, 6)))
-    for line in out.stderr.strip().splitlines():
+    done = compile_step(refs["tools"], COMPILE, tag, f"{model.RELEASES_MOUNT}/{good.id}" if good else "none",
+                        flags=(*repo, "-v", f"{ctx.root}:{model.RELEASES_MOUNT}", "-e", f"K2_IMAGES={json.dumps(refs)}"),
+                        data=manifest)
+    stderr = done.stderr.decode(errors="replace")
+    if done.returncode:  # the checks library's findings come first on stderr: name them, not the traceback
+        found = [x for x in stderr.splitlines() if x.startswith(("error ", "warning "))]
+        raise Refused(f"{tag} does not compile: " + ("; ".join(found) or step_tail(done)))
+    for line in stderr.strip().splitlines():
         ctx.say(f"  {line}")
-    rid = out.stdout.strip().splitlines()[-1]
+    rid = done.stdout.decode().strip().splitlines()[-1]
     # Docker Desktop keeps a chmod made in a container in its own metadata, so the host still sees the
     # tree writable: seal it here as well, the compiler's way, then check it as a deploy will.
     k2release._seal(ctx.root / rid)

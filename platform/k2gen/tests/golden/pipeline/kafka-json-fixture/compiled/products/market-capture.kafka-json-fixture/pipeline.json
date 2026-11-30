@@ -1,0 +1,46 @@
+{
+  "bronze": [
+    {
+      "audits": [],
+      "branch": "audit",
+      "checks": "lake.kafka_json_fixture.audit_checks",
+      "decimal": [],
+      "key": [
+        "kafka_partition",
+        "kafka_offset"
+      ],
+      "patterns": {},
+      "table": "lake.kafka_json_fixture.bronze_events",
+      "values": [
+        "kafka_timestamp",
+        "payload"
+      ]
+    }
+  ],
+  "connector": {
+    "brokers": "redpanda:9092",
+    "envelope": {
+      "format": "json"
+    },
+    "kind": "kafka",
+    "maxOffsetsPerPartition": 100000,
+    "payload": "json",
+    "startFrom": "earliest-retained",
+    "topic": "fixture.kafka-path.json"
+  },
+  "dagId": "kafka_json_fixture",
+  "domain": "market-capture",
+  "fence": "kafka_json_fixture",
+  "inputs": [],
+  "landing": {
+    "table": "lake.kafka_json_fixture.landing"
+  },
+  "maintain": {
+    "cron": "44 5 * * *"
+  },
+  "product": "market-capture.kafka-json-fixture",
+  "schedule": {
+    "cron": "13 * * * *"
+  },
+  "status": "active"
+}

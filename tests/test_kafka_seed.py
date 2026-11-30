@@ -29,3 +29,10 @@ def test_every_fixture_line_is_one_frame_numbered_from_one():
     streams = collections.Counter(r[1] for r in rows)
     assert streams["trade"] == 3 and streams["control"] == 3 and "unparseable" not in streams
     assert {r[2] for r in rows if r[1] == "trade"} == {"BTC/USD"}
+
+
+def test_a_json_products_fixture_is_its_values_as_bytes_and_capture_lines_are_not_one(tmp_path):
+    f = tmp_path / "json.jsonl"
+    f.write_text('{"key": "q-1", "value": "7b7d"}\n\n{"key": null, "value": null}\n{"key": "b", "value": "ff7b"}\n')
+    assert seed.values(str(f)) == [(b"q-1", b"{}"), (None, None), (b"b", b"\xff{")]  # any bytes: not UTF-8 too
+    assert seed.values(str(FIXTURE)) is None  # capture's lines: framed as capture frames them

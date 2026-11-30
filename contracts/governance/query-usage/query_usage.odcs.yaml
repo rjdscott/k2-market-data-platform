@@ -1,0 +1,130 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: governance.query-usage.query_usage
+name: query_usage
+version: 1.0.0
+domain: governance
+description:
+  purpose: >-
+    One row per completed Trino query and input table, over the bronze events created in the 90
+    days before the build started (I-2): a query that read no table is one row, input_ordinal 0,
+    its five input columns null. A query listed twice in bronze (the producer's retry) keeps the
+    row of its lowest (kafka_partition, kafka_offset). An event missing a column this table
+    requires is not here.
+team:
+  name: platform-team
+schema:
+  - id: query_usage
+    name: query_usage
+    physicalName: query_usage.query_usage
+    physicalType: table
+    properties:
+      - name: query_id
+        physicalType: varchar
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 1
+        description: Trino's query id (eventPayload.metadata.queryId).
+      - name: input_ordinal
+        physicalType: integer
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 2
+        description: The input's position in eventPayload.ioMetadata.inputs, from 0; 0 for a query that read no table.
+      - name: query_state
+        physicalType: varchar
+        required: true
+        description: How the query ended (metadata.queryState), FINISHED or FAILED.
+      - name: session_user
+        physicalType: varchar
+        required: true
+        description: The session user (context.user), the caller for a k2-api read; a pseudonymous principal.
+      - name: principal
+        physicalType: varchar
+        description: The authenticated identity (context.principal), svc.api for a k2-api read.
+      - name: source
+        physicalType: varchar
+        description: The client's declared source (context.source), k2-api or k2site for the platform's own readers.
+      - name: error_code
+        physicalType: integer
+        description: Trino's error code (failureInfo.errorCode.code); null for a finished query.
+      - name: error_name
+        physicalType: varchar
+        description: The error's name (failureInfo.errorCode.name), PERMISSION_DENIED for a refused read.
+      - name: error_type
+        physicalType: varchar
+        description: The error's type (failureInfo.errorCode.type), USER_ERROR for a refused read.
+      - name: created_at
+        physicalType: timestamp(6) with time zone
+        required: true
+        description: When Trino created the query (createTime), UTC.
+        customProperties:
+          - property: time
+            value: event
+      - name: started_at
+        physicalType: timestamp(6) with time zone
+        description: When the query began executing (executionStartTime), UTC; null when the event gives none.
+      - name: ended_at
+        physicalType: timestamp(6) with time zone
+        required: true
+        description: When the query ended (endTime), UTC.
+      - name: catalog_name
+        physicalType: varchar
+        description: The input's catalog (ioMetadata.inputs[i].catalogName).
+      - name: schema_name
+        physicalType: varchar
+        description: The input's schema (inputs[i].schema), a base namespace for a read through a reader view.
+      - name: table_name
+        physicalType: varchar
+        description: The input's table as written (inputs[i].table), its $refs table among them for a view's guard.
+      - name: columns
+        physicalType: array(varchar)
+        description: The input's column names, in the event's order.
+      - name: product
+        physicalType: varchar
+        description: >-
+          The name of the product the input belongs to: its schema less the base namespace's suffix,
+          each _ made -, for any catalog but system; null for system. A read of a reader view or slot
+          view shows as its base, so every read of a product carries its name; a name no product
+          of the release has (run-records) is no product's.
+      - name: kafka_partition
+        physicalType: integer
+        required: true
+        description: The bronze row's partition; with kafka_offset, the row's lineage to bronze and the topic.
+      - name: kafka_offset
+        physicalType: bigint
+        required: true
+        description: The bronze row's offset.
+    quality:
+      - name: usage_events_recent
+        type: custom
+        engine: dbt
+        implementation:
+          k2_quality:
+            arguments:
+              # the rows created in the 2 hours before the test; 1 for a table that never held one
+              query: >-
+                select case when count(*) = 0 then 1
+                else count_if(created_at >= current_timestamp - interval '2' hour) end
+                from ${table}
+              holds: "metric_value > 0"
+            config:
+              severity: error
+        description: >-
+          Trino's listener is live. It writes an event for every query, the platform's own included,
+          and this DAG's previous run queried Trino an hour before, so a table whose newest event is
+          over 2 hours old means no event has landed since: the listener is off (a Trino start that
+          could not reach Redpanda leaves it off until Trino's next start, W0-1) or the topic stopped
+          reaching bronze. The build fails, so ProductRunFailed_query_usage fires within 3 hours of
+          the last event; restart Trino with Redpanda up. An empty table passes (a throwaway lake, or a
+          stack before its first event, which usage-tick.sh checks at deploy); the first run after a
+          platform idle for 2 hours fails once.
+customProperties:
+  - property: layer
+    value: silver
+  - property: build
+    value: dbt
+  - property: backup
+    value: rebuild  # rebuilt from bronze, which the landing restages
+  - property: partitioning
+    value: [day(created_at)]

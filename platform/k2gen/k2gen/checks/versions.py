@@ -22,6 +22,13 @@ reads a table that is retired; a deprecated product takes no new reader; a pause
 product builds nothing, so its columns and outputs stay as they were. `previous` None (a first
 release): every product is new.
 
+A retirement, deprecated in the previous release and retired in this one, also needs no declared
+reader (versions.retired-with-readers, from the documents) and no query in the usage window
+(I-7, docs/development/phase-001-interfaces.md, "The retirement input"). Usage is not a document:
+deploy's preflight reads it from Trino into a file, and `retirement` holds a retirement to it
+(`k2gen check --usage`); `check`, which has no file, warns that the rule was not evaluated
+(versions.usage-not-evaluated).
+
 A finding's message starts with the JSONPath, in the finding's document, of what to fix, as
 model.schema_errors and the documents check write it.
 """
@@ -29,8 +36,10 @@ model.schema_errors and the documents check write it.
 from __future__ import annotations
 
 import posixpath
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from typing import Any
 
 from k2gen.model import Delay, DocumentSet, Finding, RolePolicy, RowScope, document_kind, parse
@@ -85,7 +94,7 @@ class _Set:
 def check(docs: DocumentSet, previous: DocumentSet | None) -> list[Finding]:
     new = _index(docs)
     old = _index(previous) if previous is not None else None
-    found = _transitions(new, old) + _inputs(new, old)
+    found = _transitions(new, old) + _inputs(new, old) + _readers(new, old)
     return found + _versions(new, old) if old else found
 
 
@@ -146,6 +155,103 @@ def _transition_text(pid: str, was: str | None, now: str | None) -> str:
     may = " or ".join(sorted(s for s in ALLOWED[was] if s not in (was, None)))
     return f"$.status: {was} -> {now} is not allowed; from {was} a product may become {may}" + (
         "; retired follows deprecated only" if now == "retired" else "")
+
+
+# --- Retirement: readers and usage (I-7) -----------------------------------------------
+
+NOT_EVALUATED = "versions.usage-not-evaluated"
+USAGE_KEYS = ("windowDays", "readAt", "historyStart", "products")
+_UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z")
+
+
+def _retiring(new: _Set, old: _Set | None) -> list[_Doc]:
+    """Each product deprecated in the previous release and retired in this one."""
+    before = old.products if old else {}
+    return [p for pid, p in sorted(new.products.items())
+            if p.doc["status"] == "retired" and pid in before and before[pid].doc["status"] == "deprecated"]
+
+
+def _readers(new: _Set, old: _Set | None) -> list[Finding]:
+    """versions.retired-with-readers for a retirement whose grants.yaml grants anything; and for
+    every retirement the warning that its usage rule was not evaluated, which `k2gen check
+    --usage` replaces with `retirement`'s findings."""
+    found = []
+    for p in _retiring(new, old):
+        path = posixpath.join(posixpath.dirname(p.path), "grants.yaml")
+        grants = parse(path, new.documents[path])["grants"] if path in new.documents else []
+        if grants:
+            held = ", ".join(f"{g['role']} to {g['principal']}" for g in grants)
+            found.append(Finding("versions.retired-with-readers", "error", p.path,
+                                 f"$.status: retired, but grants.yaml still grants {held}; a retired product has no "
+                                 "declared reader, so remove every grant first"))
+        found.append(Finding(NOT_EVALUATED, "warning", p.path,
+                             "$.status: retired with no usage file, so the rule that nobody queried it in the usage window "
+                             "was not evaluated; deploy's preflight evaluates it (k2gen check --usage)"))
+    return found
+
+
+def _utc(value: Any) -> datetime | None:
+    """An RFC 3339 time in UTC, with Z, as an aware datetime; None for anything else."""
+    if not isinstance(value, str) or not _UTC.fullmatch(value):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:  # a day or hour that does not exist
+        return None
+
+
+def usage_problem(usage: Any) -> str | None:
+    """What keeps `usage` from being a usage file (I-7); None when it is one."""
+    if not isinstance(usage, dict) or sorted(usage) != sorted(USAGE_KEYS):
+        return f"not an object of exactly {', '.join(USAGE_KEYS)}"
+    days = usage["windowDays"]
+    if type(days) is not int or days < 1:
+        return f"windowDays is {days!r}, not an integer of at least 1"
+    for key in ("readAt", "historyStart"):
+        if (usage[key] is not None or key == "readAt") and _utc(usage[key]) is None:
+            return f"{key} is {usage[key]!r}, not an RFC 3339 time in UTC ending Z" + (" or null" if key == "historyStart" else "")
+    if not isinstance(usage["products"], dict):
+        return "products is not an object of product id to {newestQuery}"
+    for pid, entry in usage["products"].items():
+        if not isinstance(entry, dict) or list(entry) != ["newestQuery"]:
+            return f"products.{pid} is not an object of exactly newestQuery"
+        if entry["newestQuery"] is not None and _utc(entry["newestQuery"]) is None:
+            return f"products.{pid}.newestQuery is {entry['newestQuery']!r}, not an RFC 3339 time in UTC ending Z or null"
+    return None
+
+
+def retirement(docs: DocumentSet, previous: DocumentSet | None, usage: Mapping[str, Any]) -> list[Finding]:
+    """The usage rule of each retirement against `previous`, from deploy's usage file (I-7), each
+    window end at the file's readAt, never this clock: versions.retired-while-queried when a counted
+    principal queried it in the window; versions.usage-history-short, failing closed, when usage
+    does not cover the window or does not list it. A ValueError for a file usage_problem refuses."""
+    if problem := usage_problem(usage):
+        raise ValueError(f"usage: {problem}")
+    days = usage["windowDays"]
+    read_at, start = _utc(usage["readAt"]), _utc(usage["historyStart"])
+    assert read_at is not None  # usage_problem holds it
+    since = read_at - timedelta(days=days)
+    window = f"the {days} days before {usage['readAt']}, from {since.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+    found = []
+    for p in _retiring(_index(docs), _index(previous) if previous is not None else None):
+        entry = usage["products"].get(p.doc["id"])
+        why = None
+        if start is None:
+            why = "usage holds no history yet"
+        elif start > since:
+            why = f"usage history starts {usage['historyStart']}"
+        elif entry is None:
+            why = f"the usage file does not list {p.doc['id']}"
+        if why:
+            found.append(Finding("versions.usage-history-short", "error", p.path,
+                                 f"$.status: retired, but {why}, so nobody can say it went unqueried in {window}; "
+                                 "the rule fails closed: retire it once usage covers the window"))
+        newest = _utc(entry["newestQuery"]) if entry else None
+        if newest is not None and newest >= since:
+            found.append(Finding("versions.retired-while-queried", "error", p.path,
+                                 f"$.status: retired, but it was queried at {entry['newestQuery']}, within {window}; "
+                                 f"keep it deprecated until nobody has queried it for {days} days"))
+    return found
 
 
 # --- Inputs across the set -------------------------------------------------------------

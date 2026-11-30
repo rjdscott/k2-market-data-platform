@@ -1,0 +1,1 @@
+SELECT "code", "numeric_code", "name", "minor_units", "is_fund" FROM "reference_data"."currency_master__base"."currency" FOR VERSION AS OF 'asof_4' WHERE EXISTS (SELECT 1 FROM "reference_data"."currency_master__base"."currency$refs" WHERE "name" = 'asof_4' AND "type" = 'TAG')

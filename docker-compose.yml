@@ -71,6 +71,13 @@ volumes:
   k2-spool:
     driver: local
 
+  # The OpenLineage spool (phase-001-interfaces.md, "Lineage"): events/ written by the provider in
+  # airflow-scheduler, claimed/ and unparsed/ by the factory's `record`. Its one mount is the
+  # scheduler's; a new volume takes the image's /var/lib/k2/openlineage (events/, group 0
+  # writable, docker/airflow/Dockerfile), so the scheduler's uid can write from the first event.
+  k2-openlineage:
+    driver: local
+
   # The generated sites (W3-11), <name>/current/ of each: catalog/ by k2site.py in the tools
   # one-shot, dbt-docs/ by `k2-dbt docs` in a dbt-runner one-shot, both run by deploy as the host
   # user; k2-api serves them read-only. Public pages only. Its root is mode 1777 from whichever
@@ -173,6 +180,13 @@ x-airflow-env: &airflow-env
   AIRFLOW__COSMOS__ENABLE_TELEMETRY: "False"
   AIRFLOW__COSMOS__PROJECT_HASH_EXCLUDED_DIRS: ".venv"
   DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+  # The OpenLineage provider (D4, phase-001-interfaces.md "Lineage"): a transport turns its listener
+  # on. The file transport with append false writes each event to a file of its own beside
+  # log_file_path, on volume k2-openlineage, which only airflow-scheduler mounts (LocalExecutor runs
+  # every task there); the factory's `record` posts them to Redpanda. An emit that fails is logged
+  # and never fails a task.
+  AIRFLOW__OPENLINEAGE__NAMESPACE: k2
+  AIRFLOW__OPENLINEAGE__TRANSPORT: '{"type": "file", "log_file_path": "/var/lib/k2/openlineage/events/airflow", "append": false}'
 
 #############################################################################
 # SERVICES - STREAMING BACKBONE
@@ -795,6 +809,7 @@ services:
       - ./dbt:/opt/k2/dbt:ro
       - *k2-releases-ro
       - /var/run/docker.sock:/var/run/docker.sock
+      - k2-openlineage:/var/lib/k2/openlineage  # read-write: the provider writes, record claims and deletes
       # Each file by name, never created when missing (tests/test_secret_mounts.py).
       - type: bind
         source: ${K2_SECRETS:-${HOME}/k2-secrets}/principals/svc.runs.password
@@ -1147,6 +1162,9 @@ services:
       # Empty: the script reads the plan through the trino pointer. Deploy sets it to the
       # release being deployed, so a first deploy and a new warehouse read that release.
       K2_STORAGE_PLAN: ${K2_STORAGE_PLAN:-}
+      # all, or domains when deploy runs it for a release that adds a data domain: the warehouses
+      # and the policies alone, no engine user touched (init-lake.sh; scripts/deploy.py new_warehouses).
+      K2_LAKE_INIT_SCOPE: ${K2_LAKE_INIT_SCOPE:-all}
     entrypoint: ["/bin/bash", "/k2/releases/${K2_LAKE_INIT_RELEASE:-pointers/trino}/platform/docker/lake/init-lake.sh"]
     depends_on:
       minio:
@@ -1215,6 +1233,12 @@ services:
       minio:
         condition: service_healthy
       lake-init:   # creates the domain warehouses
+        condition: service_completed_successfully
+      # creates k2.governance.query-usage (after Redpanda is healthy): Trino's usage listener checks
+      # the topic once, at start, and stays off until the next start if it cannot (W0-1). Compose
+      # alone honours this (`docker compose up`); deploy recreates Trino with --no-deps, and a
+      # daemon restart ignores it, so query_usage's usage_events_recent test catches the rest.
+      redpanda-init:
         condition: service_completed_successfully
     deploy:
       resources:

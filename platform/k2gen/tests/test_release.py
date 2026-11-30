@@ -389,6 +389,46 @@ def test_cli_release_on_the_good_set_twice_prints_one_id(tmp_path: Path, capsys:
     assert first == second and release.read(tmp_path / "releases" / first).id == first
 
 
+def parsed(project: Path, parents: dict[str, list[str]]) -> dict[str, Any]:
+    """What dbt parse writes for the project `k2gen dbt-tree` wrote, as much as the compiler reads:
+    each model file as a node (raw_code its text stripped, as dbt 1.12.7 keeps it), and `parents`."""
+    nodes = {f"model.k2.{p.stem}": {"resource_type": "model", "raw_code": p.read_text().strip()} for p in (project / "models").rglob("*.sql")}
+    return {"nodes": nodes, "parent_map": parents}
+
+
+def test_cli_dbt_tree_is_the_release_s_project_and_its_manifest_s_edges_reach_the_catalog(tmp_path: Path) -> None:
+    """The real readers and emitters through the CLI, as make release runs them (B1-C3): dbt-tree,
+    dbt parse (its manifest made here), release --dbt-manifest; and release without it, as CI."""
+    set_dir = write_set(tmp_path / "set", yaml.safe_load((model.REPO / model.COMPOSE).read_bytes()))
+    (tmp_path / "images.json").write_text(json.dumps(IMAGES))
+    assert cli.main(["dbt-tree", "--set", str(set_dir), "--out", str(tmp_path / "tree")]) == 0
+    with pytest.raises(ValueError, match="not empty"):
+        cli.main(["dbt-tree", "--set", str(set_dir), "--out", str(tmp_path / "tree")])
+    gold, silver = "model.k2.daily_load__gold_daily_load", "model.k2.station_readings__silver_readings"
+    (tmp_path / "manifest.json").write_text(json.dumps(parsed(tmp_path / "tree", {gold: [silver, "source.k2.x.y"]})))
+
+    def compile_(out: str, *extra: str) -> Path:
+        args = ["release", "--set", str(set_dir), "--previous", "none", "--images", str(tmp_path / "images.json"), "--out", str(tmp_path / out)]
+        assert cli.main(args + list(extra)) == 0
+        (rid,) = [p.name for p in (tmp_path / out).iterdir()]
+        return tmp_path / out / rid
+
+    ci, full = compile_("ci"), compile_("full", "--dbt-manifest", str(tmp_path / "manifest.json"))
+    assert tree(tmp_path / "tree") == {p.removeprefix("compiled/dbt/"): b for p, b in tree(ci).items() if p.startswith("compiled/dbt/")}
+    page = model.catalog_path("ops-insight.daily-load")
+    assert json.loads((ci / page).read_text())["lineage"]["modelEdges"] == "notCompiled"
+    lineage = json.loads((full / page).read_text())["lineage"]
+    assert lineage["modelEdges"] == "compiled"
+    assert {"from": "sensor-net.station-readings.silver_readings", "to": "ops-insight.daily-load.gold_daily_load", "kind": "model"} in lineage["up"]["edges"]
+    # only each product's page (modelEdges) and manifest.json moved: no copy of the dbt manifest is in the release
+    changed = {p for p in tree(ci).keys() | tree(full).keys() if tree(ci).get(p) != tree(full).get(p)}
+    assert changed == {model.MANIFEST} | {model.catalog_path(p) for p in ("ops-insight.daily-load", "sensor-net.station-readings")}
+    (tmp_path / "other.json").write_text(json.dumps(parsed(tmp_path / "tree", {}) | {"nodes": {}}))
+    with pytest.raises(ValueError, match="its models are not this set's dbt tables"):
+        compile_("refused", "--dbt-manifest", str(tmp_path / "other.json"))
+    assert not (tmp_path / "refused").exists()
+
+
 # The checks library runs inside release: a set `k2gen check` refuses never compiles.
 GOLD = "contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml"
 GOLD_SQL = "contracts/ops-insight/daily-load/models/gold_daily_load.sql"
