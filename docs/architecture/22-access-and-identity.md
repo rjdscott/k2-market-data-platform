@@ -205,7 +205,9 @@ engine's own MinIO key against a bucket path, `allowed` or `refused`), or the dr
 denial row whose principal holds an API key also runs through `k2-api`, and the REST answer must equal
 the SQL one: a denial is 403 and nothing else. It passes
 only on the outcome it names: a syntax error, a missing table or a refused login never counts as a
-denial. At release time the whole suite runs on a throwaway lake started from the release; on the live
+denial. At release time the whole suite runs on a throwaway lake started from the release (`make access-verify
+RELEASE=<dir>`, or with no argument the live release; a slot view is covered by its main view's rows,
+and the canary's slot views have rows of their own); on the live
 stack (`make access-verify LIVE=1`, part of `release-verify`) the probes, the storage-key rows and the
 drift row always run; a read or denial row runs only when the platform holds its principal's password
 and it names nothing but the canary, and the rest print a SKIP naming where they ran.
@@ -234,14 +236,18 @@ identity, `svc.api`. Its routes are the frozen `services/k2-api/openapi.yaml`, s
 | `GET /v1/products` | none | the release's catalog index |
 | `GET /v1/products/{domain}/{product}` | optional | the product's catalog document; with a key, each output's `allowed`, asked of Trino as the caller |
 | `GET /v1/products/{domain}/{product}/contracts/{table}.odcs.yaml` | none | the table's contract as the release holds it |
-| `GET /v1/data/{domain}/{product}/{table}` | required | rows of one output, read through its reader view as the caller |
+| `GET /v1/data/{domain}/{product}/{table}` | required | rows of one output, read through its reader view as the caller; with `as_of=<day>`, through that day's slot view ([chapter 26](26-metadata-usage-and-lineage.md), "Past days") |
+| `GET /v1/lineage/{product}?direction=up\|down` | none | the product's lineage closure as its catalog document holds it, with the catalog site's run facts (chapter 26) |
 | `/catalog/`, `/dbt-docs/` | none | the two generated sites, below |
 
 **Keys.** A caller sends `Authorization: Bearer k2_<secret>`. `make api-key PRINCIPAL=<id>` prints a
 key once and stores only its sha256 in `${K2_SECRETS}/api/keys.json`, mode 600, rewritten in place
 under a lock; k2-api rereads the map whenever the file changes, compares the key's hash with every
 entry in constant time, and accepts it only if the principal is in the release's
-`compiled/api/principals.json`. An operator who must keep a reader's key for the live access rows has
+`compiled/api/principals.json`. `make api-key PRINCIPAL=<id> ROTATE=1` replaces a key and `make
+api-key-revoke PRINCIPAL=<id>` removes it, k2-api taking either change within 10 s of the command, and
+each change of a key or password is one line of `<releases root>/key-log.jsonl`, never the secret
+(chapter 26, "Keys"). An operator who must keep a reader's key for the live access rows has
 it written to `${K2_SECRETS}/api-keys/<principal>.key` instead of printed (`make api-key PRINCIPAL=<id>
 TO_FILE=1`), mode 600, in a directory k2-api never mounts; no key is in git or a release.
 
@@ -253,7 +259,7 @@ sees is what that caller would see in SQL. Its own reads, each output's tested s
 
 **The data route's query.** `fields` (declared columns), `limit` (1 to 10,000, the default 10,000) and
 equality filters `filter.<column>=<value>` on declared scalar columns, each value checked against the
-column's type and bound, never spliced:
+column's type and bound, never spliced; `cursor` (a page's `next`) and `as_of` (chapter 26):
 
 ```sql
 SELECT <fields> FROM "<domain>"."<fence>"."<table>" [WHERE "<column>" = ? AND ...]
@@ -266,16 +272,20 @@ values are bound by `EXECUTE IMMEDIATE ... USING`. In order: a `LIMIT 0` probe a
 whoever asks, see Known limits); the tested snapshot as `svc.api` (none: 404 `not_published`); the read
 as the caller; the tested snapshot again, and one more read if it moved.
 Rows are ordered by the declared key, so a REST page and the same SQL compare row for row. The page is
-`{"release", "snapshot", "rows", "next": null}`, decimals as exact strings and times in ISO 8601 <!-- counts-ok: a standard's number, not data -->. Every
+`{"release", "snapshot", "rows", "next"}`, `next` the cursor of the next page or `null` on the last
+(offered on an output whose declared key is all required and filterable; any other keeps 422
+`result_too_large` over `limit`), and with `as_of` an `asOf` of the day asked and the day read; every
+answer of a product carries `K2-Product-State`, a deprecated one `Deprecation` and `Sunset`; decimals as exact strings and times in ISO 8601 <!-- counts-ok: a standard's number, not data -->. Every
 query is cancelled on Trino after 30 s.
 
 | Status | When |
 |---|---|
-| 400 | an unknown or repeated parameter, an undeclared column, a bad limit or filter value, any `cursor` |
+| 400 | an unknown or repeated parameter, an undeclared column, a bad limit or filter value; `bad_cursor`, `bad_as_of`, `bad_direction` |
 | 401 | no key on a data route, or a key the map or the release does not know (`WWW-Authenticate: Bearer`) |
 | 403 | Trino denied the caller the output |
 | 404 | no such product or table in the release; `not_published` when it has no tested snapshot yet |
-| 422 | `as_of` (offered from phase 007); more than `limit` rows match (`result_too_large`) |
+| 410 | `retired`: the product is retired in the release |
+| 422 | `as_of_unavailable` (no slot holds the day, or an output with no slots); `snapshot_moved` (a cursor's snapshot is no longer the tested one: walk again); more than `limit` rows match on an output with no cursor (`result_too_large`) |
 | 503 | no release behind the pointer, Trino unreachable or failing, or the tested snapshot moved twice |
 
 **What it must never do:** write, accept SQL, evaluate a rule, read storage or Lakekeeper, keep a row
@@ -287,10 +297,13 @@ no Docker socket, and runs with a read-only root and every capability dropped.
 The **catalog site** is static HTML generated per release by `k2site.py`, which the release carries:
 an index and one page per product with its owner, purpose, lifecycle, status, terms, inputs, each table's
 columns, roles and policies in words, join keys, example queries and a link to its models on the dbt
-docs. Its run-time facts (each output's tested snapshot, when the run records first saw it, the
-product's newest run, the newest dbt test counts from `governance.quality-results`) are read through
-Trino as `svc.catalog`. It has no script, image or font; every value is HTML-escaped and only an
-`https:` or site-relative link is written. The **dbt docs** are dbt's own site, generated by `k2-dbt
+docs, and since phase 006 a lineage diagram, each test by name, usage counts over 30 days, the input
+snapshots the newest build read, and a search page (chapter 26). Its run-time facts (each output's
+tested snapshot, when the run records first saw it, the product's newest runs, its tests from
+`governance.quality-results`, usage counts from `governance.query-usage`, run events from
+`governance.lineage-events`) are read through Trino as `svc.catalog`. It has one script, `search.js`,
+loaded by the search page alone and served under `script-src 'self'`, and no image or font; every value
+is HTML-escaped and only an `https:` or site-relative link is written. The **dbt docs** are dbt's own site, generated by `k2-dbt
 docs` without opening a connection, so it shows each model's SQL, tests and lineage but not its
 compiled SQL or the warehouse's column types.
 
@@ -298,15 +311,18 @@ Both are written by deploy's `site` step after each deploy and rollback, and dai
 site-install`'s timer, into the `k2-site` volume: a new tree, then a `current` link renamed onto it, so a
 reader sees the old site or the new one. `k2-api` serves them at `/catalog/` and `/dbt-docs/`, resolving
 `current` at each request and serving only files inside it, with `no-cache`, `nosniff` and a content
-security policy per site; before the first generation the answer is 503. `scripts/verify/catalog-site.sh`
-checks a page per product, each linking `/dbt-docs/`.
+security policy per site (the catalog's `default-src 'none'; script-src 'self'; style-src
+'unsafe-inline'`); before the first generation the answer is 503. `scripts/verify/catalog-site.sh`
+checks a page per product, each linking `/dbt-docs/`, every product and column in the search page, and
+exactly one script.
 
 ## Known limits
 
 Taken from the Outcomes of ADR-059, ADR-060 and ADR-061; each has a revisit trigger there.
 
 - **No SQL time travel for readers.** A view refuses a version by id or timestamp, and ignores a string
-  version. REST `as_of` waits for an owner decision in phase 007.
+  version. A past day is read through its own slot view instead, by SQL or REST `as_of`, for the last
+  seven UTC days ([ADR-066](../adr/ADR-066-past-days-through-eight-daily-slots-each-its-own-view.md)).
 - **A delayed or scoped reader can learn value ranges of hidden rows.** Trino skips data files whose
   column bounds cannot match a predicate, and the processed-row count shows what the files it did read
   hold, so a reader can binary-search a predicate on any column it can see and learn the minimum and
@@ -337,8 +353,7 @@ Taken from the Outcomes of ADR-059, ADR-060 and ADR-061; each has a revisit trig
   whole for `keys.json` and which holds hashes alone; no compose service mounts `api-keys/`
   (`tests/test_secret_mounts.py`), and deploy mounts each key file by name, read-only, into the live
   suite's one-shot only. Whoever reads the operator's files can use the key, as with a password file.
-- **Not built:** single sign-on, mutual TLS, a secrets manager, password expiry, REST cursors and `as_of`
-  (phase 007).
+- **Not built:** single sign-on, mutual TLS, a secrets manager, password expiry.
 
 ## See it yourself
 

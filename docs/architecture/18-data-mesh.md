@@ -106,6 +106,13 @@ or error. No writer wrote outside its own catalog for it: each domain recorded i
 and the view only read ([the dbt README, archived](../../legacy/v3-lake-ingest/dbt/README.md)). `lake-audit` was a
 `market-capture` product, because the lake's jobs wrote it about that domain's tables.
 
+Under the unified platform the domain holds `quality-results` again (each product's own test results,
+unioned), the access canary, and since phase 006 the platform's records about its own use:
+`query-usage` (every completed Trino query, landed from Trino's event listener) and `lineage-events`
+(the run path's OpenLineage events), each landing a topic the domain lists in `contracts/domains.yaml`;
+`query-usage` is read by `svc.catalog` and `svc.platform`, `lineage-events` by `svc.catalog`, and
+neither by any other principal ([chapter 26](26-metadata-usage-and-lineage.md)).
+
 ## What a contract declares
 
 Each contract places K2's fields where the standard has a place for them, and the rest in
