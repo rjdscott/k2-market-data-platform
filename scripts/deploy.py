@@ -63,7 +63,9 @@ first failure:
  9 rules-loaded  the release's canary runs SELECT 1 and the previous one is refused: its rules are
                  Trino's; then one more refresh period, for the groups' own timer
    ddl-late      the queued tables whose engine had to start or load the rules first (Trino's always)
-   views-widen   each view up to the new contract's columns the tag holds
+   views-widen   each view up to the new contract's columns the tag holds; each day slot's view (I-9) the
+                 same over its own tag, made where that tag holds an audited snapshot, and at both views
+                 steps every slot view the target does not declare dropped through the catalog (sync_slots)
    verify        every pointer (in the VM and in each container that mounts the root), the files under
                  it, each image digest and health check, every default-profile service running, the
                  drift check in tools (what a release attempted since the live one created, its ddl being
@@ -1245,10 +1247,12 @@ def live_view(ctx: Ctx, v: View) -> list[str] | None:
 
 
 def tagged(ctx: Ctx, v: View) -> dict[str, str] | None:
-    """The columns and types of the base at its `audited` tag, as the view's owner reads them."""
+    """The columns and types of the base at the view's tag (`audited`, or a day slot's `asof_<i>`), as
+    the view's owner reads them."""
+    tag = model.AUDITED_TAG if v.slot is None else model.slot_tag(v.slot)
     try:
         result = sql(ctx, v.owner, f"SELECT * FROM {model.quote_relation(v.base)} FOR VERSION AS OF "
-                                   f"{model.sql_literal(model.AUDITED_TAG)} LIMIT 0")
+                                   f"{model.sql_literal(tag)} LIMIT 0")
     except k2tools.TrinoError as e:
         if re.search(r"(?i)(tag|ref|version|snapshot).*(not found|does not exist)|cannot find", str(e)):
             return None
@@ -1286,11 +1290,12 @@ except NoCommonColumns as e:
 """
 
 
-def statements(ctx: Ctx, rel: Release, v: View, old: dict[str, str], new: dict[str, str]) -> tuple[str | None, str]:
+def statements(ctx: Ctx, rel: Release, v: View, old: dict[str, str] | None, new: dict[str, str]) -> tuple[str | None, str]:
     """k2gen.emit.lake.view_update's two statements as `rel`'s own k2gen writes them, run in rel's tools
     image: each release's view shape is the one its own rules can read (the guarded view of the review
-    of S12 needs the `$refs` grant only its release's rules give)."""
-    arg = json.dumps({"view": dataclasses.asdict(v), "old": old, "new": new})
+    of S12 needs the `$refs` grant only its release's rules give). A reader view goes as its four fields
+    alone: the View of a release before the day slots (I-9) takes no `slot`, and a rollback runs its k2gen."""
+    arg = json.dumps({"view": {k: x for k, x in dataclasses.asdict(v).items() if x is not None}, "old": old, "new": new})
     out = run("docker", "run", "--rm", "--network", "none", "--memory", "256m", rel.manifest.images["tools"],
               "python3", "-c", STATEMENTS, arg).stdout.strip().splitlines()[-1]
     doc = json.loads(out)
@@ -1320,7 +1325,7 @@ def sync_views(ctx: Ctx, p: Plan, phase: str) -> list[str]:
             lines += _sync_view(ctx, p, phase, source, v, unsure=phase == "narrow" and len(by) < len(p.sources))
         except Exception as e:  # which view could not be synced: after a rollback's swap that is exit 3
             raise Failed(f"view {v.relation} not synced ({phase}): {type(e).__name__}: {e}") from e
-    return lines
+    return lines + sync_slots(ctx, p, phase)
 
 
 def _sync_view(ctx: Ctx, p: Plan, phase: str, source: Release | None, v: View, unsure: bool = False) -> list[str]:
@@ -1363,6 +1368,173 @@ def _sync_view(ctx: Ctx, p: Plan, phase: str, source: Release | None, v: View, u
         lines.append(f"{v.relation}: {', '.join(missing)} failing closed until republished: the contract has "
                      "them, the tested snapshot does not; SKIP reconcile: phase 002 builds the product pipeline")
     return lines
+
+
+# --- steps 5 and 9, the day slots' views (I-9, B1-S5) -----------------------------------------
+#
+# A slot view, `<view>__asof_<i>` of views.json's `slots`, is synced as its reader view is, over its own
+# tag `asof_<i>`, with three differences. Deploy creates it at views-widen, once the target's rules name
+# it, wherever its tag holds a snapshot an audited run record of the base names (a roll-forward finds the
+# tags a rollback left; the wrapper makes the rest at each publish). One whose snapshot holds no column of
+# the contract is dropped, before the swap at views-narrow when the contract drops them. And at both
+# steps every slot view the target does not declare is dropped: a release before I-9 declares none, its
+# rules name none (so no principal can drop one through Trino), and its drift check, the wrapper's
+# reconcile, would call each a view the release does not declare and fail every build. Those drops go
+# through the catalog's own API (DROP_SLOTS, in a tools one-shot on the catalog's network), so they need
+# neither Trino nor a rule. The `asof_*` tags stay: a release before I-9 reads no ref but `main` and
+# `audited` (its drift check, its wrapper, maintain's vanished-ref check), and Iceberg never expires a
+# tagged snapshot, so they hold at most model.ASOF_SLOTS snapshots of each output until a release with
+# slots moves them again.
+
+SLOT_VIEW = re.compile(r"[a-z][a-z0-9_]*__asof_[0-7]")  # model.slot_view_relation's name: no table name holds `__`
+DROP_SLOTS = r"""
+import json, re, sys
+sys.path.insert(0, "/opt/k2/verify")
+from catalog_drift import Catalog, Unreachable, call
+a = json.loads(sys.argv[1])
+slot, keep, drop, gone = re.compile(a["pattern"]), set(a["keep"]), set(a["drop"]), []
+for w, spaces in sorted(a["namespaces"].items()):
+    cat = Catalog(a["uri"], w)
+    for ns in spaces:
+        try:
+            names = cat.views(ns)
+        except Unreachable as e:
+            if "HTTP 404" in str(e):
+                continue  # a namespace no deploy has made yet holds no view
+            raise
+        for v in sorted(names):
+            r = f"{w}.{ns}.{v}"
+            if slot.fullmatch(v) and (r in drop or r not in keep):
+                st, _ = call("DELETE", f"{cat.base}/namespaces/{ns}/views/{v}")
+                if st not in (200, 204, 404):
+                    sys.exit(f"DELETE view {r}: HTTP {st}")
+                gone.append(r)
+print(json.dumps(gone))
+"""
+
+
+def slots_of(rel: Release | None) -> dict[str, View]:
+    """A release's slot views by relation; none for a release before I-9 (no `slots` key)."""
+    if rel is None or model.VIEWS not in rel.manifest.files:
+        return {}
+    return {s["relation"]: View(s["relation"], s["base"], tuple(s["columns"]), s["owner"], s["slot"], s["slotOf"])
+            for s in json.loads((rel.root / model.VIEWS).read_bytes()).get("slots", [])}
+
+
+def changed_slots(p: Plan) -> list[View]:
+    """The target's slot views new or changed against any release the plan moves from, as views are."""
+    target, out = slots_of(p.target), {}
+    for s in p.sources:
+        before = slots_of(s)
+        out |= {r: v for r, v in target.items() if r not in before or before[r].columns != v.columns
+                or s.manifest.files.get(model.view_sql_path(r)) != p.target.manifest.files.get(model.view_sql_path(r))}
+    return [out[r] for r in sorted(out)]
+
+
+def drop_slots(ctx: Ctx, p: Plan, drop: set[str]) -> list[str]:
+    """Every slot view in the reader namespaces of the plan's releases that the target does not declare,
+    and each of `drop`, removed through the catalog's REST API: the checkout's catalog_drift.py (its
+    Catalog and call, stdlib alone) in the target's tools one-shot, as the drift check runs. Idempotent."""
+    spaces: dict[str, set[str]] = {}
+    for rel in (p.target, *p.sources):
+        for r in (*views_of(rel), *slots_of(rel)):
+            w, ns, _ = r.split(".")  # a reader catalog is its domain's warehouse (model.reader_catalog, model.warehouse)
+            spaces.setdefault(w, set()).add(ns)
+    if not spaces:
+        return []
+    arg = json.dumps({"uri": CATALOG_URI, "pattern": SLOT_VIEW.pattern, "keep": sorted(slots_of(p.target)), "drop": sorted(drop),
+                      "namespaces": {w: sorted(ns) for w, ns in spaces.items()}})
+    script = ctx.home / "scripts" / "verify" / "catalog_drift.py"
+    out = tools(ctx, p.target, "-c", DROP_SLOTS, arg, mounts=(f"{script}:/opt/k2/verify/catalog_drift.py:ro",), entry="python3")
+    gone: list[str] = json.loads(out.strip().splitlines()[-1])
+    why = {r: "its tag's snapshot is no audited one, or holds no column of the contract" for r in drop}
+    return [f"slot view {r}: dropped through the catalog ({why.get(r, f'{p.target.id} does not declare it')})" for r in gone]
+
+
+def sync_slots(ctx: Ctx, p: Plan, phase: str) -> list[str]:
+    """sync_views' second half: the target's changed slot views, narrowed before the swap and created or
+    widened once its rules load, then drop_slots. Nothing before a first deploy's rules load."""
+    if phase == "narrow" and p.sources == [None]:
+        return []
+    drop: set[str] = set()
+    counts: dict[str, int] = {}
+    refs: dict[str, dict[str, tuple[str, int]]] = {}
+    audited: dict[str, set[int]] = {}
+    for v in changed_slots(p):
+        by = [s for s in p.sources if s and v.relation in slots_of(s)]
+        if phase == "narrow" and not by:  # the loaded rules name no such view: nothing readable to narrow
+            continue
+        try:
+            outcome = (_narrow_slot(ctx, p, v, by[0], unsure=len(by) < len(p.sources)) if phase == "narrow"
+                       else _widen_slot(ctx, p, v, refs, audited))
+        except Exception as e:
+            raise Failed(f"slot view {v.relation} not synced ({phase}): {type(e).__name__}: {e}") from e
+        if outcome == "drop":
+            drop.add(v.relation)
+        counts[outcome] = counts.get(outcome, 0) + 1
+    lines = [f"slot views ({phase}): " + ", ".join(f"{n} {what}" for what, n in sorted(counts.items()))] if counts else []
+    return lines + drop_slots(ctx, p, drop)
+
+
+def _narrow_slot(ctx: Ctx, p: Plan, v: View, source: Release, unsure: bool) -> str:
+    """Down to the target's columns that the view and its tag both hold, before any rule can change: in
+    the target's shape if the loaded rules admit it, else the source's (as _sync_view)."""
+    try:
+        live = live_view(ctx, v)
+    except k2tools.TrinoError as e:
+        if not (unsure and e.name == "PERMISSION_DENIED"):
+            raise
+        return "left (the loaded rules refuse its publisher)"
+    tag = tagged(ctx, v) if live else None
+    if live is None or tag is None:
+        return "left (no view or no tag)"
+    old = {c: tag[c] for c in live if c in tag}
+    if not [c for c in v.columns if c in old]:
+        return "drop"
+    narrow = str(statements(ctx, p.target, v, old, tag)[0])
+    stored = stored_view(ctx, v) or ""
+    if tokens(view_body(narrow)) == tokens(stored):
+        return "unchanged"
+    try:
+        sql(ctx, v.owner, narrow)
+    except k2tools.TrinoError as e:
+        if e.name != "PERMISSION_DENIED":
+            raise
+        legacy = str(statements(ctx, source, v, old, tag)[0])
+        if tokens(view_body(legacy)) != tokens(stored):
+            sql(ctx, v.owner, legacy)
+    return "narrowed"
+
+
+def _widen_slot(ctx: Ctx, p: Plan, v: View, refs: dict[str, dict[str, tuple[str, int]]], audited: dict[str, set[int]]) -> str:
+    """Created or widened to the target's columns its tag holds, under the target's rules: only over a tag
+    on a snapshot an audited run record of the base names (read as svc.platform, which the rules let read
+    the run record through `governance_build`); one on any other snapshot, or holding no column of the
+    contract, is dropped. No tag: the view, if one stands, fails closed at its guard and is left."""
+    if v.base not in refs:
+        try:
+            rows = sql(ctx, v.owner, f"SELECT name, type, snapshot_id FROM {model.quote_relation(v.base + '$refs')}")["rows"]
+        except k2tools.TrinoError as e:
+            if e.name not in ("TABLE_NOT_FOUND", "SCHEMA_NOT_FOUND"):
+                raise
+            rows = []  # not built yet: no tag
+        refs[v.base] = {r[0]: (str(r[1]), int(r[2])) for r in rows}
+    ref = refs[v.base].get(model.slot_tag(v.slot)) if v.slot is not None else None
+    if ref is None or ref[0] != "TAG":
+        return "left (no tag)"
+    if v.base not in audited:
+        catalog, ns, table = v.base.split(".")
+        audited[v.base] = k2runs.audited_snapshots(_HoldsConn(ctx), f"{model.build_catalog(catalog)}.{ns}.{table}")
+    if ref[1] not in audited[v.base]:
+        return "drop"
+    tag = tagged(ctx, v)
+    if not tag or not [c for c in v.columns if c in tag]:
+        return "drop"
+    widen = statements(ctx, p.target, v, None, tag)[1]
+    if tokens(view_body(widen)) == tokens(stored_view(ctx, v) or ""):
+        return "unchanged"
+    sql(ctx, v.owner, widen)
+    return "created or widened"
 
 
 # --- step 6, the canary ------------------------------------------------------------------
