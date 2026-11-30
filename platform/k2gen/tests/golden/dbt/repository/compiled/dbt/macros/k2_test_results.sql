@@ -20,6 +20,10 @@ select 'fx-reference.fx-crosses' as "product_id", "run_id", "dbt_invocation_id",
 union all
 select 'governance.access-canary' as "product_id", "run_id", "dbt_invocation_id", "release_id", "run_started_at", "writer", "unique_id", "test_name", "tested", "status", "failures", "execution_time", "message" from "governance"."access_canary__base"."dq_test_results" where "writer" = 'dbt_access_canary'
 {%- endif %}
+{%- if k2_test_results_exist('governance', 'lineage_events__base') %}
+union all
+select 'governance.lineage-events' as "product_id", "run_id", "dbt_invocation_id", "release_id", "run_started_at", "writer", "unique_id", "test_name", "tested", "status", "failures", "execution_time", "message" from "governance"."lineage_events__base"."dq_test_results" where "writer" = 'dbt_lineage_events'
+{%- endif %}
 {%- if k2_test_results_exist('governance', 'quality_results__base') %}
 union all
 select 'governance.quality-results' as "product_id", "run_id", "dbt_invocation_id", "release_id", "run_started_at", "writer", "unique_id", "test_name", "tested", "status", "failures", "execution_time", "message" from "governance"."quality_results__base"."dq_test_results" where "writer" = 'dbt_quality_results'

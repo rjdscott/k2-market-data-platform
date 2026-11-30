@@ -163,6 +163,60 @@ groups:
           description: "The runs of access_canary that succeeded in the last 10m took on average over 480 s, 80% of its 10-minute schedule interval (it has no timeout)."
           runbook: docs/runbooks/airflow-scheduling.md
 
+  - name: "product:governance.lineage-events"
+    interval: 30s
+    rules:
+      - alert: ProductRunFailed_lineage_events
+        expr: |
+          max by (dag_id) (
+            increase(airflow_dagrun_duration_failed_count{dag_id="lineage_events"}[15m]) > 0
+              or (airflow_dagrun_duration_failed_count{dag_id="lineage_events"} unless airflow_dagrun_duration_failed_count{dag_id="lineage_events"} offset 15m)
+          )
+        labels:
+          severity: "warning"
+          product: "governance.lineage-events"
+          dag_id: "lineage_events"
+          domain: "governance"
+        annotations:
+          summary: "governance.lineage-events: a run of DAG lineage_events failed"
+          description: "A run of lineage_events ended failed within the last 15m; its task log says which task failed and why."
+          runbook: docs/runbooks/airflow-scheduling.md
+
+      - alert: ProductStale_lineage_events
+        expr: |
+          (
+            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="lineage_events"}[3h])) == 0
+              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="lineage_events"} unless airflow_dagrun_duration_success_count{dag_id="lineage_events"} offset 3h))
+            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="lineage_events"}[3h])
+          )
+          unless on (dag_id) (airflow_ti_running{dag_id="lineage_events",task_id=~"maintain|compact"} > 0)
+        for: 2m
+        labels:
+          severity: "warning"
+          product: "governance.lineage-events"
+          dag_id: "lineage_events"
+          domain: "governance"
+        annotations:
+          summary: "governance.lineage-events: no successful run in 3h"
+          description: "No run of lineage_events (43 * * * *, UTC) has succeeded in 3h and no maintain or compact task is running: the DAG is paused, held, failing or not being scheduled."
+          runbook: docs/runbooks/airflow-scheduling.md
+
+      - alert: ProductRunSlow_lineage_events
+        expr: |
+          max by (dag_id) (
+            increase(airflow_dagrun_duration_success_sum{dag_id="lineage_events"}[1h]) / increase(airflow_dagrun_duration_success_count{dag_id="lineage_events"}[1h])
+              or (airflow_dagrun_duration_success_sum{dag_id="lineage_events"} / airflow_dagrun_duration_success_count{dag_id="lineage_events"} unless airflow_dagrun_duration_success_count{dag_id="lineage_events"} offset 1h)
+          ) > 2880
+        labels:
+          severity: "warning"
+          product: "governance.lineage-events"
+          dag_id: "lineage_events"
+          domain: "governance"
+        annotations:
+          summary: "governance.lineage-events: runs of DAG lineage_events near its 60-minute schedule interval (it has no timeout)"
+          description: "The runs of lineage_events that succeeded in the last 1h took on average over 2880 s, 80% of its 60-minute schedule interval (it has no timeout)."
+          runbook: docs/runbooks/airflow-scheduling.md
+
   - name: "product:governance.quality-results"
     interval: 30s
     rules:

@@ -1,0 +1,140 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: governance.lineage-events.run_event
+name: run_event
+version: 1.0.0
+domain: governance
+description:
+  purpose: >-
+    One row per OpenLineage run event identity (job namespace, job name, run id, event type, event
+    time) over the bronze events of the 90 days before the build started (I-4), the lowest
+    (kafka_partition, kafka_offset) kept, so a repost adds nothing. Only an event of the vendored
+    2-0-2 RunEvent shape (contracts/schema/openlineage-2-0-2.json) with an eventType, in job
+    namespace k2, from one of the platform's two pinned producers, with a job name of the run
+    path's shape, its datasets on Trino (a fetch's input on https) and at most 512 KiB is here;
+    the rest stays in bronze, and the two warn rules below say so on the build.
+team:
+  name: platform-team
+schema:
+  - id: run_event
+    name: run_event
+    physicalName: lineage_events.run_event
+    physicalType: table
+    properties:
+      - name: event_type
+        physicalType: varchar
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 4
+        description: The run's transition (eventType), START, RUNNING, COMPLETE, ABORT, FAIL or OTHER.
+      - name: event_time
+        physicalType: timestamp(6) with time zone
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 5
+        description: When the event happened (eventTime), UTC, to the microsecond.
+        customProperties:
+          - property: time
+            value: event
+      - name: job_namespace
+        physicalType: varchar
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 1
+        description: The job's namespace (job.namespace), always k2.
+      - name: job_name
+        physicalType: varchar
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 2
+        description: The job (job.name), <dag_id> for a DAG run, <dag_id>.<task_id> for a task, <dag_id>.build.dbt for a dbt build, or a dbt node's under it.
+      - name: run_id
+        physicalType: varchar
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 3
+        description: The run's UUID (run.runId); a task's is its run records' openlineage_run_id.
+      - name: parent_job_name
+        physicalType: varchar
+        description: The parent run's job (run.facets.parent.job.name); null for an event with no parent.
+      - name: parent_run_id
+        physicalType: varchar
+        description: The parent run's UUID (run.facets.parent.run.runId).
+      - name: inputs
+        physicalType: array(varchar)
+        required: true
+        description: Each input dataset as <namespace>/<name>, in the event's order; empty for none.
+      - name: outputs
+        physicalType: array(varchar)
+        required: true
+        description: Each output dataset as <namespace>/<name>, in the event's order; empty for none.
+      - name: producer
+        physicalType: varchar
+        required: true
+        description: The emitting package's URI (producer), the Airflow provider's or openlineage-dbt's, each at its pinned version.
+      - name: kafka_partition
+        physicalType: integer
+        required: true
+        description: The kept bronze row's partition; with kafka_offset, its lineage to bronze and the topic.
+      - name: kafka_offset
+        physicalType: bigint
+        required: true
+        description: The kept bronze row's offset, the lowest of its identity's.
+    quality:
+      - name: unlisted_events_zero
+        type: custom
+        engine: dbt
+        implementation:
+          k2_quality:
+            arguments:
+              # bronze rows produced in the last 89 days (a day inside run_event's window, so an
+              # event posted late never counts) whose identity has no row here
+              query: >-
+                select count(*) from lake.lineage_events.bronze_run_event as b
+                where b.kafka_timestamp >= current_timestamp - interval '89' day
+                and not exists (select 1 from ${table} as s
+                  where s.job_namespace = json_extract_scalar(b.payload, '$.job.namespace')
+                  and s.job_name = json_extract_scalar(b.payload, '$.job.name')
+                  and s.run_id = json_extract_scalar(b.payload, '$.run.runId')
+                  and s.event_type = json_extract_scalar(b.payload, '$.eventType')
+                  and s.event_time = try(cast(at_timezone(from_iso8601_timestamp_nanos(json_extract_scalar(b.payload, '$.eventTime')), 'UTC') as timestamp(6) with time zone)))
+              holds: "metric_value = 0"
+            config:
+              severity: warn
+        description: >-
+          Every bronze event is here: one left out (not of the shape, another namespace or
+          producer, a job or dataset elsewhere, too large) warns on every build while it stands,
+          since anything on the internal network can post to the topic. The build still publishes.
+      - name: conflicting_events_zero
+        type: custom
+        engine: dbt
+        implementation:
+          k2_quality:
+            arguments:
+              # a repost is the same bytes; another payload under a kept row's identity is not
+              query: >-
+                select count(*) from ${table} as s
+                join lake.lineage_events.bronze_run_event as k
+                  on k.kafka_partition = s.kafka_partition and k.kafka_offset = s.kafka_offset
+                join lake.lineage_events.bronze_run_event as b
+                  on b.payload <> k.payload
+                  and json_extract_scalar(b.payload, '$.job.namespace') = s.job_namespace
+                  and json_extract_scalar(b.payload, '$.job.name') = s.job_name
+                  and json_extract_scalar(b.payload, '$.run.runId') = s.run_id
+                  and json_extract_scalar(b.payload, '$.eventType') = s.event_type
+                  and try(cast(at_timezone(from_iso8601_timestamp_nanos(json_extract_scalar(b.payload, '$.eventTime')), 'UTC') as timestamp(6) with time zone)) = s.event_time
+              holds: "metric_value = 0"
+            config:
+              severity: warn
+        description: >-
+          No identity has two payloads: the row kept is its lowest offset's, so a different event
+          posted under the same identity, earlier or later, warns on every build while bronze holds it.
+customProperties:
+  - property: layer
+    value: silver
+  - property: build
+    value: dbt
+  - property: backup
+    value: rebuild  # rebuilt from bronze, which the landing restages
+  - property: partitioning
+    value: [day(event_time)]

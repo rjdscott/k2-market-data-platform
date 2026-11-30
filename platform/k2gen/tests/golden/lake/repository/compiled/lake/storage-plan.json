@@ -23,6 +23,8 @@
       "namespaces": [
         "access_canary",
         "access_canary__base",
+        "lineage_events",
+        "lineage_events__base",
         "quality_results",
         "quality_results__base",
         "query_usage",
@@ -38,6 +40,7 @@
         "ecb_fx_rates",
         "kraken_instruments",
         "kraken_trades",
+        "lineage_events",
         "query_usage"
       ],
       "remoteSigningEnabled": false

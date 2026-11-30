@@ -132,6 +132,74 @@
     ],
     "sort": []
   },
+  "governance.lineage_events__base.run_event": {
+    "columns": [
+      {
+        "name": "event_type",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "event_time",
+        "required": true,
+        "type": "timestamp(6) with time zone"
+      },
+      {
+        "name": "job_namespace",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "job_name",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "run_id",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "parent_job_name",
+        "required": false,
+        "type": "varchar"
+      },
+      {
+        "name": "parent_run_id",
+        "required": false,
+        "type": "varchar"
+      },
+      {
+        "name": "inputs",
+        "required": true,
+        "type": "array(varchar)"
+      },
+      {
+        "name": "outputs",
+        "required": true,
+        "type": "array(varchar)"
+      },
+      {
+        "name": "producer",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "kafka_partition",
+        "required": true,
+        "type": "integer"
+      },
+      {
+        "name": "kafka_offset",
+        "required": true,
+        "type": "bigint"
+      }
+    ],
+    "partitioning": [
+      "day(event_time)"
+    ],
+    "sort": []
+  },
   "governance.quality_results__base.test_results": {
     "columns": [
       {
@@ -504,6 +572,52 @@
       {
         "name": "release_id",
         "required": false,
+        "type": "varchar"
+      }
+    ],
+    "partitioning": [],
+    "sort": []
+  },
+  "k2.lineage_events.bronze_run_event": {
+    "columns": [
+      {
+        "name": "kafka_partition",
+        "required": true,
+        "type": "integer"
+      },
+      {
+        "name": "kafka_offset",
+        "required": true,
+        "type": "bigint"
+      },
+      {
+        "name": "kafka_timestamp",
+        "required": true,
+        "type": "timestamp(6) with time zone"
+      },
+      {
+        "name": "payload",
+        "required": false,
+        "type": "varchar"
+      },
+      {
+        "name": "batch_id",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "landed_at",
+        "required": true,
+        "type": "timestamp(6) with time zone"
+      },
+      {
+        "name": "run_id",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "release_id",
+        "required": true,
         "type": "varchar"
       }
     ],

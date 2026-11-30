@@ -1,0 +1,128 @@
+# Compiled by k2gen (platform/k2gen/k2gen/emit/dbt.py) from the release's documents. Never edit it: change the documents.
+version: 2
+models:
+- name: lineage_events__run_event
+  description: One row per OpenLineage run event identity (job namespace, job name, run id, event type, event time) over the
+    bronze events of the 90 days before the build started (I-4), the lowest (kafka_partition, kafka_offset) kept, so a repost
+    adds nothing. Only an event of the vendored 2-0-2 RunEvent shape (contracts/schema/openlineage-2-0-2.json) with an eventType,
+    in job namespace k2, from one of the platform's two pinned producers, with a job name of the run path's shape, its datasets
+    on Trino (a fetch's input on https) and at most 512 KiB is here; the rest stays in bronze, and the two warn rules below
+    say so on the build.
+  config:
+    alias: run_event
+    properties:
+      partitioning: ARRAY['day(event_time)']
+    meta:
+      k2:
+        contract: governance.lineage-events.run_event
+        reader: governance.lineage_events.run_event
+  columns:
+  - name: event_type
+    description: The run's transition (eventType), START, RUNNING, COMPLETE, ABORT, FAIL or OTHER.
+    data_type: varchar
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: event_time
+    description: When the event happened (eventTime), UTC, to the microsecond.
+    data_type: timestamp(6) with time zone
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: job_namespace
+    description: The job's namespace (job.namespace), always k2.
+    data_type: varchar
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: job_name
+    description: The job (job.name), <dag_id> for a DAG run, <dag_id>.<task_id> for a task, <dag_id>.build.dbt for a dbt build,
+      or a dbt node's under it.
+    data_type: varchar
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: run_id
+    description: The run's UUID (run.runId); a task's is its run records' openlineage_run_id.
+    data_type: varchar
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: parent_job_name
+    description: The parent run's job (run.facets.parent.job.name); null for an event with no parent.
+    data_type: varchar
+  - name: parent_run_id
+    description: The parent run's UUID (run.facets.parent.run.runId).
+    data_type: varchar
+  - name: inputs
+    description: Each input dataset as <namespace>/<name>, in the event's order; empty for none.
+    data_type: array(varchar)
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: outputs
+    description: Each output dataset as <namespace>/<name>, in the event's order; empty for none.
+    data_type: array(varchar)
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: producer
+    description: The emitting package's URI (producer), the Airflow provider's or openlineage-dbt's, each at its pinned version.
+    data_type: varchar
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: kafka_partition
+    description: The kept bronze row's partition; with kafka_offset, its lineage to bronze and the topic.
+    data_type: integer
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: kafka_offset
+    description: The kept bronze row's offset, the lowest of its identity's.
+    data_type: bigint
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  data_tests:
+  - k2_unique_key:
+      arguments:
+        columns:
+        - job_namespace
+        - job_name
+        - run_id
+        - event_type
+        - event_time
+  - k2_quality:
+      name: unlisted_events_zero
+      arguments:
+        query: "select count(*) from lake.lineage_events.bronze_run_event as b where b.kafka_timestamp >= current_timestamp\
+          \ - interval '89' day and not exists (select 1 from ${table} as s\n  where s.job_namespace = json_extract_scalar(b.payload,\
+          \ '$.job.namespace')\n  and s.job_name = json_extract_scalar(b.payload, '$.job.name')\n  and s.run_id = json_extract_scalar(b.payload,\
+          \ '$.run.runId')\n  and s.event_type = json_extract_scalar(b.payload, '$.eventType')\n  and s.event_time = try(cast(at_timezone(from_iso8601_timestamp_nanos(json_extract_scalar(b.payload,\
+          \ '$.eventTime')), 'UTC') as timestamp(6) with time zone)))"
+        holds: metric_value = 0
+      config:
+        severity: warn
+  - k2_quality:
+      name: conflicting_events_zero
+      arguments:
+        query: "select count(*) from ${table} as s join lake.lineage_events.bronze_run_event as k\n  on k.kafka_partition\
+          \ = s.kafka_partition and k.kafka_offset = s.kafka_offset\njoin lake.lineage_events.bronze_run_event as b\n  on\
+          \ b.payload <> k.payload\n  and json_extract_scalar(b.payload, '$.job.namespace') = s.job_namespace\n  and json_extract_scalar(b.payload,\
+          \ '$.job.name') = s.job_name\n  and json_extract_scalar(b.payload, '$.run.runId') = s.run_id\n  and json_extract_scalar(b.payload,\
+          \ '$.eventType') = s.event_type\n  and try(cast(at_timezone(from_iso8601_timestamp_nanos(json_extract_scalar(b.payload,\
+          \ '$.eventTime')), 'UTC') as timestamp(6) with time zone)) = s.event_time"
+        holds: metric_value = 0
+      config:
+        severity: warn

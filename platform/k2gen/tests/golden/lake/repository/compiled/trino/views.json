@@ -457,6 +457,174 @@
       "slotOf": "governance.access_canary.events"
     },
     {
+      "base": "governance.lineage_events__base.run_event",
+      "columns": [
+        "event_type",
+        "event_time",
+        "job_namespace",
+        "job_name",
+        "run_id",
+        "parent_job_name",
+        "parent_run_id",
+        "inputs",
+        "outputs",
+        "producer",
+        "kafka_partition",
+        "kafka_offset"
+      ],
+      "owner": "pub_lineage_events",
+      "relation": "governance.lineage_events.run_event__asof_0",
+      "slot": 0,
+      "slotOf": "governance.lineage_events.run_event"
+    },
+    {
+      "base": "governance.lineage_events__base.run_event",
+      "columns": [
+        "event_type",
+        "event_time",
+        "job_namespace",
+        "job_name",
+        "run_id",
+        "parent_job_name",
+        "parent_run_id",
+        "inputs",
+        "outputs",
+        "producer",
+        "kafka_partition",
+        "kafka_offset"
+      ],
+      "owner": "pub_lineage_events",
+      "relation": "governance.lineage_events.run_event__asof_1",
+      "slot": 1,
+      "slotOf": "governance.lineage_events.run_event"
+    },
+    {
+      "base": "governance.lineage_events__base.run_event",
+      "columns": [
+        "event_type",
+        "event_time",
+        "job_namespace",
+        "job_name",
+        "run_id",
+        "parent_job_name",
+        "parent_run_id",
+        "inputs",
+        "outputs",
+        "producer",
+        "kafka_partition",
+        "kafka_offset"
+      ],
+      "owner": "pub_lineage_events",
+      "relation": "governance.lineage_events.run_event__asof_2",
+      "slot": 2,
+      "slotOf": "governance.lineage_events.run_event"
+    },
+    {
+      "base": "governance.lineage_events__base.run_event",
+      "columns": [
+        "event_type",
+        "event_time",
+        "job_namespace",
+        "job_name",
+        "run_id",
+        "parent_job_name",
+        "parent_run_id",
+        "inputs",
+        "outputs",
+        "producer",
+        "kafka_partition",
+        "kafka_offset"
+      ],
+      "owner": "pub_lineage_events",
+      "relation": "governance.lineage_events.run_event__asof_3",
+      "slot": 3,
+      "slotOf": "governance.lineage_events.run_event"
+    },
+    {
+      "base": "governance.lineage_events__base.run_event",
+      "columns": [
+        "event_type",
+        "event_time",
+        "job_namespace",
+        "job_name",
+        "run_id",
+        "parent_job_name",
+        "parent_run_id",
+        "inputs",
+        "outputs",
+        "producer",
+        "kafka_partition",
+        "kafka_offset"
+      ],
+      "owner": "pub_lineage_events",
+      "relation": "governance.lineage_events.run_event__asof_4",
+      "slot": 4,
+      "slotOf": "governance.lineage_events.run_event"
+    },
+    {
+      "base": "governance.lineage_events__base.run_event",
+      "columns": [
+        "event_type",
+        "event_time",
+        "job_namespace",
+        "job_name",
+        "run_id",
+        "parent_job_name",
+        "parent_run_id",
+        "inputs",
+        "outputs",
+        "producer",
+        "kafka_partition",
+        "kafka_offset"
+      ],
+      "owner": "pub_lineage_events",
+      "relation": "governance.lineage_events.run_event__asof_5",
+      "slot": 5,
+      "slotOf": "governance.lineage_events.run_event"
+    },
+    {
+      "base": "governance.lineage_events__base.run_event",
+      "columns": [
+        "event_type",
+        "event_time",
+        "job_namespace",
+        "job_name",
+        "run_id",
+        "parent_job_name",
+        "parent_run_id",
+        "inputs",
+        "outputs",
+        "producer",
+        "kafka_partition",
+        "kafka_offset"
+      ],
+      "owner": "pub_lineage_events",
+      "relation": "governance.lineage_events.run_event__asof_6",
+      "slot": 6,
+      "slotOf": "governance.lineage_events.run_event"
+    },
+    {
+      "base": "governance.lineage_events__base.run_event",
+      "columns": [
+        "event_type",
+        "event_time",
+        "job_namespace",
+        "job_name",
+        "run_id",
+        "parent_job_name",
+        "parent_run_id",
+        "inputs",
+        "outputs",
+        "producer",
+        "kafka_partition",
+        "kafka_offset"
+      ],
+      "owner": "pub_lineage_events",
+      "relation": "governance.lineage_events.run_event__asof_7",
+      "slot": 7,
+      "slotOf": "governance.lineage_events.run_event"
+    },
+    {
       "base": "governance.quality_results__base.test_results",
       "columns": [
         "product_id",
@@ -3594,6 +3762,25 @@
       ],
       "owner": "pub_access_canary",
       "relation": "governance.access_canary.events"
+    },
+    {
+      "base": "governance.lineage_events__base.run_event",
+      "columns": [
+        "event_type",
+        "event_time",
+        "job_namespace",
+        "job_name",
+        "run_id",
+        "parent_job_name",
+        "parent_run_id",
+        "inputs",
+        "outputs",
+        "producer",
+        "kafka_partition",
+        "kafka_offset"
+      ],
+      "owner": "pub_lineage_events",
+      "relation": "governance.lineage_events.run_event"
     },
     {
       "base": "governance.quality_results__base.test_results",
