@@ -56,6 +56,7 @@ file is read inside the container.
 | 3 | Rotate a password or key | <2 min | old password refused and new accepted 0.5 s after the rotation returned (2026-11-26, throwaway) |
 | 4 | A login fails though the hash is there | <5 min | a file renamed over `password.db` was never seen in 12 s; the next in-place write was seen at once (2026-11-26, throwaway) |
 | 5 | Remove a principal | <2 min | 0.19 s a run (2026-11-26, temporary secrets, no Trino); Trino drops the login at its next 5 s refresh (section 1) |
+| 6 | Revoke an API key, and read the key record | <1 min | the rotated key refused and its successor accepted, then the revoked key refused, each within the 10 s bound (`key-rotation: 5 PASS, 0 FAIL`, throwaway, in `make spine-e2e` on the serving branch, 2026-11-30); **not yet run on the live stack** |
 
 ---
 
@@ -67,6 +68,7 @@ file is read inside the container.
 | `make password PRINCIPAL=<id> TO_FILE=1` (service principals: `svc.*`, `dbt_*`, `pub_*`; and test principals, below) | nothing | that line, and the password in `principals/<id>.password` |
 | `make api-key PRINCIPAL=<id>` | the key, `k2_` and 43 characters | `"<sha256 of the whole key>": "<id>"` in `api/keys.json`; with `ROTATE=1`, an `api-keys/<id>.key` that held the old key deleted |
 | `make api-key PRINCIPAL=<id> TO_FILE=1` (a reader whose REST rows the access suite runs) | nothing | that entry, and the key in `api-keys/<id>.key`, never in `api/`, which k2-api mounts |
+| `make api-key-revoke PRINCIPAL=<id>` | `revoked <n> key(s)` | every `api/keys.json` entry of `<id>` removed and `api-keys/<id>.key` deleted; its password untouched (section 6) |
 | `make principal-remove PRINCIPAL=<id> [FORCE=1]` | the names of what it removed | `<id>`'s lines of `trino/password.db` and entries of `api/keys.json` removed, `principals/<id>.password` and `api-keys/<id>.key` emptied and deleted |
 | `make principals-status` | names and yes or no (`stale` for a key file whose sha256 is not its principal's in `api/keys.json`), a `STALE` line for each such key file and each unknown principal still holding one, a `MALFORMED` line for each line of `password.db` Trino would refuse; exit 1 on any | nothing (it puts the directories back to 700) |
 
@@ -356,13 +358,64 @@ PRINCIPAL=dbt_gone`); `password.db` kept its inode and the other users in order.
 
 ---
 
+## 6. Revoke an API key, and read the key record
+
+**Symptom**, a reader's key must stop working now (it leaked, or the reader leaves) while its Trino
+password, if any, stays; or you need to know who issued, rotated, revoked or removed which credential, and
+when.
+
+**Detection**, manual only.
+
+**Expected behaviour**, `make api-key-revoke PRINCIPAL=<id>` removes, under `api/keys.json`'s lock, every
+hash that maps to the principal, and its `api-keys/<id>.key` if there is one; the password, its line in
+`trino/password.db` and every other file are untouched. It refuses a principal with neither (exit 1,
+nothing changed). k2-api checks `keys.json` on every authenticated request and rereads it on any change,
+so the key is refused (`401`) at its next use after the file share shows the change: the bound held by
+`scripts/verify/key-rotation.sh` is 10 s from the command's exit, for a revocation and for a rotation
+(section 3). No deploy is needed.
+
+Every issue, rotation, revocation and removal of an API key or a password, by `make password`, `make
+api-key`, `make api-key-revoke` or `make principal-remove`, appends one line to the **key record**,
+`${K2_RELEASES:-$HOME/k2-releases}/key-log.jsonl`, beside deploy's own log: `at` (UTC), `principal`, `kind`
+(`api-key` or `password`), `action` (`issue`, `rotate`, `revoke`, `remove`), `operator` (the host user) and
+`toFile`. Never a key, a password or a hash of either. The line is written, under its own lock and synced,
+after the secret change and inside its lock; if it cannot be written the change is undone and the
+command exits 1 with `secret change refused: the key record could not be written`. `make backup` copies
+the releases root, the record with it.
+
+**Recovery**
+
+```bash
+make api-key-revoke PRINCIPAL=p.canary-full
+# principal-secret: p.canary-full: revoked 1 key(s)
+tail -n 3 "${K2_RELEASES:-$HOME/k2-releases}/key-log.jsonl"   # the record's newest lines, one JSON object each
+
+# the canary's key is the one the live access suite and make demo read: issue it again, to its file
+make api-key PRINCIPAL=p.canary-full TO_FILE=1
+
+# prove the bound against a throwaway k2-api (a container job), or against the live one
+bash scripts/verify/key-rotation.sh <release dir>
+bash scripts/verify/key-rotation.sh --live      # rotates, revokes and reissues p.canary-full's key on the stack
+```
+
+`key-rotation.sh` prints each delay it measured and five claims: key 1 answered; after `make api-key
+TO_FILE=1 ROTATE=1`, key 1 `401` and key 2 `200` within the bound; after `make api-key-revoke`, key 2
+`401` within the bound; the key record's lines for the run in order with exactly the fields above; and no
+line holding a key of the run or a key's sha256.
+
+**Measured**, on a throwaway lake inside `make spine-e2e` on the serving branch, 2026-11-30:
+`key-rotation: 5 PASS, 0 FAIL`. The revocation and `--live` are **not yet run on the live stack**; the
+output lines above are the script's own (`scripts/principal-secret.py`), not a captured run.
+
+---
+
 ## Failure modes / incidents
 
 None yet.
 
 ---
 
-**Last verified:** 2026-11-26 against `step/s14-principals-keys` on `phase/001-release-and-rules-spine`,
+**Last verified:** section 6 on 2026-11-30, `key-rotation.sh` on a throwaway lake in `make spine-e2e` on `phase/006-007-serving`; not on the live stack. 2026-11-26 against `step/s14-principals-keys` on `phase/001-release-and-rules-spine`,
 with temporary secrets and the throwaway Trino 484 `s14-trino`; sections 1, 2 and 4 again the same day
 against `step/fix-identity-review` on throwaway lake `fxid-rb`, by name with the CA; not yet against the
 live Trino (step S22).

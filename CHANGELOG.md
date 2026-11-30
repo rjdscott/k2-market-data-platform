@@ -13,6 +13,133 @@ layouts and commands, without notice. `3.0.0` is reserved for the release gate t
 
 ## [Unreleased]
 
+Phases 006 and 007 of the unified product platform plan, "Catalog, metadata, lineage and usage" and "REST
+complete, demo readiness and the tag", toward `3.0.0-alpha.8` and `3.0.0-beta.1`: pull request #261 (the
+data-path batch, B1, branch `phase/006-007-b1`) and #262 (the serving wave, `phase/006-007-serving`), built
+to `docs/research/2026-11-29-phases-006-007-build-breakdown.md` and its frozen interfaces I-1 to I-10.
+Live: `v3.0.0-alpha.8-rc.2-904066994831` deployed 2026-11-30 at 09:47 UTC, the 48-hour soak's clock from
+09:50; `v3.0.0-alpha.8-rc.3-bc4b050ec46c` deployed at 11:47 after `make soak-diff` printed `soak-diff:
+data path SAME` and `soak-diff: serving CHANGED`. Each entry says what proves it: a unit suite, a throwaway
+lake, or the live stack.
+
+### Decided
+
+- [ADR-064](docs/adr/ADR-064-query-usage-from-trinos-own-event-listener.md): query usage from Trino's
+  Kafka event listener, the query text, client address and agent and every field that can carry them
+  dropped at the listener; platform-team readers only; silver 90 days (the owner's D5).
+- [ADR-065](docs/adr/ADR-065-lineage-events-from-the-run-path-posted-after-each-run.md): OpenLineage from
+  the run path, file transport, posted by each run's `record` task through Redpanda's HTTP proxy, the dbt
+  events from the wrapper's forked child (D4); two topics, two products (R1).
+- [ADR-066](docs/adr/ADR-066-past-days-through-eight-daily-slots-each-its-own-view.md): `as_of` by day
+  slots, eight rolling tagged slots and one guarded view per slot, extending ADR-061 (D1).
+- [ADR-067](docs/adr/ADR-067-retention-declared-per-table-and-applied-per-product.md): retention as code,
+  `compiled/lake/retention.json` applied by each product's `maintain`; ADR-028's Outcome lifts its section
+  12 in part.
+- `fx-crosses` takes `full_reader` for `p.analyst-a`, the ECB's terms recorded on the product first (D11);
+  Kraken-derived products and `candles-eur` keep no grant; the governance products are platform-team only.
+- A key's rotation is `make api-key ... ROTATE=1`, effective at k2-api's next read of its key file, with a
+  key record and a stated bound; no hash in git (R2). The demo's onboarding product is merged once at the
+  beta tag and each later showing's product is reset, never merged and reverted (R4).
+
+### Added
+
+- `governance.query-usage`: Trino 484's Kafka event listener, compiled per release into
+  `compiled/trino/etc/event-listener.properties` (completed events only, 28 fields excluded, Trino starting
+  and serving with no broker), topic `k2.governance.query-usage`, landed hourly at minute 13; silver
+  `query_usage`, one row per query and input table over 90 days, read by `svc.catalog` and `svc.platform`
+  alone, with a test that fails a build when no event of the last 2 hours landed.
+  `scripts/verify/usage-listener.sh`; `run-path.sh` claim 23 and `scripts/verify/usage-tick.sh`.
+- `governance.lineage-events`: the Airflow OpenLineage provider 2.20.1 (file transport, volume
+  `k2-openlineage` in `airflow-scheduler`), openlineage-dbt 1.55.0's processor in the wrapper
+  (`--openlineage-parent`, events in its result line, 512 KiB at most), `record` posting each event through
+  `http://redpanda:8082` and filling the run record's `openlineage_run_id`; topic `k2.governance.openlineage`,
+  landed hourly at minute 43; silver `run_event`, one row per event identity, read by `svc.catalog`; the
+  OpenLineage 2-0-2 schema vendored. `scripts/verify/openlineage-path.sh`, `dbt-ol-path.sh`;
+  `run-path.sh` claim 24.
+- The Kafka connector's `json` payload kind (UTF-8 text, no framing, no registry), with `onMalformed:
+  set-aside` for domain `governance` alone: a record that is not one JSON object is landed, never staged,
+  counted, and `record` fails so `AirflowTaskFailed` fires. `kafka-path.sh` group `j`.
+- The two governance topics in `docker/redpanda/init.sh` (one partition, 48 hours, 1 GiB), listed by the
+  governance domain; compose starts Trino after `redpanda-init`.
+- Lineage in the release: `make release` runs `dbt parse` in the tag's `dbt-runner` image with no network
+  and compiles the manifest's model edges, with `declared` and `read` edges, into each catalog document's
+  `up` and `down` closures; `GET /v1/lineage/{product}?direction=up|down` serves them with the catalog
+  site's run facts.
+- The retirement rule: no grant (`versions.retired-with-readers`) and no query by a counted principal in
+  30 days, from usage deploy's preflight reads as `svc.platform` (`versions.retired-while-queried`,
+  `versions.usage-history-short` failing closed until usage is 30 days old).
+- Day slots: tags `asof_<i>` and markers `asof_<i>_<yyyymmdd>` moved with `audited` in the publish's one
+  commit, slot views `<table>__asof_<i>` with the reader view's rules, deploy's views steps, drift lines,
+  `maintain` dropping a slot older than eight days, the access suite's slot rows. `as-of-slots.sh`.
+- REST complete: the keyset cursor (`next`, `cursor`, 422 `snapshot_moved`), `as_of` through the day
+  slots (`asOf` on the page, 422 `as_of_unavailable`), `K2-Product-State`, `Deprecation` and `Sunset`, 410
+  `retired`. `make api-verify` (`RELEASE=`, default the live release, or `LIVE=1`): in `make spine-e2e` on
+  the serving branch, `api-verify: 22 PASS, 0 FAIL, 0 SKIP`.
+- The catalog site: a search page over every product, table, column and join key with one same-origin
+  script (`script-src 'self'` on `/catalog/` alone), each page's lineage diagram as inline SVG, tests by
+  name and the last five builds, usage counts over 30 days, the snapshots the newest build read, and
+  `run-facts.json`. `catalog-site.sh` holds them.
+- `make api-key-revoke PRINCIPAL=<id>` and the key record `<releases root>/key-log.jsonl`, one line per
+  issue, rotation, revocation and removal, never a secret. `key-rotation.sh`: `key-rotation: 5 PASS, 0
+  FAIL` in `make spine-e2e` on the serving branch.
+- `make demo`, `make demo-baseline`, `make demo-reset` (`scripts/demo.py`); on the live stack `demo: PASS 4
+  of 4 moments in 314 s`; the reset on the rehearsal only (section 7d).
+- The paged public-API connector: `pagination: page` compiles, `records` may be a JSON pointer, and a page
+  run lands one object and one landing row per kept page.
+- `make drop TARGET=landing:<domain>/<product>`; a release that adds a data domain runs lake-init's
+  domain scope at deploy; the rehearsal's sections 7c (a new domain) and 7d (the demo's reset, twice).
+- The soak's tools: `make soak-from`, `make soak-diff` (`scripts/verify/soak_diff.py`, every release path
+  classified as data path, serving or other, an unclassified one refused), `scripts/verify/soak-measure.sh`,
+  `scripts/verify/chain_times.py`.
+- `make access-verify` with no argument runs the live release's every row on a throwaway lake.
+- `scripts/verify/retention.sh`: `retention: 4 PASS, 0 FAIL` in `make spine-e2e` on the serving branch.
+- Documents: chapter 26, the runbooks `run-the-demo-and-reset-it.md` and `soak-a-data-path-release.md`,
+  `deploy-a-release.md` section 9, `create-or-rotate-a-principal.md` section 6.
+
+### Changed
+
+- `fx-crosses` is 1.0.1: the ECB's terms and its stated modification, and its grant.
+- `make spine-e2e` has nine stages: `api-verify`, `key-rotation` and `retention` after `run`, whose claims
+  are 24. On the serving branch, 2026-11-30: nine stages PASS in 5604 s, `run-path: 24 PASS, 0 FAIL`. The
+  full rehearsal on B1: 100 claims PASS.
+- The Airflow image's base and uv are pinned by digest, so a rebuild from a tag gives the same image.
+
+### Fixed
+
+- Trino 484 sent three fields the usage interface had not named (`originalRoles`, `timezone`, `fatal`):
+  all three are excluded at the listener (`usage-listener.sh`'s first run).
+- Deploy's views-widen dropped every slot view whose tag's snapshot no audited run record named, so on the
+  full rehearsal of 2026-11-30 every deploy and rollback that touched the slots failed verify and a dropped
+  slot view was never made again; it now makes a slot view wherever its tag stands and is within its life,
+  as a reader view is made over `audited`, and leaves an unrecorded slot tag to the drift check.
+- `fx-crosses` changed its grant and terms at version 1.0.0; it is 1.0.1, found at the live `make release`.
+
+### Known and open
+
+- **Deploy does not create or check Kafka topics.** `redpanda-init` creates them from the checkout. On
+  2026-11-30 the first live deploy of the data-path batch ran before `k2.governance.openlineage` existed:
+  `lineage_events.load` and the `record` task of two products failed once, fixed by `docker compose run
+  --rm redpanda-init` from the live checkout. Run it before `make deploy`
+  (`docs/runbooks/deploy-a-release.md` section 9).
+- **CI's version gate compiles with no previous release**, so a product changed at an unchanged version is
+  caught only at the live `make release`: it happened to `fx-crosses`, now 1.0.1.
+- **`make api-verify LIVE=1` fails on the live stack**: every data row skips there, so its check that every
+  served path was asked fails on the data route. `make demo`'s moment (b) covers the data route live.
+- **Redpanda has no ACLs**: any container on `k2-net` can read the two governance topics for their 48
+  hours, or write them; the HTTP proxy has no login.
+- **A new product's stale alert fires until its first success**: `ProductStale_<dag>` for each DAG a
+  release adds, created paused, until it is unpaused and its first run succeeds.
+- The usage listener, started without its broker, stays off until Trino's next start; `query_usage`'s
+  test fails its build, and `ProductRunFailed_query_usage` fires, within about 3 hours of the last event.
+- No product can retire before 2026-12-30: the 30-day rule fails closed until usage is 30 days old.
+- Not in this entry: the onboarding product `macro-economy.world-gdp` (branch `demo/world-gdp`, not
+  merged), the walkthrough `docs/operations/demo.md`, the phase audit, and the tags `3.0.0-alpha.8` and
+  `3.0.0-beta.1`.
+- From phase 005, still open: each product's own test results, `<domain>_build.<fence>__base.dq_test_results`,
+  have no `retention.json` entry and are never expired; the run record's data files are never compacted.
+
+## [3.0.0-alpha.7] - 2026-11-30
+
 Phase 005 of the unified product platform plan, "The enriched product", for `3.0.0-alpha.7`: branch
 `phase/005-enriched-product`, pull request #260, live as release candidates from 2026-11-29: rc.1 on
 `ede21f2` and rc.2 on `560a71a`. Each entry says what proves it: a unit suite, a throwaway lake, or the

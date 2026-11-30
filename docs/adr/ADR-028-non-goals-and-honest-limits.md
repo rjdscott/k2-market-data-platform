@@ -399,3 +399,22 @@ bypasses Trino and every engine still holds the MinIO root key, until a storage 
 phase 002; the `delay` and `rowScope` policies suit readers the owner trusts not to probe (ADR-061's
 Outcome); and loopback still keeps out other machines, not other users of the host. This is access
 control for one owner's team on one host, not multi-tenancy, which stays a non-goal.
+
+## Outcome (2026-11-30, retention as code)
+
+**§ 12 is lifted in part** by [ADR-067](ADR-067-retention-declared-per-table-and-applied-per-product.md),
+as plan 006 asked. Not by its own trigger: `k2_lake_disk_used_ratio` was retired with the old lake. It
+is lifted because the unified platform gives every table a contract and every product its own
+maintenance, and because on 2026-11-29 a table's unexpired history, not the disk, killed the catalog
+service at its memory limit.
+
+What changed: a table's snapshot history has a policy, its contract's `retention` in days or the 7-day
+floor, compiled per release into `compiled/lake/retention.json` and applied by each product's
+`maintain`; a file product's landed files are deleted after 14 days once their batch is published
+(the owner's O6, [ADR-036](ADR-036-connectors-land-verbatim-then-publish-bronze-after-audit.md)'s
+Outcome). `raw.messages` is gone with the old lake ([ADR-056](ADR-056-unified-data-product-platform.md)).
+
+What did not: retention deletes no row a table holds. A Kafka product's landing keeps every record it
+read, without limit, until the 3.0 release gate sets its retention
+([ADR-063](ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md)), so for those landings
+the disk is still the only limit, and section 12's rejection of a row TTL stands.

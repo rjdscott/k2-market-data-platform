@@ -18,7 +18,7 @@
 #   rehearsal      make deploy-rehearsal FAST=1: the deploy chain on compose project k2-rehearsal, its
 #                  slow repetitive sections skipped (about 7 min); FULL=1 runs the whole chain (about 25 min)
 #
-# Exit 0 when every stage passed. Logs in a directory under $HOME, removed at the end unless KEEP=1.
+# Exit 0 when every stage passed. Logs in a directory under $HOME, removed at the end unless KEEP=1 or a stage failed.
 # FULL=1 before a tag: the fast rehearsal is for merge points.
 # ONLY="<stage> ..." runs the named stages alone, after the release they read.
 # Never touches the running stack: every stage is a throwaway lake or the k2-rehearsal project.
@@ -28,7 +28,7 @@ REPO=$PWD
 W=$(mktemp -d "$HOME/k2-spine-e2e.XXXXXX")  # under $HOME, the one place Docker Desktop shares
 L=scripts/lib/throwaway-lake.sh
 P=spine-e2e
-cleanup() { bash "$L" down "$P" >/dev/null 2>&1; [ "${KEEP:-}" = 1 ] && echo "spine-e2e: logs in $W" || { chmod -R u+w "$W"; rm -rf "$W"; }; }
+cleanup() { bash "$L" down "$P" >/dev/null 2>&1; { [ "${KEEP:-}" = 1 ] || [ "${failed:-0}" != 0 ]; } && echo "spine-e2e: logs in $W" || { chmod -R u+w "$W"; rm -rf "$W"; }; }
 trap cleanup EXIT
 T0=$(date +%s) failed=0
 stage() {  # stage <name> <command...>: run it, its output to $W/<name>.log, one line

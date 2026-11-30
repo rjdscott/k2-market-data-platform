@@ -620,9 +620,10 @@ def rehearse() -> int:
     q("dbt_access_canary", "DROP TABLE governance_build.access_canary__base.planted")
     check("the plant removed: release-verify passes again", code(make("release-verify", check=False)) == 0)
 
-    # 3. a rules-only release: the delay goes from 20 to 60 minutes (a major), its expectation with it
-    edit(EVENTS, "delay: {column: event_ts, minutes: 20}", "delay: {column: event_ts, minutes: 60}")
-    edit(EXPECT, "minRowAgeMinutes: 20", "minRowAgeMinutes: 60")  # a tightened policy: a major, its rows with it
+    # 3. a rules-only release: the delay goes from 20 to 600 minutes (a major), its expectation with it. 600, not 60:
+    # the rows published at R1 age with the chain, which runs past an hour, and a 1-minute row must stay hidden to its end
+    edit(EVENTS, "delay: {column: event_ts, minutes: 20}", "delay: {column: event_ts, minutes: 600}")
+    edit(EXPECT, "minRowAgeMinutes: 20", "minRowAgeMinutes: 600")  # a tightened policy: a major, its rows with it
     edit(EXPECT, 'mustAppear: {where: "id IN (1, 2, 4)", minRows: 3}', 'mustAppear: {where: "id IN (1, 4)", minRows: 2}')  # 2 is 21 min old
     bump("1.0.0", "2.0.0")
     prom_rules(2)
@@ -778,7 +779,8 @@ def rehearse() -> int:
         second = make("deploy", f"RELEASE={other}", check=False)
         _, err = first.communicate()
         check("two deploys at once: the second refused at the lock (exit 2), the first exits 0",
-              code(second) == 2 and "another deploy holds" in second.stderr and code(subprocess.CompletedProcess([], 0, "", err)) == 0)
+              code(second) == 2 and "another deploy holds" in second.stderr and code(subprocess.CompletedProcess([], 0, "", err)) == 0,
+              f"second exit {code(second)}: {second.stderr.strip()[-300:]} | first: {err.strip()[-300:]}")
 
         # 9. the backup-set refusal (review M4) on a real table: restore, then rebuild while the table holds rows
         edit(EVENTS, "  - property: backup\n    value: rebuild", "  - property: backup\n    value: restore")

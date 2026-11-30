@@ -1395,6 +1395,48 @@ step, its outcome, the operator, and each secret file it found by mode and size,
 Where: [ADR-058](ADR-058-deploy-sealed-releases-by-pointer-swap.md), `k2gen.model.NEEDS_BY_PREFIX`,
 `contracts/schema/deploy-record.schema.json`.
 
+### Query usage and the event listener
+
+A record of who queried what on Trino. Trino calls an **event listener** plug-in when a query
+completes; its Kafka event listener sends that **completed event** (query id and state, session user,
+authenticated principal, source, error code, times, input tables and columns) as JSON to topic
+`k2.governance.query-usage`, after dropping by name every field that can carry query text, a literal,
+a client's address or agent. The product `governance.query-usage` lands it; its silver keeps 90 days,
+read by two platform services alone.
+Where: [ADR-064](ADR-064-query-usage-from-trinos-own-event-listener.md);
+`platform/k2gen/k2gen/emit/trino_etc.py`.
+
+### OpenLineage run event and the spool
+
+An OpenLineage **run event** says a job's run started, completed or failed, with the datasets it read
+and wrote and its parent run. The Airflow provider writes each task's and DAG run's events to files
+(the **file transport**) in a **spool** on volume `k2-openlineage`; the dbt wrapper hands a build's
+events back in its result line; each run's `record` task posts them to Redpanda's HTTP proxy, topic
+`k2.governance.openlineage`, landed by `governance.lineage-events`. A run record row's
+`openlineage_run_id` names its task's run.
+Where: [ADR-065](ADR-065-lineage-events-from-the-run-path-posted-after-each-run.md);
+`docker/airflow/dags/factory.py` (`Record`).
+
+### Day slot and slot marker
+
+How a reader reaches a past day of a dbt output without time travel on a view. Each publish moves,
+beside `audited`, the **day slot** `asof_<i>` (a tag, `i` the UTC epoch day mod 8) and its **slot
+marker** `asof_<i>_<yyyymmdd>` (a second tag on the same snapshot, saying which day the slot holds).
+Each slot is read through its own guarded view, `<table>__asof_<i>`, under the reader view's rules;
+REST `as_of=<day>` picks the newest marker at or before the day. A slot older than eight days is
+dropped by `maintain`.
+Where: [ADR-066](ADR-066-past-days-through-eight-daily-slots-each-its-own-view.md);
+`platform/k2gen/k2gen/model.py` (`ASOF_SLOTS`, `slot_of`).
+
+### Retention as code
+
+Each lake table's snapshot retention in days, declared as `retention` in its contract (absent: the
+7-day floor, the least a table another product reads may keep), compiled into
+`compiled/lake/retention.json` per release, and applied by each product's daily `maintain` with
+Iceberg's `expire_snapshots`. It deletes history, never a row the table holds, never a tagged snapshot.
+Where: [ADR-067](ADR-067-retention-declared-per-table-and-applied-per-product.md);
+`docker/lake/maintain.py`.
+
 ---
 
 ## Plan and phase labels

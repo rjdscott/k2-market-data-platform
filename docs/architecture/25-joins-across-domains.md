@@ -240,19 +240,22 @@ one-liner over k2-api's answer, `curl -s 127.0.0.1:8095/v1/products/market-analy
 (HTTP 200), printed the same list, and the served page `/catalog/market-analytics/candles-eur/index.html`
 has the "Joinable to" section.
 
-Nobody reads either product's rows yet. `candles-eur` is derived from Kraken's trades, whose terms of
-reuse are not recorded, and k2gen refuses a grant outside the owning team until they are, on the
-product and every product upstream of it (`docs.terms-missing`), and the owner has ruled that no
-Kraken-derived product, this one included, takes a grant for now. `fx-crosses` offers `full_reader` and holds no grant until the
-owner records its terms, the ECB's, which apply to what is derived from its rates. The access suite
-says so: `p.canary-full` is denied on both reader views and both base tables
-(`tests/access/expectations.yaml`), denials its catalog rules decide, since it holds a role on the
-access canary alone; so rows by principals those rules let in hold the tables' own rules too:
-`p.analyst-a`, a reader of the ECB input, is denied `fx-crosses`' view and base, `dbt_candles`
+Only `fx-crosses` has a reader outside its team. `candles-eur` is derived from Kraken's trades, whose
+terms of reuse are not recorded, and k2gen refuses a grant outside the owning team until they are, on
+the product and every product upstream of it (`docs.terms-missing`), and the owner has ruled that no
+Kraken-derived product, this one included, takes a grant for now. `fx-crosses` records the ECB's terms
+since version 1.0.1 (released with phase 006's data-path batch, live from
+`v3.0.0-alpha.8-rc.2-904066994831` on 2026-11-30): free reuse with the source cited and any
+modification stated, its modification (every rate a quotient of two ECB rates, rounded) stated in its
+`terms` and its limitations. `p.analyst-a`, a reader of the ECB input, holds `full_reader` on it, every
+row and column through the reader view and through k2-api, and is still denied its base. The access
+suite says so (`tests/access/expectations.yaml`): `p.canary-full` is denied both products' reader views
+and base tables, denials its catalog rules decide, since it holds a role on the access canary alone; so
+rows by principals those rules let in hold the tables' own rules too: `dbt_candles` is denied
 `candles-eur`'s, and `dbt_candles_eur` reads its input port `candles__base.ohlcv_1d` and is denied
-`canonical_trades__base.trades` and `currency_master__base.currency`, its inputs' inputs. What a
-grant on `candles-eur` would give is compiled already: `full_reader` every row and column, `delayed_reader` only rows whose `window_end` is at least 20
-minutes old.
+`canonical_trades__base.trades` and `currency_master__base.currency`, its inputs' inputs. What a grant
+on `candles-eur` would give is compiled already: `full_reader` every row and column, `delayed_reader`
+only rows whose `window_end` is at least 20 minutes old.
 
 ## An absent input
 

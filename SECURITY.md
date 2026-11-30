@@ -74,15 +74,18 @@ hardened for production use. What is protected, and what is not, plainly:
   [Port publishing and mapping](https://docs.docker.com/engine/network/port-publishing/)).
   This host runs Engine 29.1.3 under Docker Desktop. On an older engine, upgrade; check 3
   below, from another machine, is the one that proves it either way.
-- **Several services have no authentication at all:** Redpanda (Kafka API, admin API and
-  schema registry), Redpanda Console, Prometheus (with `--web.enable-lifecycle`), the Spark
+- **Several services have no authentication at all:** Redpanda (Kafka API, admin API, HTTP
+  proxy and schema registry, with no ACLs: any container on `k2-net` can read the two governance
+  topics, Trino's completed-query events and the run path's OpenLineage events, for their 48 hours,
+  or post to them), Redpanda Console, Prometheus (with `--web.enable-lifecycle`), the Spark
   UIs, and Lakekeeper (`authz-backend` `allow-all`; fenced by network, above). Until the
   2026-11-27 compose file Trino took its user from the `X-Trino-User` header without checking
   it ([ADR-044](docs/adr/ADR-044-producer-lake-and-domain-mart-warehouses.md)); it now asks
   for a password (ADR-060). k2-api asks for a key on its data route only: its release,
   product and contract routes, `/catalog/` and `/dbt-docs/` answer anyone who reaches
-  `127.0.0.1:8095`: the release's catalog documents, and on the catalog site the run-time
-  facts `svc.catalog` reads (each output's tested snapshot, the newest run, test counts).
+  `127.0.0.1:8095`: the release's catalog documents and lineage closures, and on the catalog site
+  the run-time facts `svc.catalog` reads (each output's tested snapshot, the newest runs, tests by
+  name, usage counts per product, never a principal).
 - **The live MinIO root credential was MinIO's own well-known default pair, and it is
   compromised.** MinIO printed its `Detected default credentials` warning at each start,
   which it prints only for its built-in default, and the API and console listened on every
