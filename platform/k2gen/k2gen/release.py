@@ -32,6 +32,7 @@ from typing import Any
 import yaml
 
 from k2gen import checks, docset, emit, model
+from k2gen.emit import catalog
 from k2gen.model import Manifest, ManifestProduct, Needs, Release
 
 # Services deploy never recreates (A1, manifest.schema.json needs.recreate): captures, Redpanda,
@@ -129,13 +130,15 @@ def needs(previous: Release | None, files: Mapping[str, bytes], images: Mapping[
     )
 
 
-def release(set_dir: Path, previous: Path | None, images: Path, out_root: Path, compose: Path) -> str:
+def release(set_dir: Path, previous: Path | None, images: Path, out_root: Path, compose: Path,
+            dbt_manifest: Path | None = None) -> str:
     """Compile the set at `set_dir` against the release directory `previous` (None for the
     first), with `images` a JSON file of service to image ref (model.SCHEMAS["images"]) and
     `compose` the compose file the release runs (the CLI's default: the set's own
     model.COMPOSE); return the new release id (model.release_id). Compiling one set twice
     gives one id. Every finding of checks.run is printed to stderr first; an error one is a
-    ValueError, with nothing written."""
+    ValueError, with nothing written. `dbt_manifest`, dbt parse's manifest.json of the set's
+    `k2gen dbt-tree`, puts its model edges into the catalog (I-4); it is read, never copied."""
     refs = dict(_json(images.read_bytes(), "images", f"{images} (each image by digest, or a local build <name>:<image id 12>)"))
     docs = docset.read(set_dir)
     prov = docs.provenance
@@ -154,7 +157,10 @@ def release(set_dir: Path, previous: Path | None, images: Path, out_root: Path, 
     files = {f"{model.DOCUMENTS_DIR}/{p}": data for p, data in docs.documents.items()}
     files |= {f"{model.DOCUMENTS_DIR}/{model.PROVENANCE}": provenance, model.PROVENANCE: provenance,
               model.RELEASE_COMPOSE: compose.read_bytes()} | run_code(docs.documents)
-    for path, text in emit.run(loaded).items():
+    emitted = emit.run(loaded)
+    if dbt_manifest is not None:  # the one emitter that reads it: its files again, with the manifest's model edges
+        emitted |= catalog.with_manifest(loaded, json.loads(dbt_manifest.read_bytes()))
+    for path, text in emitted.items():
         files[path] = text.encode()
         if kind := next((k for pattern, k in EMITTED_SCHEMAS.items() if fnmatchcase(path, pattern)), None):
             _json(files[path], kind, path)

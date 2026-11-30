@@ -90,11 +90,13 @@ registry = Registry().with_resources(
 catalog = json.loads((schemas / "catalog-product.schema.json").read_text())
 jsonschema.Draft202012Validator.check_schema(catalog)
 check = jsonschema.Draft202012Validator(catalog, registry=registry)
-doc = json.loads(Path(sys.argv[2]).read_text())
+compiled = json.loads(Path(sys.argv[2]).read_text())
+doc = {**compiled, "lineage": {k: compiled["lineage"][k] for k in ("nodes", "edges")}}  # as before phase 006
 node = {"id": doc["outputs"][0]["contractId"], "product": doc["id"], "domain": doc["domain"],
         "relation": doc["outputs"][0]["relation"], "layer": doc["outputs"][0]["layer"], "build": doc["outputs"][0]["build"]}
 closure = {"nodes": [node], "edges": [{"from": node["id"], "to": node["id"], "kind": "model"}]}
 cases = {
+    "as compiled": compiled,
     "as compiled before phase 006": doc,
     "with both closures": {**doc, "lineage": {**doc["lineage"], "modelEdges": "notCompiled", "up": closure, "down": closure}},
     "with up alone": {**doc, "lineage": {**doc["lineage"], "modelEdges": "compiled", "up": closure}},
@@ -109,7 +111,7 @@ def test_the_catalog_lineage_closures_are_all_or_none_and_typed():
     golden = ROOT / "platform/k2gen/tests/golden/catalog/repository/compiled/catalog/products/market-analytics.candles-eur.json"
     out = uv(JSONSCHEMA, "python", "-I", "-c", CLOSURES, str(ROOT / "contracts/schema"), str(golden))
     assert out.returncode == 0, out.stdout + out.stderr
-    assert json.loads(out.stdout) == {"as compiled before phase 006": True, "with both closures": True,
+    assert json.loads(out.stdout) == {"as compiled": True, "as compiled before phase 006": True, "with both closures": True,
                                       "with up alone": False, "with an edge of no kind": False}
 
 

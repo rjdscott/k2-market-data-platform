@@ -45,5 +45,7 @@ if [ "${2:-}" = --diff ]; then
   else
     echo "no earlier release compiles from ${tag:-any v3.* tag}: first release" >> "$sum"
   fi
+  # I-7: no transition is checked here, so neither is a retirement; deploy's preflight evaluates it
+  echo "retirement rules not evaluated: CI compiles with --previous none and reads no usage" >> "$sum"
 fi
 echo "$OUT/pr/releases/$id"

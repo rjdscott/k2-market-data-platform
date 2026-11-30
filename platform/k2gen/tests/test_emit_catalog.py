@@ -239,6 +239,143 @@ def test_an_input_no_contract_declares_is_refused() -> None:
         catalog.emit(loaded(edited({f"{DAILY}/product.odps.yaml": stray})))
 
 
+# --- The dbt manifest's model edges (I-4, B1-C1) ---------------------------------------------
+
+SILVER_NODE, GOLD_NODE = "model.k2.station_readings__silver_readings", "model.k2.daily_load__gold_daily_load"
+SILVER_ID, GOLD_ID = "sensor-net.station-readings.silver_readings", "ops-insight.daily-load.gold_daily_load"
+
+
+def manifest(m: Model, parents: dict[str, list[str]]) -> dict[str, Any]:
+    """A manifest in dbt parse's shape (checked on dbt 1.12.7: raw_code is the file stripped): a
+    node per dbt model of `m` and the nodes dbt adds beside them, and `parents` as its parent_map."""
+    nodes: dict[str, Any] = {f"model.k2.{model.dbt_model(p.name, t.name)}": {"resource_type": "model", "raw_code": p.models[f"{t.name}.sql"].strip()}
+                             for p in m.products for t in p.tables if t.build.kind == "dbt"}
+    nodes |= {"seed.k2.daily_load__stations": {"resource_type": "seed"}, "test.k2.not_null_x.1": {"resource_type": "test"}}
+    return {"metadata": {"project_name": "k2"}, "nodes": nodes, "sources": {}, "macros": {}, "parent_map": parents}
+
+
+def model_kinds(doc: Any) -> list[tuple[str, str]]:
+    return [(e["from"], e["to"]) for side in ("up", "down") for e in doc["lineage"][side]["edges"] if e["kind"] == "model"]
+
+
+def test_without_a_manifest_no_model_edge_is_compiled() -> None:
+    for path, text in catalog.emit(loaded(good())).items():
+        if path != model.CATALOG_INDEX:
+            doc = json.loads(text)
+            assert doc["lineage"]["modelEdges"] == "notCompiled" and model_kinds(doc) == [], path
+
+
+def test_the_manifest_s_edges_between_two_contract_models_only_sorted() -> None:
+    m = loaded(good())
+    # every kind of parent dbt lists: a source, a seed, a test, a macro, and another model of the set
+    parents = {GOLD_NODE: ["source.k2.station_readings.silver_readings", "seed.k2.daily_load__stations", SILVER_NODE,
+                           "macro.k2.k2_input", "test.k2.not_null_x.1"],
+               SILVER_NODE: ["source.k2.station_readings.bronze_readings"], "test.k2.not_null_x.1": [GOLD_NODE]}
+    assert catalog.model_edges(m, manifest(m, parents)) == [(SILVER_ID, GOLD_ID)]
+    both = {SILVER_NODE: [GOLD_NODE], GOLD_NODE: [SILVER_NODE]}  # listed child-first, in the wrong order
+    assert catalog.model_edges(m, manifest(m, both)) == [(GOLD_ID, SILVER_ID), (SILVER_ID, GOLD_ID)]
+
+    docs = catalog.with_manifest(m, manifest(m, parents))
+    daily, station = (json.loads(docs[model.catalog_path(p)]) for p in ("ops-insight.daily-load", "sensor-net.station-readings"))
+    assert daily["lineage"]["modelEdges"] == station["lineage"]["modelEdges"] == "compiled"
+    assert model_kinds(daily) == [(SILVER_ID, GOLD_ID)]  # into its table: up
+    assert model_kinds(station) == [(SILVER_ID, GOLD_ID)]  # from its table: down
+    assert all(model.schema_errors(kind(p), json.loads(t)) == [] for p, t in docs.items())
+    assert {p: t for p, t in docs.items() if "modelEdges" not in t} == {model.CATALOG_INDEX: catalog.emit(m)[model.CATALOG_INDEX]}
+
+
+def test_the_manifest_s_edges_come_out_in_one_order_whatever_dbt_lists() -> None:
+    m = loaded(repository())
+    chain = [(f"model.k2.{model.dbt_model(p.name, t.name)}", t.contract_id) for p in m.products for t in p.tables if t.build.kind == "dbt"]
+    assert len(chain) >= 3, "the repository's dbt tables, so the order is tested over more than two edges"
+    parents = {child: [parent] for (parent, _), (child, _) in zip(chain[1:], chain[:-1], strict=True)}  # each table's parent the next
+    want = [(parent, child) for (_, parent), (_, child) in zip(chain[1:], chain[:-1], strict=True)]
+    assert catalog.model_edges(m, manifest(m, parents)) == sorted(want) != want
+
+
+@pytest.mark.parametrize(("change", "says"), [
+    (lambda d: d["nodes"].pop(SILVER_NODE), r"only in the set: \['model.k2.station_readings__silver_readings'\]"),
+    (lambda d: d["nodes"].update({"model.k2.daily_load__gone": {"raw_code": "select 1"}}), r"only in the manifest: \['model.k2.daily_load__gone'\]"),
+    (lambda d: d["nodes"][GOLD_NODE].update(raw_code="select 1"), "model.k2.daily_load__gold_daily_load parsed from other SQL"),
+    (lambda d: d.pop("parent_map"), "not a dbt manifest"),
+])
+def test_a_manifest_of_another_tree_is_refused(change: Callable[[Any], object], says: str) -> None:
+    m = loaded(good())
+    other = manifest(m, {})
+    change(other)
+    with pytest.raises(ValueError, match=says):
+        catalog.with_manifest(m, other)
+
+
+# --- The closures over every product (I-4, B1-C2) ---------------------------------------------
+
+BRONZE_ID = "sensor-net.station-readings.bronze_readings"
+
+
+def closure(doc: Any, side: str) -> tuple[list[str], list[tuple[str, str, str]]]:
+    c = doc["lineage"][side]
+    return [n["id"] for n in c["nodes"]], [(e["from"], e["to"], e["kind"]) for e in c["edges"]]
+
+
+def test_the_closures_of_the_good_set() -> None:
+    docs = catalog.emit(loaded(good()))
+    daily, station = (json.loads(docs[model.catalog_path(p)]) for p in ("ops-insight.daily-load", "sensor-net.station-readings"))
+    sibling = (BRONZE_ID, SILVER_ID, "declared")  # silver reads its bronze through a source, so declared alone
+    into_gold = [(SILVER_ID, GOLD_ID, "declared"), (SILVER_ID, GOLD_ID, "read")]  # the port, and the model's k2_input: once per kind
+    assert closure(daily, "up") == ([GOLD_ID, BRONZE_ID, SILVER_ID], [sibling, *into_gold])  # two hops up: bronze too
+    assert closure(daily, "down") == ([GOLD_ID], [])  # nothing reads it: its own table alone
+    assert closure(station, "up") == ([BRONZE_ID, SILVER_ID], [sibling])
+    assert closure(station, "down") == ([GOLD_ID, BRONZE_ID, SILVER_ID], [sibling, *into_gold])
+    assert daily["lineage"]["up"]["nodes"] == [
+        {"id": GOLD_ID, "product": "ops-insight.daily-load", "domain": "ops-insight",
+         "relation": "ops_insight.daily_load.gold_daily_load", "layer": "gold", "build": "dbt"},
+        {"id": BRONZE_ID, "product": "sensor-net.station-readings", "domain": "sensor-net",
+         "relation": "lake.station_readings.bronze_readings", "layer": "bronze", "build": "connector"},
+        {"id": SILVER_ID, "product": "sensor-net.station-readings", "domain": "sensor-net",
+         "relation": "sensor_net.station_readings.silver_readings", "layer": "silver", "build": "dbt"}]
+
+
+def test_candles_eur_up_crosses_three_domains_through_its_inputs_inputs() -> None:
+    doc = json.loads(catalog.emit(loaded(repository()))[model.catalog_path("market-analytics.candles-eur")])
+    nodes, edges = closure(doc, "up")
+    assert {n["domain"] for n in doc["lineage"]["up"]["nodes"]} >= {"market-analytics", "reference-data", "fx-reference"}
+    # three products upstream: candles reads canonical-trades, which reads kraken-trades
+    assert ("market-capture.kraken-trades.silver_trade", "market-analytics.canonical-trades.trades", "read") in edges
+    assert nodes == sorted(nodes) and edges == sorted(set(edges))
+
+
+def test_every_closure_is_its_endpoints_and_own_tables_each_edge_once_sorted_none_astray() -> None:
+    m = loaded(repository())
+    docs = catalog.emit(m)
+    for p in m.products:
+        doc = json.loads(docs[model.catalog_path(p.id)])
+        own = {t.contract_id for t in p.tables}
+        for side in ("up", "down"):
+            nodes, edges = closure(doc, side)
+            assert nodes == sorted(own | {a for a, _, _ in edges} | {b for _, b, _ in edges}), (p.id, side)
+            assert edges == sorted(set(edges)) and all(e[2] in ("declared", "read") for e in edges), (p.id, side)
+            reached, grew = set(own), True  # every edge leads to (up) or from (down) the product along the closure's own edges
+            while grew:
+                more = {a if side == "up" else b for a, b, _ in edges if (b if side == "up" else a) in reached}
+                grew, reached = not more <= reached, reached | more
+            assert all((b if side == "up" else a) in reached for a, b, _ in edges), (p.id, side)
+
+
+def test_an_expression_k2gen_cannot_read_reads_every_input_port() -> None:
+    gold_sql = f"{DAILY}/models/gold_daily_load.sql"
+
+    def reads(sql: bytes) -> list[tuple[str, str, str]]:
+        doc = json.loads(catalog.emit(loaded(good() | {gold_sql: sql}))[model.catalog_path("ops-insight.daily-load")])
+        return [e for e in closure(doc, "up")[1] if e[2] == "read"]
+
+    text = (GOOD / gold_sql).read_bytes()
+    assert reads(text.replace(b"{{ k2_input('station_readings', 'silver_readings') }}", b"{{ var('relation') }}")) == [
+        (SILVER_ID, GOLD_ID, "read")]
+    assert reads(text.replace(b"{{ k2_input('station_readings', 'silver_readings') }}", b"station_readings.silver_readings")) == []
+    with pytest.raises(ValueError, match="names nowhere/silver_readings, which no contract of the set declares"):
+        reads(text.replace(b"k2_input('station_readings',", b"k2_input('nowhere',"))
+
+
 def regenerate(root: Path) -> None:
     for out, documents in ((GOLDEN, good()), (REPOSITORY, repository(root))):
         if out == REPOSITORY and not any(model.document_kind(p) == "product" for p in documents):

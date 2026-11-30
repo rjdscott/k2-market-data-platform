@@ -657,7 +657,243 @@
         "from": "market-analytics.canonical-trades.trades",
         "to": "market-analytics.candles.ohlcv_1d"
       }
-    ]
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "market-analytics.candles.ohlcv_1d",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_1d",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles.ohlcv_1h",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_1h",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles.ohlcv_1m",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_1m",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles.ohlcv_5m",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_5m",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.canonical-trades.trades",
+          "product": "market-analytics.canonical-trades",
+          "domain": "market-analytics",
+          "relation": "market_analytics.canonical_trades.trades",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-capture.kraken-instruments.bronze_pairs",
+          "product": "market-capture.kraken-instruments",
+          "domain": "market-capture",
+          "relation": "lake.kraken_instruments.bronze_pairs",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "market-capture.kraken-instruments.silver_listing",
+          "product": "market-capture.kraken-instruments",
+          "domain": "market-capture",
+          "relation": "market_capture.kraken_instruments.silver_listing",
+          "layer": "silver",
+          "build": "dbt"
+        },
+        {
+          "id": "market-capture.kraken-trades.bronze_trade",
+          "product": "market-capture.kraken-trades",
+          "domain": "market-capture",
+          "relation": "lake.kraken_trades.bronze_trade",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "market-capture.kraken-trades.silver_trade",
+          "product": "market-capture.kraken-trades",
+          "domain": "market-capture",
+          "relation": "market_capture.kraken_trades.silver_trade",
+          "layer": "silver",
+          "build": "dbt"
+        },
+        {
+          "id": "reference-data.security-master.venue_symbol",
+          "product": "reference-data.security-master",
+          "domain": "reference-data",
+          "relation": "reference_data.security_master.venue_symbol",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "reference-data.security-master.venue_symbol_claim",
+          "product": "reference-data.security-master",
+          "domain": "reference-data",
+          "relation": "reference_data.security_master.venue_symbol_claim",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": [
+        {
+          "from": "market-analytics.canonical-trades.trades",
+          "to": "market-analytics.candles.ohlcv_1d",
+          "kind": "declared"
+        },
+        {
+          "from": "market-analytics.canonical-trades.trades",
+          "to": "market-analytics.candles.ohlcv_1d",
+          "kind": "read"
+        },
+        {
+          "from": "market-analytics.canonical-trades.trades",
+          "to": "market-analytics.candles.ohlcv_1h",
+          "kind": "declared"
+        },
+        {
+          "from": "market-analytics.canonical-trades.trades",
+          "to": "market-analytics.candles.ohlcv_1h",
+          "kind": "read"
+        },
+        {
+          "from": "market-analytics.canonical-trades.trades",
+          "to": "market-analytics.candles.ohlcv_1m",
+          "kind": "declared"
+        },
+        {
+          "from": "market-analytics.canonical-trades.trades",
+          "to": "market-analytics.candles.ohlcv_1m",
+          "kind": "read"
+        },
+        {
+          "from": "market-analytics.canonical-trades.trades",
+          "to": "market-analytics.candles.ohlcv_5m",
+          "kind": "declared"
+        },
+        {
+          "from": "market-analytics.canonical-trades.trades",
+          "to": "market-analytics.candles.ohlcv_5m",
+          "kind": "read"
+        },
+        {
+          "from": "market-capture.kraken-instruments.bronze_pairs",
+          "to": "market-capture.kraken-instruments.silver_listing",
+          "kind": "declared"
+        },
+        {
+          "from": "market-capture.kraken-instruments.silver_listing",
+          "to": "reference-data.security-master.venue_symbol_claim",
+          "kind": "declared"
+        },
+        {
+          "from": "market-capture.kraken-instruments.silver_listing",
+          "to": "reference-data.security-master.venue_symbol_claim",
+          "kind": "read"
+        },
+        {
+          "from": "market-capture.kraken-trades.bronze_trade",
+          "to": "market-capture.kraken-trades.silver_trade",
+          "kind": "declared"
+        },
+        {
+          "from": "market-capture.kraken-trades.silver_trade",
+          "to": "market-analytics.canonical-trades.trades",
+          "kind": "declared"
+        },
+        {
+          "from": "market-capture.kraken-trades.silver_trade",
+          "to": "market-analytics.canonical-trades.trades",
+          "kind": "read"
+        },
+        {
+          "from": "reference-data.security-master.venue_symbol",
+          "to": "market-capture.kraken-trades.silver_trade",
+          "kind": "declared"
+        },
+        {
+          "from": "reference-data.security-master.venue_symbol",
+          "to": "market-capture.kraken-trades.silver_trade",
+          "kind": "read"
+        },
+        {
+          "from": "reference-data.security-master.venue_symbol_claim",
+          "to": "reference-data.security-master.venue_symbol",
+          "kind": "declared"
+        }
+      ]
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "market-analytics.candles-eur.ohlcv_1d_eur",
+          "product": "market-analytics.candles-eur",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles_eur.ohlcv_1d_eur",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles.ohlcv_1d",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_1d",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles.ohlcv_1h",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_1h",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles.ohlcv_1m",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_1m",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles.ohlcv_5m",
+          "product": "market-analytics.candles",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles.ohlcv_5m",
+          "layer": "gold",
+          "build": "dbt"
+        }
+      ],
+      "edges": [
+        {
+          "from": "market-analytics.candles.ohlcv_1d",
+          "to": "market-analytics.candles-eur.ohlcv_1d_eur",
+          "kind": "declared"
+        },
+        {
+          "from": "market-analytics.candles.ohlcv_1d",
+          "to": "market-analytics.candles-eur.ohlcv_1d_eur",
+          "kind": "read"
+        }
+      ]
+    }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
 }
