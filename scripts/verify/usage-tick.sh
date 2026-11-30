@@ -45,7 +45,7 @@ for c in k2-trino "$SCHED"; do
 done
 paused=$(docker exec "$SCHED" airflow dags list -o json 2>/dev/null | python3 -c '
 import json, sys
-print(next((str(d["is_paused"]) for d in json.load(sys.stdin) if d["dag_id"] == sys.argv[1]), "missing"))' "$DAG") \
+print(next((str(d["is_paused"]) for d in json.loads((lambda t: t[max(t.find("[{"), 0):])(sys.stdin.read())) if d["dag_id"] == sys.argv[1]), "missing"))' "$DAG") \
   || refuse "airflow dags list did not answer"
 [ "$paused" = False ] || refuse "DAG $DAG is ${paused/True/paused}: unpause it first (B1-D1)"
 
@@ -75,7 +75,7 @@ t0=$SECONDS state=queued
 while [ $((SECONDS - t0)) -lt "$WAIT_S" ]; do
   state=$(docker exec "$SCHED" airflow dags list-runs "$DAG" -o json 2>/dev/null | python3 -c '
 import json, sys
-print(next((r["state"] for r in json.load(sys.stdin) if r["run_id"] == sys.argv[1]), "missing"))' "$run" 2>/dev/null) || state=unread
+print(next((r["state"] for r in json.loads((lambda t: t[max(t.find("[{"), 0):])(sys.stdin.read())) if r["run_id"] == sys.argv[1]), "missing"))' "$run" 2>/dev/null) || state=unread
   case $state in success|failed) break ;; esac
   sleep 15
 done
