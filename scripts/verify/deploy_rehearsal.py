@@ -27,7 +27,10 @@ stand-in's new image recreating only it; a forced mismatch restoring R-1, images
 `make rollback`, also with Trino stopped; a release dropping a masked column, a reader polling every 50 ms throughout; a SIGKILL
 after each step, then a rerun; a release adding a product R1 was cut without (quality-results), first
 with a forced mismatch (exit 1, its namespaces LEFT, a plant beside them still DRIFT), then for real
-(FAST too); two deploys at once; the backup-set refusal (review M4) on a real table; then, on a fresh lake, the
+(FAST too); a release adding a data domain (7c, FAST too: lake-init's per-domain part at ddl, a forced mismatch
+and the live release verifying beside the warehouse left, a kill after ddl and a rerun, its DAG new and paused,
+the new warehouse written with Trino's own key; ONBOARD_REF=<ref> ONBOARD_DOMAIN=<domain> deploys that ref's
+domain instead of the fixture); two deploys at once; the backup-set refusal (review M4) on a real table; then, on a fresh lake, the
 first deploy of phase 004 (section 10, FAST too): LIVE_TAG's code and documents deployed by its own deploy.py, then
 this checkout's release over it (the holds table, new connector kinds and products) with a scheduler stand-in.
 The cutover run starts from TODAY's shape (Trino on HTTP from the checkout's etc, Lakekeeper on the
@@ -86,6 +89,21 @@ VIEW = "governance.access_canary.events"
 ADDED, ADDED_VIEW = "contracts/governance/quality-results", "governance.quality_results.test_results"
 ADDED_PRINCIPALS = ("dbt_quality_results", "pub_quality_results")
 ADDED_NAMESPACES = ("governance.quality_results", "governance.quality_results__base")
+# Section 7c (B1-N1, W0-4): the merge path, a product of a domain no release before it names. The fixture is
+# calendars' documents renamed into domain field-trials: a seed-only dbt build that no one reads, its denials
+# its rows. With ONBOARD_REF and ONBOARD_DOMAIN (W4-7h: a demo branch), that ref's contracts/<domain>/ and
+# domains/<domain>/, and the lines it adds to contracts/domains.yaml and the expectations, instead.
+ONBOARD_REF = os.environ.get("ONBOARD_REF")
+ONBOARD_DOMAIN = os.environ.get("ONBOARD_DOMAIN") or "field-trials"
+FIXTURE_FROM, FIXTURE_TO = "contracts/reference-data/calendars", "contracts/field-trials/trial-days"
+FIXTURE_RENAMES = (("reference-data.calendars", "field-trials.trial-days"), ("reference-data-team", "field-trials-team"),
+                   ("domain: reference-data", "domain: field-trials"), ("calendars__", "trial_days__"),
+                   ("physicalName: calendars.", "physicalName: trial_days."), ("\nname: calendars\n", "\nname: trial-days\n"))
+FIXTURE_DOMAIN = ("  field-trials:  # scripts/verify/deploy_rehearsal.py's section 7c alone\n    owner: field-trials-team\n"
+                  "    kind: source-aligned\n    description: >-\n      Made up: the calendars product under another name, read by nobody.\n")
+FIXTURE_ROWS = "".join(f"  - {{principal: p.canary-full, table: {t}, denied: true}}\n" for t in (
+    "field_trials.trial_days.target_days", "field_trials.trial_days__base.target_days",
+    "field_trials.trial_days__base.target_closing_days"))
 RESULTS: list[tuple[str, bool, str]] = []
 CODE = ("platform/k2gen/k2gen", "platform/k2gen/pyproject.toml", "platform/k2gen/uv.lock", "platform/runs",
         "contracts", "dbt", "docker/tools", "scripts/deploy.py", "scripts/principal-secret.py",
@@ -224,9 +242,32 @@ configs:
       rule_files: [/k2/releases/pointers/prometheus/documents/domains/rehearsal/rules/*.yml,
                    /k2/releases/pointers/prometheus/compiled/prometheus/*.yml]  # docker/prometheus/prometheus.yml's glob
 """
+# lake-init as docker-compose.yml runs it: the release's own script and plan, the root pair and each engine's.
+# The chain's compose has it (release_compose), so a first deploy and a new domain run it as live does; the
+# cutover's does not, today's Lakekeeper being off the catalog's network at its first deploy's ddl step.
+LAKE_INIT_SERVICE = """\
+  lake-init:
+    image: ghcr.io/rjdscott/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
+    entrypoint: ["/bin/bash", "/k2/releases/${K2_LAKE_INIT_RELEASE:-pointers/trino}/platform/docker/lake/init-lake.sh"]
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD}"
+      K2_STORAGE_PLAN: "${K2_STORAGE_PLAN:-}"
+      K2_LAKE_INIT_SCOPE: "${K2_LAKE_INIT_SCOPE:-all}"
+""" + "".join(f'      K2_{e}_S3_{k}_KEY: "${{K2_{e}_S3_{k}_KEY:?make engine-keys}}"\n'
+              for e in ("SPARK", "TRINO", "MAINTENANCE", "BACKUP", "TOOLS", "RESTORE") for k in ("ACCESS", "SECRET")) + """\
+    networks: [k2-catalog]
+    volumes: [*releases-ro]
+    restart: "no"
+    deploy: {resources: {limits: {cpus: '0.25', memory: 128M}}}
+"""
 ALPINE_A = "alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"  # alpine:3.20, local
 ALPINE_B = "alpine:3"  # pinned by make release to its local digest; another image id than A
 SPARK = re.search(r"image: *(k2-spark-iceberg:\S+)", (REPO / "docker-compose.yml").read_text())[1]  # type: ignore[index]  # the stack's pin
+
+
+def release_compose() -> str:
+    return COMPOSE.replace("STANDIN_IMAGE", ALPINE_A).replace("SPARK_IMAGE", SPARK).replace("\nconfigs:\n", f"\n{LAKE_INIT_SERVICE}configs:\n", 1)
 
 
 def sh(*argv: str, check: bool = True, env: dict[str, str] | None = None, cwd: Path | None = None,
@@ -495,7 +536,7 @@ def result(release: str, kind: str) -> dict[str, Any]:
 
 
 def rehearse() -> int:
-    scratch_repo(COMPOSE.replace("STANDIN_IMAGE", ALPINE_A).replace("SPARK_IMAGE", SPARK))
+    scratch_repo(release_compose())
     added(False)
     dotenv()
     real_secrets(skip=ADDED_PRINCIPALS)
@@ -692,6 +733,8 @@ def rehearse() -> int:
     check("then R8 deploys: its view new in the plan, never read as its publisher before the swap, drift clean",
           code(out) == 0 and f"new in this release: {ADDED_VIEW}" in out.stderr and "catalog drift check clean" in out.stderr,
           next((x.strip()[:220] for x in out.stderr.splitlines() if "FAILED" in x or "new in this release" in x), ""))
+
+    merge_path()  # 7c, FAST too
 
     if not FAST:
         # 8. two deploys at once
@@ -917,6 +960,89 @@ def added(present: bool) -> None:
     assert rows and rows == list(range(rows[0], rows[-1] + 1)), f"{EXPECT}: the product's rows are not one block"
     ADDED_ROWS[:] = [lines[rows[-1] + 1], *(lines[i] for i in rows)]
     (CLONE / EXPECT).write_text("".join(x for i, x in enumerate(lines) if i not in rows))
+
+
+def warehouses(rid: str) -> set[str]:
+    return {w["name"] for w in json.loads((ROOT / rid / model.STORAGE_PLAN).read_text())["warehouses"]}
+
+
+def onboard() -> list[str]:
+    """The scratch tree gains the onboarded domain and its products (FIXTURE_*, or ONBOARD_REF's): their names."""
+    if ONBOARD_REF:
+        if not os.environ.get("ONBOARD_DOMAIN"):
+            raise RuntimeError("ONBOARD_REF names a branch; ONBOARD_DOMAIN names the domain it adds")
+        paths = [x for x in (f"contracts/{ONBOARD_DOMAIN}", f"domains/{ONBOARD_DOMAIN}")
+                 if sh("git", "-C", str(REPO), "cat-file", "-e", f"{ONBOARD_REF}:{x}", check=False).returncode == 0]
+        tar = subprocess.run(["git", "-C", str(REPO), "archive", ONBOARD_REF, *paths], capture_output=True, check=True).stdout
+        subprocess.run(["tar", "-x", "-C", str(CLONE)], input=tar, check=True)
+        for path in ("contracts/domains.yaml", EXPECT):  # each ends in its one list or mapping: the branch's lines appended
+            diff = sh("git", "-C", str(REPO), "diff", "-U0", f"HEAD...{ONBOARD_REF}", "--", path).stdout
+            with open(CLONE / path, "a") as f:
+                f.write("".join(x[1:] + "\n" for x in diff.splitlines() if x.startswith("+") and not x.startswith("+++")))
+    else:
+        src = REPO / FIXTURE_FROM
+        for f in sorted(x for x in src.rglob("*") if x.is_file()):
+            text = f.read_text()
+            for old, new in FIXTURE_RENAMES:
+                text = text.replace(old, new)
+            dst = CLONE / FIXTURE_TO / f.relative_to(src)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(text)
+        for path, lines in (("contracts/domains.yaml", FIXTURE_DOMAIN), (EXPECT, FIXTURE_ROWS)):
+            with open(CLONE / path, "a") as f:
+                f.write(lines)
+    return sorted(x.name for x in (CLONE / "contracts" / ONBOARD_DOMAIN).iterdir() if (x / "product.odps.yaml").is_file())
+
+
+def merge_path() -> None:
+    """7c (B1-N1, W0-4): the merge path. A release adding a domain and its products over the live one: verify
+    forced to fail rolls it back with lake-init's per-domain part already run, and the live release verifies
+    beside the warehouse it left; killed after ddl and rerun, it converges, Trino restarted on the domain's
+    two catalogs, its DAG new and paused; then Trino writes the new warehouse with its own MinIO key, which
+    only the policy lake-init rendered lets it. The scheduler stand-in runs for it alone."""
+    was = live_release()
+    products = onboard()
+    for product in products:  # the operator's step before deploying a new product (preflight requires them)
+        for pid in (model.builder(product), model.publisher(product)):
+            make("password", f"PRINCIPAL={pid}", "TO_FILE=1")
+    r9 = cut("v0.0.1-rehearsal.9", f"R9: domain {ONBOARD_DOMAIN} and {', '.join(products)}, the merge path")
+    new, dags = sorted(warehouses(r9) - warehouses(was)), sorted(set(dag_ids(r9).values()) - set(dag_ids(was).values()))
+    check("7c: R9 names a warehouse and a DAG R8 does not", bool(new and dags), f"warehouses {new}, DAGs {dags}")
+    line = f"lake-init at ddl, its per-domain part: the release adds warehouse(s) {', '.join(new)}"
+    scheduler_up(was)
+    try:
+        out = make("deploy", f"RELEASE={r9}", fault="verify-mismatch", check=False)
+        check("7c: verify forced to fail: lake-init's per-domain part ran at ddl, then the rollback, exit 1",
+              code(out) == 1 and live_release() == was and line in out.stderr and "one-shot lake-init exited 0" in out.stderr,
+              next((x.strip()[:220] for x in out.stderr.splitlines() if "FAILED" in x and "verify-mismatch" not in x), ""))
+        out = make("release-verify", check=False)
+        check("7c: the live release verifies beside the warehouse R9 left: drift, fence and both access suites",
+              code(out) == 0 and not [x for x in out.stderr.splitlines() if "DRIFT" in x],
+              next((x.strip()[:220] for x in out.stderr.splitlines() if "DRIFT" in x or "FAILED" in x), ""))
+        killed = make("deploy", f"RELEASE={r9}", fault="kill:ddl", check=False)
+        out = make("deploy", f"RELEASE={r9}", check=False)
+        check("7c: killed after ddl, then a rerun: the per-domain part again, Trino restarted on the domain's catalogs, exit 0",
+              "K2_DEPLOY_FAULT=kill:ddl" in killed.stderr and code(killed) is None and code(out) == 0 and live_release() == r9
+              and out.stderr.count(line) == 1 and "one-shot lake-init exited 0" in out.stderr and "trino recreated" in out.stderr,
+              f"exit {code(out)}; " + next((x.strip()[:200] for x in out.stderr.splitlines() if "lake-init" in x), ""))
+        idle = next((x for x in out.stderr.splitlines() if "so idle:" in x), "")
+        check("7c: its DAG new in the plan, never paused or unpaused by deploy, paused, named idle by verify",
+              f"never paused or unpaused by deploy: {', '.join(dags)}" in out.stderr and set(dags) <= paused()
+              and all(d in idle for d in dags), idle.strip()[:220])
+        out = make("release-verify", check=False)
+        check("7c: make release-verify on R9 passes, drift clean", code(out) == 0 and "catalog drift check clean" in out.stderr,
+              next((x.strip()[:220] for x in out.stderr.splitlines() if "DRIFT" in x or "FAILED" in x), ""))
+        builder = model.builder(products[0])
+        probe = f"{model.fence(ONBOARD_DOMAIN)}_build.{model.fence(products[0])}{model.BASE_SUFFIX}.rehearsal_probe"
+        q(builder, f"CREATE TABLE {probe} (x integer)")
+        q(builder, f"INSERT INTO {probe} VALUES (1)")  # a data file under warehouse/<new>/, by Trino's own key
+        rows = q(builder, f"SELECT count(*) FROM {probe}")["rows"]
+        q(builder, f"DROP TABLE {probe}")
+        check("7c: Trino writes and reads a row in the new warehouse with its own MinIO key", rows == [[1]], f"{probe}: {rows}")
+    finally:
+        sh("docker", "rm", "-f", SCHED, check=False)
+        for d in ("airflow-cli", "airflow-state"):  # section 10's stand-in starts from nothing
+            shutil.rmtree(BASE / d, ignore_errors=True)
 
 
 def drop_note() -> None:
