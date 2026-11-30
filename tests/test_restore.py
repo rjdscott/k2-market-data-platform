@@ -896,11 +896,11 @@ def test_differences_on_a_recreated_table_are_its_rebuild_not_a_failure():
 def test_the_drift_cli_holds_each_tag_to_the_run_records_with_runs(monkeypatch, tmp_path):
     seen = {}
     monkeypatch.setattr(cd, "expected", lambda release: {})
-    monkeypatch.setattr(cd, "runs_reader", lambda: "the run-records reader")
-    monkeypatch.setattr(cd, "drift", lambda uri, want, newest_audited=None, left=None: seen.update(n=newest_audited)
-                        or {"differences": [], "pending": [], "skipped": [], "left": []})
-    assert cd.main(["--release", str(tmp_path), "--runs"]) == 0 and seen["n"] == "the run-records reader"
-    assert cd.main(["--release", str(tmp_path)]) == 0 and seen["n"] is None
+    monkeypatch.setattr(cd, "runs_readers", lambda: {"newest_audited": "the run-records reader", "audited_snapshots": "the slots' reader"})
+    monkeypatch.setattr(cd, "drift", lambda uri, want, newest_audited=None, left=None, audited_snapshots=None:
+                        seen.update(n=newest_audited, s=audited_snapshots) or {"differences": [], "pending": [], "skipped": [], "left": []})
+    assert cd.main(["--release", str(tmp_path), "--runs"]) == 0 and seen == {"n": "the run-records reader", "s": "the slots' reader"}
+    assert cd.main(["--release", str(tmp_path)]) == 0 and seen == {"n": None, "s": None}
 
 
 # ---- R1: the drill checks everything before it damages anything -----------------------------------------
