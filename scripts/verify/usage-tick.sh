@@ -92,7 +92,7 @@ a = trino.run("svc.catalog", "SELECT session_user, query_state, schema_name, tab
                              f"WHERE query_id = '{qid}'")
 rows = [dict(zip(("session_user", "query_state", "schema_name", "table_name", "product"), r)) for r in a.rows]
 lines.append((not a.error and bool(rows) and all(r["session_user"] == "p.canary-full" and r["query_state"] == "FINISHED" for r in rows)
-               and any((r["schema_name"], r["table_name"], r["product"]) == ("access_canary", "events", "access-canary") for r in rows),
+               and any((r["schema_name"], r["table_name"], r["product"]) == ("access_canary__base", "events", "access-canary") for r in rows),
                f"query_usage's rows of {qid} as svc.catalog: {a.says() if a.error else rows[:3]}"))
 for n, (ok, detail) in enumerate(lines, 1):
     print(f"{'PASS' if ok else 'FAIL'} {n} {detail}")

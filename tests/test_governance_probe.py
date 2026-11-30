@@ -109,7 +109,7 @@ def test_query_id_follows_the_protocol_and_keeps_the_first_id(monkeypatch):
 
 VIEW, READER, PRODUCT = "governance.access_canary.events", "p.canary-full", "access-canary"
 Q = {"queryId": "q1", "marker": "usage-tick-abc", "seen": 1.5, "waited": 60}
-ROWS = [{"session_user": READER, "query_state": "FINISHED", "schema_name": "access_canary", "table_name": "events", "product": PRODUCT}]
+ROWS = [{"session_user": READER, "query_state": "FINISHED", "schema_name": "access_canary__base", "table_name": "events", "product": PRODUCT}]
 LANDED = {"records": 40, "with_query": 1, "with_marker": 0}
 
 

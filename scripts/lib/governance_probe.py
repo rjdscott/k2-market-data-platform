@@ -97,8 +97,8 @@ def usage_checks(q: dict, rows: list[dict], landed: dict, view: str, reader: str
                                     f"({q.get('proxy') or 'the proxy answered'}): the listener is off, or Trino started before the broker"),
         (bool(landed.get("with_query")), f"no landed bronze record of {landed.get('records')} holds query {q.get('queryId')}"),
         (bool(rows) and all(r.get("session_user") == reader and r.get("query_state") == "FINISHED" for r in rows)
-         and any((r.get("schema_name"), r.get("table_name"), r.get("product")) == (schema, table, product) for r in rows),
-         f"query_usage's rows of {q.get('queryId')}: {rows[:3]}, want {reader} FINISHED reading {schema}.{table} as {product}"),
+         and any((r.get("schema_name"), r.get("table_name"), r.get("product")) == (schema + "__base", table, product) for r in rows),  # Trino names a view read's input as the base
+         f"query_usage's rows of {q.get('queryId')}: {rows[:3]}, want {reader} FINISHED reading {schema}__base.{table} as {product}"),
         (landed.get("with_marker") == 0, f"the query's text (its marker {q.get('marker')}) in {landed.get('with_marker')} landed "
                                          "record(s): the listener did not drop it"),
     ]
