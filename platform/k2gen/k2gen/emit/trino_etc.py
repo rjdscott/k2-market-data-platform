@@ -144,12 +144,13 @@ RESOURCE_GROUPS_JSON = json.dumps({
 # against an event Trino 484 writes.
 USAGE_TOPIC = "k2.governance.query-usage"  # docker/redpanda/init.sh creates it (B1-U1)
 BROKERS = "redpanda:9092"  # Redpanda's name on k2-net, which Trino shares
-# I-2's list: property names, each dropped at every depth of the event, none a name I-2 keeps.
+# I-2's list: property names, each dropped at every depth of the event, none a name I-2 keeps. The
+# last three are what W0-1 found Trino 484 sending beyond I-2's paths (I-2's amendment of 2026-11-30).
 EXCLUDED_FIELDS = (
     "query", "preparedQuery", "plan", "jsonPlan", "payload", "tables", "routines", "uri", "remoteClientAddress",
     "userAgent", "clientInfo", "clientTags", "traceToken", "sessionProperties", "serverAddress", "failureMessage",
     "failuresJson", "failureHost", "failureTask", "warnings", "statistics", "selectColumnsLineageInfo", "output",
-    "connectorInfo", "connectorMetrics")
+    "connectorInfo", "connectorMetrics", "originalRoles", "timezone", "fatal")
 KAFKA_CLIENT = "kafka-event-listener-client.properties"
 # The failure settings: a query must never wait on a down broker, so the client blocks at most
 # MAX_BLOCK_MS (Kafka's default 60000) for the topic's metadata or buffer space, and a request
