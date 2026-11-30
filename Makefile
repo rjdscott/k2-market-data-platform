@@ -211,7 +211,7 @@ chaos:  ## Inject each capture failure, wait for its alert, measure recovery (LO
 	@echo "copy the measured recovery times into docs/architecture/16-failure-modes.md by hand, with the date"
 
 .PHONY: drop
-drop:  ## Copy, compare, then drop TARGET=<warehouse>.<namespace>[.<table>] or TARGET=bucket:<name>; DRY_RUN=1 lists only (docs/runbooks/drop-and-rebuild.md)
+drop:  ## Copy, compare, then drop TARGET=<warehouse>.<namespace>[.<table>], TARGET=bucket:<name> or TARGET=landing:<domain>/<product>; DRY_RUN=1 lists only (docs/runbooks/drop-and-rebuild.md)
 	bash scripts/drop.sh
 
 # One file per owning step of phase 001, so parallel steps never edit this file

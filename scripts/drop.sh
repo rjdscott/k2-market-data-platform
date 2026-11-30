@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Drop a lake table or view, every table and view in a lake namespace, or a MinIO
-# bucket, after a verified copy of its objects on the host.
+# Drop a lake table or view, every table and view in a lake namespace, a MinIO bucket,
+# or one product's prefix of the landing bucket, after a verified copy of its objects on the host.
 #
 #   make drop TARGET=<warehouse>.<namespace>[.<table>]   # a table or view, or a whole namespace
 #   make drop TARGET=bucket:<name>                       # a bucket, every object version in it
+#   make drop TARGET=landing:<domain>/<product>          # every object under k2-landing/<domain>/<product>/
 #   make drop TARGET=... DRY_RUN=1                       # every check and the listing; copies and drops nothing
 #
 # In order, stopping at the first failure, so nothing is dropped unless every step
 # before it held:
 #   1. resolve what the target holds from the catalog: each table's and view's
 #      location, refused unless it sits inside its warehouse's storage prefix and
-#      no other table or view in that warehouse shares it or nests in it;
+#      no other table or view in that warehouse shares it or nests in it (a landing
+#      prefix: refused if the landing bucket holds a warehouse);
 #   2. list its objects in MinIO, and check the backup disk has room for them; a
 #      bucket under object lock is refused while any version in it is retained or
 #      on legal hold, naming the latest expiry (governance mode is never bypassed);
@@ -22,8 +24,9 @@
 #      again: no key, size or etag may have changed since the copy began (an
 #      overwrite of the same size changes only the etag);
 #   5. drop: each table and view through the catalog with purge, then the
-#      namespace; or `mc rb --force` for a bucket; then wait until the catalog no
-#      longer has it and no object is left.
+#      namespace; `mc rb --force` for a bucket; `mc rm --recursive --force` of the
+#      prefix for a landing; then wait until the catalog no longer has it and no
+#      object is left.
 # Every call to the stack runs in one throwaway container on its network: curl
 # for the catalog, mc for MinIO. The MinIO credential reaches that container as
 # one environment variable, never as an argument, and is never printed.
@@ -40,19 +43,24 @@ WAIT_S=${K2_DROP_PURGE_WAIT_S:-900}              # how long the catalog's purge 
 die() { echo "drop: FAIL: $*" >&2; exit 1; }
 refuse() {
   echo "drop: REFUSED: $*" >&2
-  echo "usage: make drop TARGET=<warehouse>.<namespace>[.<table>] | TARGET=bucket:<name> [DRY_RUN=1]" >&2
+  echo "usage: make drop TARGET=<warehouse>.<namespace>[.<table>] | TARGET=bucket:<name> | TARGET=landing:<domain>/<product> [DRY_RUN=1]" >&2
   exit 2
 }
 
 # The target's shape, before anything touches the stack. A name is letters, digits
-# and underscores; a bucket, lower-case letters, digits and hyphens.
+# and underscores; a bucket, lower-case letters, digits and hyphens; a domain or a
+# product, lower-case words joined by single hyphens (k2gen.model.SLUG).
 T=${TARGET:-}
 DRY=${DRY_RUN:-0}
 [[ $DRY == [01] ]] || refuse "DRY_RUN must be 0 or 1"
 ID='[A-Za-z0-9_]+'
-WH="" NS="" TB="" BUCKET=""
+SLUG='[a-z][a-z0-9]*(-[a-z0-9]+)*'
+LANDING=k2-landing   # k2gen.model.LANDING_BUCKET
+WH="" NS="" TB="" BUCKET="" PREFIX=""
 if [[ $T =~ ^bucket:([a-z0-9][a-z0-9-]{1,61}[a-z0-9])$ ]]; then
   BUCKET=${BASH_REMATCH[1]}
+elif [[ $T =~ ^landing:($SLUG)/($SLUG)$ ]]; then
+  PREFIX=$LANDING/${BASH_REMATCH[1]}/${BASH_REMATCH[3]}   # k2gen.model.landing_prefix, without its slash
 elif [[ $T =~ ^($ID)\.($ID)(\.($ID))?$ ]]; then
   WH=${BASH_REMATCH[1]} NS=${BASH_REMATCH[2]} TB=${BASH_REMATCH[4]}
 elif [[ $T =~ ^$ID$ ]]; then
@@ -60,7 +68,7 @@ elif [[ $T =~ ^$ID$ ]]; then
 elif [ -z "$T" ]; then
   refuse "TARGET is empty"
 else
-  refuse "TARGET=$T is not <warehouse>.<namespace>[.<table>] or bucket:<name>"
+  refuse "TARGET=$T is not <warehouse>.<namespace>[.<table>], bucket:<name> or landing:<domain>/<product>"
 fi
 [[ $FLOOR_GIB =~ ^[0-9]+$ ]] || die "K2_BACKUP_MIN_FREE_GIB must be a whole number"
 [[ $WAIT_S =~ ^[0-9]+$ ]] || die "K2_DROP_PURGE_WAIT_S must be a whole number of seconds"
@@ -284,6 +292,10 @@ if [ -n "$BUCKET" ]; then
   ! grep -qxF "$BUCKET" <<<"$out" || die "bucket $BUCKET holds a lake warehouse; drop its namespaces instead"
   mcx ls "k2/$BUCKET" >/dev/null 2>&1 || die "MinIO has no bucket $BUCKET"
   OBJS=("bucket	$T	s3://$BUCKET	-	-")
+elif [ -n "$PREFIX" ]; then
+  out=$(py buckets "$C") || exit 1
+  ! grep -qxF "$LANDING" <<<"$out" || die "bucket $LANDING holds a lake warehouse; drop its namespaces instead"
+  OBJS=("prefix	$T	s3://$PREFIX	-	-")
 else
   out=$(py resolve "$C" "$WH" "$NS" "$TB") || exit 1
   mapfile -t OBJS <<<"$out"
@@ -296,7 +308,7 @@ for i in "${!OBJS[@]}"; do
   IFS=$'\t' read -r kind name loc meta path <<<"${OBJS[$i]}"
   [ "$kind" != namespace ] || continue
   COPY[i]=/backup/$T
-  [ -n "$TB$BUCKET" ] || COPY[i]=/backup/$T/${name##*.}
+  [ -n "$TB$BUCKET$PREFIX" ] || COPY[i]=/backup/$T/${name##*.}
   b=${loc#s3://}; b=${b%%/*}
   info=$(mcx version info --json "k2/$b" 2>/dev/null) || die "$name: MinIO did not answer for bucket $b"
   VERS[i]=0
@@ -330,7 +342,8 @@ for i in "${!OBJS[@]}"; do
   res=$(py count "$WORK/$i.a" 0) || exit 1
   read -r n bytes <<<"$res"
   need=$((need + bytes + vb))
-  if [ "$kind" != bucket ]; then
+  [ "$kind" != prefix ] || [ "$n" -gt 0 ] || die "MinIO holds no object under $loc/; nothing to copy or drop"
+  if [ "$kind" = table ] || [ "$kind" = view ]; then
     py has "$WORK/$i.a" "${meta#"$loc"/}" || die "$name: its current metadata file is not at $loc; the catalog and storage disagree"
   fi
   echo "drop: $name: $loc: $n objects, $bytes bytes$([ "${VERS[i]}" = 0 ] || echo "; $vn object versions, $vb bytes")"
@@ -348,7 +361,7 @@ free=$(df -B1 --output=avail "$probe" | tail -n 1)
 echo "drop: room: the copy needs $need bytes; $free bytes free at $probe"
 
 if [ "$DRY" = 1 ]; then
-  [ -n "$TB$BUCKET" ] || echo "drop: would then drop namespace $WH.$NS"
+  [ -n "$TB$BUCKET$PREFIX" ] || echo "drop: would then drop namespace $WH.$NS"
   echo "drop: DRY RUN: nothing copied, nothing dropped"
   exit 0
 fi
@@ -413,6 +426,14 @@ for o in "${OBJS[@]}"; do
       mcx rb --force "k2/$BUCKET" >/dev/null || die "$name: mc rb failed"
       ! mcx ls "k2/$BUCKET" >/dev/null 2>&1 || die "$name: bucket $BUCKET is still there after mc rb"
       echo "drop: $name: bucket removed" ;;
+    prefix)
+      # The trailing slash: the prefix <domain>/<product>/ alone, never a product whose name extends it.
+      mcx rm --recursive --force "k2/${loc#s3://}/" >/dev/null || die "$name: mc rm failed"
+      mcx ls --recursive --json "k2/${loc#s3://}/" > "$WORK/left" || die "$name: removed, but MinIO did not answer the check that its objects went"
+      res=$(py count "$WORK/left" 0) || exit 1
+      read -r left _ <<<"$res"
+      [ "$left" = 0 ] || die "$name: $left objects are still under $loc/ after mc rm; the copy holds them (docs/runbooks/drop-and-rebuild.md)"
+      echo "drop: $name: 0 objects left under $loc/" ;;
     namespace)
       code=$(http -X DELETE "http://lakekeeper:8181/$path")
       [ "$code" = 204 ] || die "$name: the catalog answered $code to the namespace drop (409: something was added to it)"
