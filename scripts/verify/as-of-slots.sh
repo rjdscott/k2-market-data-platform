@@ -81,7 +81,7 @@ if sys.argv.pop(1) == "noslots":
     lake.emit = emit
 sys.exit(cli.main(sys.argv[1:]))
 PY
-  [ -d "$d/releases/$(cat "$d/id")" ] || { tail -20 "$W/compile.log" >&2; die "release $1 did not compile"; }
+  if [ ! -s "$d/id" ] || [ ! -d "$d/releases/$(cat "$d/id")" ]; then tail -20 "$W/compile.log" >&2; die "release $1 did not compile"; fi
 }
 # shellcheck disable=SC2317  # both called by name, as aos_release's second argument
 patch_none() { :; }
