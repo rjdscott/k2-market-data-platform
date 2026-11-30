@@ -8,10 +8,13 @@ and selects only columns that snapshot holds with the view's types (no "broken" 
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
+import time
 import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1561,3 +1564,309 @@ def test_docs_refuses_a_bad_release_a_missing_project_or_a_current_that_is_no_li
     assert w.main(["docs", "--release", RELEASE, "--out", str(out)]) == 1
     assert w.main(["docs", "--release", RELEASE]) == 2
     assert "is not a symlink" in capsys.readouterr().err
+
+
+# ---- B1-L6a: --openlineage-parent; openlineage-dbt's artifact processor, forked, after dbt (C2) ------
+
+LINEAGE_RUN = "01937a4e-0000-7000-8000-0000000000b1"  # the build task's own run, as the Airflow provider names it
+PARENT = f"k2/access_canary.build/{LINEAGE_RUN}"
+WINDOW = (datetime(2026, 11, 30, 1, 2, 3, 456789, timezone.utc), datetime(2026, 11, 30, 1, 2, 9, 123456, timezone.utc))
+# Every secret the dbt-runner could hold: the builder's password (DBT_ENV_SECRET_*, which only dbt's own
+# environment holds, put in the processor's here to prove the profile's password is never rendered), a
+# Trino password, an engine's storage key, the run's client tag, and a password read from its file.
+SECRETS = {"DBT_ENV_SECRET_K2_TRINO_PASSWORD": "s3cr3t-builder-Pa55", "K2_TRINO_PASSWORD": "s3cr3t-trino-Pa55",
+           "AWS_SECRET_ACCESS_KEY": "s3cr3t-storage-K3y", "K2_DBT_CLIENT_TAG": "k2-dbt-" + "5" * 32}
+READ_PASSWORD = "s3cr3t-read-from-its-file"
+MODEL, SOURCE = "model.k2.access_canary__events", "source.k2.ecb_fx.rates"
+TEST = "test.k2.not_null_access_canary__events_id.92320f999e"
+PROJECT = ROOT / "platform/k2gen/tests/golden/dbt/repository/compiled/dbt/dbt_project.yml"  # a release's, as k2gen compiles it
+
+
+def artifacts(test_status: str) -> dict[str, dict]:
+    """manifest.json (v12) and run_results.json (v6) of a build of one model over one source with one
+    test, hand-written in the shapes dbt 1.12.7 writes them, with every field the processor reads; the
+    profile is dbt/profiles.yml, the one the image holds, named by run_results' args as dbt names it."""
+    node = {"database": "governance_build", "schema": "access_canary__base", "tags": [], "meta": {}, "columns": {}}
+    manifest = {
+        "metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json", "dbt_version": "1.12.7",
+                     "invocation_id": UUID, "adapter_type": "trino", "project_name": "k2"},
+        "nodes": {
+            MODEL: {**node, "unique_id": MODEL, "resource_type": "model", "name": "access_canary__events", "alias": "events",
+                    "original_file_path": "models/governance/access_canary/access_canary__events.sql",
+                    "compiled_code": "select \"id\", \"region\", \"note\" from \"fx\".\"ecb_fx__base\".\"rates\" FOR VERSION AS OF BIGINT '7'",
+                    "description": "One row per event.", "config": {"materialized": "table"},
+                    "columns": {"id": {"name": "id", "data_type": "bigint", "description": "The event."}}},
+            TEST: {**node, "unique_id": TEST, "resource_type": "test", "name": "not_null_access_canary__events_id",
+                   "alias": "not_null_access_canary__events_id", "schema": "dbt_test__audit", "column_name": "id",
+                   "original_file_path": "models/governance/access_canary/_models.yml", "attached_node": MODEL,
+                   "test_metadata": {"name": "not_null", "kwargs": {"column_name": "id"}}, "config": {"severity": "ERROR"}}},
+        "sources": {SOURCE: {**node, "unique_id": SOURCE, "resource_type": "source", "name": "rates", "source_name": "ecb_fx",
+                             "database": "fx", "schema": "ecb_fx__base", "identifier": "rates", "description": ""}},
+        "parent_map": {MODEL: [SOURCE], TEST: [MODEL], SOURCE: []},
+        "child_map": {SOURCE: [MODEL], MODEL: [TEST], TEST: []},
+        "exposures": {}}
+    timing = [{"name": "execute", "started_at": "2026-11-30T01:02:04.000000Z", "completed_at": "2026-11-30T01:02:08.000000Z"}]
+
+    def result(uid: str, status: str, n: int) -> dict:
+        return {"unique_id": uid, "status": status, "timing": timing, "thread_id": "Thread-1", "execution_time": 4.0,
+                "adapter_response": {"_message": "SUCCESS", "query_id": f"20261130_010204_0000{n}_dbtqy"}, "message": None,
+                "failures": None if uid == MODEL else int(status == "fail")}
+    run_results = {"metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/run-results/v6.json", "dbt_version": "1.12.7",
+                                "generated_at": "2026-11-30T01:02:09.000000Z", "invocation_id": UUID, "env": {}},
+                   "results": [result(MODEL, "success", 1), result(TEST, test_status, 2)], "elapsed_time": 5.7,
+                   "args": {"which": "build", "selector": "access_canary", "profiles_dir": str(ROOT / "dbt")}}
+    return {"manifest.json": manifest, "run_results.json": run_results}
+
+
+# Each case's step 4 through lineage() and Live.lineage(), so processed() and the fork, as the image
+# runs them: in dbt's own environment (dbt/uv.lock), since this suite's has no openlineage-dbt.
+REAL = r"""
+import json, sys
+from datetime import datetime
+from pathlib import Path
+root, tmp, parent = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+sys.path[:0] = [str(root / p) for p in ("docker/dbt-runner", "platform/k2gen", "scripts/verify")]
+import k2_dbt as w
+w.PASSWORDS = {"builder": str(tmp / "builder.password")}
+w.password("builder")  # a run reads it before step 4
+window = tuple(datetime.fromisoformat(t) for t in sys.argv[4:6])
+out = {}
+for case, code in json.loads(sys.argv[6]):
+    w.WORK = tmp / case / "work"
+    live = object.__new__(w.Live)  # Live.lineage reads its ctx alone
+    live.ctx = w.Ctx("v1.0.0-0123456789ab", tmp / case / "release", "governance.access-canary", "access_canary/r1", "governance",
+                     "access_canary", "dbt_access_canary", "pub_access_canary", (), (), window[0], openlineage_parent=parent)
+    out[case] = w.lineage(live, window, code)
+print(json.dumps(out))
+"""
+CASES = [("pass", 0), ("fail", 1), ("missing", 2)]  # missing: dbt wrote no artifact
+
+
+@pytest.fixture(scope="module")
+def real(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("openlineage")
+    (tmp / "builder.password").write_text(READ_PASSWORD + "\n")
+    for case, _ in CASES:
+        (tmp / case / "release" / "compiled" / "dbt").mkdir(parents=True)
+        (tmp / case / "release" / "compiled" / "dbt" / "dbt_project.yml").write_bytes(PROJECT.read_bytes())
+        (tmp / case / "work" / "target").mkdir(parents=True)
+        for name, doc in (artifacts(case) if case != "missing" else {}).items():
+            (tmp / case / "work" / "target" / name).write_text(json.dumps(doc))
+    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"} | {"K2_TRINO_HOST": "trino", "K2_TRINO_INTERNAL_PORT": "8443"} | SECRETS
+    started = time.monotonic()
+    out = subprocess.run(["uv", "run", "--project", str(ROOT / "dbt"), "--locked", "-q", "python", "-I", "-c", REAL, str(ROOT), str(tmp),
+                          PARENT, *(t.isoformat() for t in WINDOW), json.dumps(CASES)], env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr
+    return types.SimpleNamespace(events=json.loads(out.stdout), stderr=out.stderr, seconds=time.monotonic() - started)
+
+
+def validated(events: list[dict]) -> list[dict]:
+    """Each event against the vendored OpenLineage 2-0-2 schema, by tests/test_openlineage_schema.py's
+    own checker, under this suite's jsonschema and referencing (k2gen's pins, as that test names)."""
+    spec = importlib.util.spec_from_file_location("openlineage_schema", ROOT / "tests" / "test_openlineage_schema.py")
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
+    out = subprocess.run([sys.executable, "-I", "-c", checker.VALIDATE, str(checker.SCHEMA)], input=json.dumps(events),
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_the_processors_events_are_valid_openlineage_2_0_2(real):
+    for case in ("pass", "fail"):
+        assert real.events[case] and validated(real.events[case]) == [{"whole": True, "errors": []}] * len(real.events[case])
+    bad = json.loads(json.dumps(real.events["pass"][:1]))
+    bad[0]["run"]["runId"] = "not-a-uuid"  # the checker bites
+    assert validated(bad)[0]["whole"] is False
+
+
+def test_the_dbt_command_hangs_from_the_build_task_and_its_nodes_from_the_command(real):
+    for case, terminal in (("pass", "COMPLETE"), ("fail", "FAIL")):
+        start, *nodes, end = real.events[case]
+        command = start["run"]["runId"]
+        for e in (start, end):
+            assert (e["job"]["namespace"], e["job"]["name"]) == ("k2", "access_canary.build.dbt")
+            assert e["run"]["runId"] == command and w.INVOCATION.fullmatch(command)  # the run-record schema's pattern
+            assert e["run"]["facets"]["parent"]["run"]["runId"] == LINEAGE_RUN
+            assert e["run"]["facets"]["parent"]["job"] == {"namespace": "k2", "name": "access_canary.build"}
+        assert (start["eventType"], end["eventType"]) == ("START", terminal)
+        assert (start["eventTime"], end["eventTime"]) == tuple(t.isoformat() for t in WINDOW)  # when dbt started and returned
+        assert start["run"]["facets"]["dbt_run"]["invocation_id"] == UUID  # the command's facets, as dbt-ol copies them
+        assert nodes and all(n["run"]["facets"]["parent"]["run"]["runId"] == command for n in nodes)
+        assert all(n["run"]["facets"]["parent"]["root"]["run"]["runId"] == LINEAGE_RUN for n in nodes)
+        (model,) = [n for n in nodes if n["eventType"] == "COMPLETE" and n["job"]["name"].endswith(".build.run")]
+        assert model["outputs"][0]["namespace"] == model["inputs"][0]["namespace"] == "trino://trino:8443"  # I-4's naming
+        assert (model["inputs"][0]["name"], model["outputs"][0]["name"]) == ("fx.ecb_fx__base.rates", "governance_build.access_canary__base.events")
+    assert [n["eventType"] for n in real.events["fail"] if n["job"]["name"].endswith(".build.test")] == ["START", "FAIL"]
+
+
+def test_no_password_token_or_key_reaches_an_event(real):
+    text = json.dumps(real.events)
+    assert "s3cr3t" not in text and SECRETS["K2_DBT_CLIENT_TAG"] not in text  # every value of SECRETS and READ_PASSWORD holds one of them
+    assert all("s3cr3t" in v or k == "K2_DBT_CLIENT_TAG" for k, v in SECRETS.items()) and "s3cr3t" in READ_PASSWORD
+    assert "s3cr3t" not in real.stderr
+
+
+def test_no_artifact_from_dbt_gives_no_events_and_says_why(real):
+    assert real.events["missing"] == []
+    assert "openlineage: FileNotFoundError" in real.stderr  # the child's line
+    assert "openlineage: RuntimeError: the processor gave no events; the build goes on without its events" in real.stderr
+
+
+def outcome(fake, code, expire):
+    """Everything a run decides and writes: what lineage() must leave exactly as it was."""
+    return (code, expire, [{k: v for k, v in r.items() if k not in ("started_at", "openlineage_run_id")} for r in fake.records],
+            fake.statements, fake.commits, fake.views, {r: (t["main"], t["tag"]) for r, t in fake.tables.items()}, fake.dbt_calls)
+
+
+def failing(f):
+    f.dbt_code, f.dbt_status = 1, "fail"
+
+
+def built(setup=lambda f: None, parent=None, lineage=None):
+    fake = Fake()
+    fake.seed()
+    setup(fake)
+    if lineage is not None:
+        fake.lineage = lineage
+    code, expire = w.run(dataclasses.replace(ctx(), openlineage_parent=parent), fake, xcom := {})
+    return fake, outcome(fake, code, expire), xcom
+
+
+def hang(window, code):
+    time.sleep(60)  # the child is killed at the bound
+
+
+def loud(window, code):
+    print('{"exit":0,"expire":[]}')  # a line that would pass for the result line
+    raise RuntimeError("the processor broke")
+
+
+def exits(window, code):
+    raise SystemExit(0)
+
+
+# name: (io.lineage, what the log says of it)
+PROCESSORS = {"raises": (lambda window, code: (_ for _ in ()).throw(RuntimeError("the processor broke")), "RuntimeError: the processor broke"),
+              "hangs past its bound": (hang, "TimeoutError: no events 0.5 s after dbt returned; the processor is stopped"),
+              "prints, then raises": (loud, "RuntimeError: the processor broke"), "exits": (exits, "SystemExit: 0"),
+              "gives no list": (lambda window, code: {"not": "events"}, "ValueError: the processor gave no list of events")}
+
+
+@pytest.mark.parametrize("setup", [lambda f: None, failing], ids=["pass", "failed test"])
+@pytest.mark.parametrize("processor", sorted(PROCESSORS))
+def test_a_processor_that_fails_in_any_way_changes_nothing_of_the_build(monkeypatch, capfd, setup, processor):
+    monkeypatch.setattr(w, "OPENLINEAGE_S", 0.5)
+    _, before, _ = built(setup)
+    started = time.monotonic()
+    fake, after, xcom = built(setup, PARENT, PROCESSORS[processor][0])
+    assert after == before and fake.leaks() == []
+    assert xcom == {"openlineage": []} and not [r for r in fake.records if "openlineage_run_id" in r]
+    assert time.monotonic() - started < 0.5 + 2  # the bound, and not the minute the hang asks for
+    out, err = capfd.readouterr()
+    assert out == "" and f"openlineage: {PROCESSORS[processor][1]}" in err and "openlineage: 0 event(s)" in err
+
+
+def test_a_missing_package_changes_nothing_of_the_build(monkeypatch, capfd):
+    monkeypatch.setitem(sys.modules, "openlineage", None)  # import openlineage... raises ImportError, in the child too
+    _, before, _ = built()
+    fake, after, xcom = built(parent=PARENT, lineage=lambda window, code: w.processed(dataclasses.replace(ctx(), openlineage_parent=PARENT), window, code))
+    assert after == before and xcom == {"openlineage": []}
+    assert "openlineage: ModuleNotFoundError" in capfd.readouterr().err
+
+
+def test_without_the_option_nothing_of_it_runs(monkeypatch, capfd):
+    monkeypatch.setattr(w, "lineage", lambda *a: pytest.fail("lineage() ran without --openlineage-parent"))
+    for setup in (lambda f: None, failing):
+        fake, _, xcom = built(setup)
+        assert "openlineage" not in xcom and not [r for r in fake.records if "openlineage_run_id" in r]
+    assert "openlineage" not in capfd.readouterr().err
+
+
+def test_the_option_names_this_runs_own_build_task(monkeypatch, capsys):
+    assert w.parent_of(ctx(), PARENT) == PARENT
+    for bad in (f"k2/other_dag.build/{LINEAGE_RUN}", f"k2/access_canary.publish/{LINEAGE_RUN}", f"dbt/access_canary.build/{LINEAGE_RUN}",
+                f"k2/access_canary.build/{LINEAGE_RUN.upper()}", f"k2/access_canary.build/{LINEAGE_RUN}/x", f"{PARENT} ", "k2/access_canary.build/", ""):
+        with pytest.raises(w.Refused):
+            w.parent_of(ctx(), bad)
+    got = []
+    monkeypatch.setattr(w, "load", lambda release, product, run_id, full: ctx(full_refresh=full))
+    monkeypatch.setattr(w, "Live", lambda c, env: None)
+    monkeypatch.setattr(w, "run", lambda c, io, xcom: (got.append(c.openlineage_parent), (0, []))[1])
+    base = ["build", "--release", RELEASE, "--product", "governance.access-canary", "--run-id", "access_canary/r1"]
+    assert w.main(base) == 0 and w.main([*base, "--openlineage-parent", PARENT]) == 0
+    for bad in (f"k2/other_dag.build/{LINEAGE_RUN}", ""):
+        assert w.main([*base, "--openlineage-parent", bad]) == 3  # the usage refusal, before anything runs
+    assert w.main([*base, "--openlineage-parent"]) == 3
+    assert got == [None, PARENT]
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [{"exit": 0, "expire": []}] * 2 + [{"exit": 3, "expire": []}] * 3
+
+
+# ---- B1-L6b: the events in the result line, 512 KiB at most; the rows after step 4 name the command -
+
+def build_error(f):
+    f.dbt_code, f.dbt_status = 2, "error"
+
+
+@pytest.mark.parametrize("case,setup,exit_code,after_dbt", [("pass", lambda f: None, 0, "audited"), ("fail", failing, 1, "rolled_back"),
+                                                            ("fail", build_error, 2, "rolled_back")], ids=["pass", "failed test", "build error"])
+def test_the_events_reach_the_result_line_and_each_row_after_dbt_names_the_command(real, case, setup, exit_code, after_dbt):
+    events = real.events[case]
+    _, before, _ = built(setup)
+    fake, after, xcom = built(setup, PARENT, lambda window, code: events)
+    assert after == before and after[0] == exit_code  # every exit, row and statement as without the option
+    assert xcom == {"openlineage": events}
+    command = events[0]["run"]["runId"]
+    assert [(r["event"], r.get("openlineage_run_id")) for r in fake.records if r["run_id"] == "access_canary/r1"] == [
+        ("started", None), (after_dbt, command)]  # started precedes dbt: null, as I-4 says
+    assert all("openlineage_run_id" not in r for r in fake.records if r["event"] == "started")
+
+
+def test_the_result_line_carries_them_through_main(real, monkeypatch, capsys):
+    fake = Fake()
+    fake.seed()
+    fake.lineage = lambda window, code: real.events["pass"]
+    monkeypatch.setattr(w, "load", lambda *a: ctx())
+    monkeypatch.setattr(w, "Live", lambda c, env: fake)
+    base = ["build", "--release", RELEASE, "--product", "governance.access-canary", "--run-id", "access_canary/r1"]
+    assert w.main([*base, "--openlineage-parent", PARENT]) == 0
+    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {"exit": 0, "expire": [], "openlineage": real.events["pass"]}
+
+
+def test_events_over_the_cap_are_a_count_and_no_row_names_their_run(real):
+    pad = "x" * (w.OPENLINEAGE_BYTES + 1 - len(json.dumps(real.events["pass"], separators=(",", ":"))))
+    big = json.loads(json.dumps(real.events["pass"]))
+    big[1]["job"]["facets"]["sql"]["query"] += pad  # a model's compiled SQL, the facet that grows with a product
+    size = len(json.dumps(big, separators=(",", ":")))
+    assert size == w.OPENLINEAGE_BYTES + 1  # one byte over
+    _, before, _ = built()
+    fake, after, xcom = built(parent=PARENT, lineage=lambda window, code: big)
+    assert after == before and xcom == {"openlineage": {"dropped": len(big), "bytes": size}}
+    assert not [r for r in fake.records if "openlineage_run_id" in r]  # no lineage of the run was handed on
+    big[1]["job"]["facets"]["sql"]["query"] = big[1]["job"]["facets"]["sql"]["query"][:-1]  # at the cap: all of it, through the pipe
+    fake, after, xcom = built(parent=PARENT, lineage=lambda window, code: big)
+    assert after == before and xcom == {"openlineage": big} and audited_row(fake)["openlineage_run_id"] == big[0]["run"]["runId"]
+
+
+def test_the_cap_is_on_the_arrays_compact_json():
+    at_cap = [{"x": "a" * (w.OPENLINEAGE_BYTES - len('[{"x":""}]'))}]
+    assert len(json.dumps(at_cap, separators=(",", ":"))) == w.OPENLINEAGE_BYTES
+    assert w.capped(at_cap) == at_cap and w.capped([]) == []
+    over = [{"x": at_cap[0]["x"] + "a"}]
+    assert w.capped(over) == {"dropped": 1, "bytes": w.OPENLINEAGE_BYTES + 1}
+
+
+def test_the_rows_name_the_command_only_when_the_events_name_exactly_one(real):
+    events = real.events["pass"]
+    command = events[0]["run"]["runId"]
+    assert w.dbt_run(events, PARENT) == command
+    assert w.dbt_run(events, f"k2/access_canary.build/{UUID}") is None  # another task's run
+    assert w.dbt_run(events[1:-1], PARENT) is None  # the nodes alone hang from the command, not the task
+    other = json.loads(json.dumps(events[-1]))
+    other["run"]["runId"] = "01937a4e-0000-7000-8000-0000000000c2"
+    assert w.dbt_run([*events, other], PARENT) is None  # two commands under one task: neither
+    upper = json.loads(json.dumps(events))
+    upper[0]["run"]["runId"] = upper[-1]["run"]["runId"] = command.upper()
+    assert w.dbt_run(upper, PARENT) is None  # not the run-record schema's pattern
+    assert w.dbt_run([], PARENT) is None and w.dbt_run({"dropped": 9, "bytes": 1}, PARENT) is None
+    assert w.dbt_run([{"run": "x"}, {"run": {"facets": None}}], PARENT) is None

@@ -1,0 +1,1 @@
+SELECT "load_date", "station_id", "readings", "mean_value" FROM "ops_insight"."daily_load__base"."gold_daily_load" FOR VERSION AS OF 'asof_6' WHERE EXISTS (SELECT 1 FROM "ops_insight"."daily_load__base"."gold_daily_load$refs" WHERE "name" = 'asof_6' AND "type" = 'TAG')

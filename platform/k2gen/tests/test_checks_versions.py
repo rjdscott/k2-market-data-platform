@@ -2,11 +2,13 @@
 
 A fixture case is `fixtures/v2/bad/versions/<code>/{previous,next}/`: each side is the good set
 (`fixtures/v2/good/`) with that side's files laid over it, path for path; an empty file removes
-the document there, and a side with nothing to lay over has no directory. Each case yields its
-code and nothing else. Every kind of change is also made in memory on the good set, so each
+the document there, and a side with nothing to lay over has no directory. A case that retires a
+product also has a `usage.json`, deploy's usage file (I-7), and is checked as `k2gen check
+--usage` checks it. Each case yields its code and nothing else. Every kind of change is also made in memory on the good set, so each
 rule of the module has a test that fails when the rule breaks.
 """
 
+import json
 import posixpath
 from collections.abc import Callable
 from pathlib import Path
@@ -15,7 +17,7 @@ from typing import Any
 import pytest
 import yaml
 
-from k2gen import model
+from k2gen import checks, cli, docset, model
 from k2gen.checks import versions
 from k2gen.model import DocumentSet, Finding, Provenance
 
@@ -47,8 +49,13 @@ def doc_set(documents: dict[str, bytes]) -> DocumentSet:
                                              model.set_sha256(documents), ()))
 
 
-def run(new: dict[str, bytes], old: dict[str, bytes] | None) -> list[Finding]:
-    return versions.check(doc_set(new), doc_set(old) if old is not None else None)
+def run(new: dict[str, bytes], old: dict[str, bytes] | None, usage: dict[str, Any] | None = None) -> list[Finding]:
+    """versions.check; with `usage`, its two codes in place of the warning, as `k2gen check --usage`."""
+    found = versions.check(doc_set(new), doc_set(old) if old is not None else None)
+    if usage is None:
+        return found
+    return [f for f in found if f.code != versions.NOT_EVALUATED] + versions.retirement(
+        doc_set(new), doc_set(old) if old is not None else None, usage)
 
 
 def edited(path: str, change: Callable[[Any], object], docs: dict[str, bytes] | None = None) -> dict[str, bytes]:
@@ -80,9 +87,15 @@ def without(docs: dict[str, bytes], product_file: str) -> dict[str, bytes]:
     return {p: b for p, b in docs.items() if not p.startswith(home)}
 
 
+def ungranted(docs: dict[str, bytes], product_file: str = DAILY) -> dict[str, bytes]:
+    return docs | {posixpath.join(posixpath.dirname(product_file), "grants.yaml"): b"grants: []\n"}
+
+
 @pytest.mark.parametrize("case", sorted(p.name for p in CASES.iterdir()))
 def test_each_pair_yields_exactly_its_code(case: str) -> None:
-    found = run(layered(GOOD, CASES / case / "next"), layered(GOOD, CASES / case / "previous"))
+    usage = CASES / case / "usage.json"
+    found = run(layered(GOOD, CASES / case / "next"), layered(GOOD, CASES / case / "previous"),
+                json.loads(usage.read_text()) if usage.exists() else None)
     assert {f.code for f in found} == {f"versions.{case}"}, found
     assert all(f.severity == "error" and f.message.startswith("$.") for f in found), found
 
@@ -214,9 +227,9 @@ def test_retirement_waits_for_the_announced_sunset(since: str, early: bool) -> N
     deprecated = edited(DAILY, lambda d: (d.update(status="deprecated"), lifecycle(
         since="2026-11-01", reason="r", decision="ADR-056", successor="ops-insight.next", sunset="2027-01-01")(d)))
     retired = edited(DAILY, lambda d: (d.update(status="retired", version="1.0.1"), lifecycle(
-        since=since, reason="r", decision="ADR-056")(d)))
+        since=since, reason="r", decision="ADR-056")(d)), ungranted(layered(GOOD)))
     found = run(retired, deprecated)
-    assert [f.code for f in found] == (["versions.retired-before-sunset"] if early else [])
+    assert [f.code for f in found] == (["versions.retired-before-sunset"] if early else []) + [versions.NOT_EVALUATED]
     if early:
         assert found[0].message == (f"$.customProperties[2].value.since: retired since {since}, before the sunset 2027-01-01 "
                                     "the previous release announced; retire on or after 2027-01-01")
@@ -253,3 +266,102 @@ def test_a_paused_product_may_change_what_needs_no_build() -> None:
     paused = edited(STATION, lambda d: d.update(status="paused"))
     reworded = edited(SILVER, lambda d: d.update(version="1.0.1", description={"purpose": "Reworded."}), paused)
     assert run(edited(STATION, versioned("1.0.1"), reworded), paused) == []
+
+
+# --- Retirement: readers and usage (I-7) ------------------------------------------------
+
+DEPRECATED = lifecycle(since="2026-11-01", reason="r", decision="ADR-056", successor="ops-insight.next", sunset="2027-01-01")
+RETIRED = lifecycle(since="2027-01-01", reason="r", decision="ADR-056")
+NOW = "2027-03-01T00:00:00Z"  # readAt: with 30 days, the window opens 2027-01-30T00:00:00Z
+
+
+def retiring() -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """(next, previous): daily-load deprecated, then retired on its sunset with no grant."""
+    previous = edited(DAILY, lambda d: (d.update(status="deprecated"), DEPRECATED(d)))
+    return edited(DAILY, lambda d: (d.update(status="retired", version="1.0.1"), RETIRED(d)), ungranted(layered(GOOD))), previous
+
+
+def usage(newest: str | None = None, start: str | None = "2026-12-01T00:00:00Z", days: int = 30, listed: bool = True) -> dict[str, Any]:
+    return {"windowDays": days, "readAt": NOW, "historyStart": start,
+            "products": {"ops-insight.daily-load": {"newestQuery": newest}} if listed else {}}
+
+
+def test_a_retirement_with_grants_names_each_and_warns_without_usage() -> None:
+    retired, previous = retiring()
+    granted = dict(retired, **{"contracts/ops-insight/daily-load/grants.yaml": b"grants:\n  - principal: p.a\n    role: full_reader\n"
+                                                                                b"  - principal: svc.b\n    role: delayed_reader\n"})
+    found = run(granted, previous)
+    assert [(f.code, f.severity, f.path) for f in found] == [
+        ("versions.retired-with-readers", "error", DAILY), (versions.NOT_EVALUATED, "warning", DAILY)]
+    assert "still grants full_reader to p.a, delayed_reader to svc.b;" in found[0].message
+    assert [f.code for f in run(retired, previous)] == [versions.NOT_EVALUATED]
+    assert run(retired, previous, usage()) == []  # with the file: the rule evaluated and met, no warning
+
+
+@pytest.mark.parametrize(("file", "codes"), [
+    (usage(), []),
+    (usage(newest="2027-01-29T23:59:59Z"), []),  # just before the window
+    (usage(newest="2027-01-30T00:00:00Z"), ["versions.retired-while-queried"]),  # at its start: in it
+    (usage(newest="2027-02-28T12:00:00Z", days=10), ["versions.retired-while-queried"]),
+    (usage(newest="2027-02-17T12:00:00Z", days=10), []),  # the window is the file's, not 30
+    (usage(start="2027-01-30T00:00:00Z"), []),  # history exactly as long as the window
+    (usage(start="2027-01-30T00:00:01Z"), ["versions.usage-history-short"]),
+    (usage(start=None), ["versions.usage-history-short"]),  # the view empty or not built
+    (usage(listed=False), ["versions.usage-history-short"]),  # not listed: fail closed, never read as unqueried
+    (usage(newest="2027-02-20T08:00:00Z", start="2027-02-01T00:00:00Z"), ["versions.usage-history-short", "versions.retired-while-queried"]),
+])
+def test_the_usage_rule_at_its_edges(file: dict[str, Any], codes: list[str]) -> None:
+    found = versions.retirement(doc_set(retiring()[0]), doc_set(retiring()[1]), file)
+    assert [f.code for f in found] == codes
+    assert all(f.severity == "error" and f.path == DAILY and f.message.startswith("$.status: retired, but") for f in found)
+
+
+def test_only_a_retirement_is_held_to_usage() -> None:
+    good, (retired, previous) = layered(GOOD), retiring()
+    empty = usage(start=None, listed=False)  # what would refuse any retirement
+    assert versions.retirement(doc_set(good), doc_set(good), empty) == []
+    assert versions.retirement(doc_set(retired), None, empty) == []  # no previous release (CI): no transition
+    assert versions.retirement(doc_set(retired), doc_set(retired), empty) == []  # retired already: not a retirement
+    assert [f.code for f in versions.retirement(doc_set(retired), doc_set(previous), empty)] == ["versions.usage-history-short"]
+
+
+@pytest.mark.parametrize(("file", "says"), [
+    ([], "not an object of exactly windowDays, readAt, historyStart, products"),
+    ({k: v for k, v in usage().items() if k != "readAt"}, "not an object of exactly"),
+    (usage() | {"extra": 1}, "not an object of exactly"),
+    (usage(days=0), "windowDays is 0, not an integer of at least 1"),
+    (usage() | {"windowDays": True}, "windowDays is True"),
+    (usage() | {"windowDays": 30.0}, "windowDays is 30.0"),
+    (usage() | {"readAt": None}, "readAt is None, not an RFC 3339 time in UTC ending Z"),
+    (usage() | {"readAt": "2027-03-01T00:00:00+00:00"}, "readAt is '2027-03-01T00:00:00+00:00'"),
+    (usage() | {"readAt": "2027-02-30T00:00:00Z"}, "readAt is '2027-02-30T00:00:00Z'"),
+    (usage(start="2026-12-01"), "historyStart is '2026-12-01', not an RFC 3339 time in UTC ending Z or null"),
+    (usage() | {"products": []}, "products is not an object"),
+    (usage() | {"products": {"ops-insight.daily-load": {}}}, "products.ops-insight.daily-load is not an object of exactly newestQuery"),
+    (usage(newest="yesterday"), "products.ops-insight.daily-load.newestQuery is 'yesterday'"),
+])
+def test_a_usage_file_not_of_its_shape_is_refused(file: Any, says: str) -> None:
+    assert says in (versions.usage_problem(file) or "")
+    with pytest.raises(ValueError, match="usage: "):
+        versions.retirement(doc_set(layered(GOOD)), None, file)
+
+
+def test_k2gen_check_with_and_without_usage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    case = CASES / "retired-while-queried"
+    sets = {Path("next"): doc_set(layered(GOOD, case / "next")), Path("previous"): doc_set(layered(GOOD, case / "previous"))}
+    monkeypatch.setattr(docset, "read", lambda path: sets[path])
+    check = ["check", "--set", "next", "--previous", "previous"]
+    assert cli.main(check) == 0  # without the file: a warning alone
+    assert [line.split(" ", 2)[:2] for line in capsys.readouterr().err.splitlines()] == [["warning", versions.NOT_EVALUATED]]
+    assert cli.main([*check, "--usage", str(case / "usage.json")]) == 1
+    assert [line.split(" ", 2)[:2] for line in capsys.readouterr().err.splitlines()] == [["error", "versions.retired-while-queried"]]
+    (tmp_path / "bad.json").write_text(json.dumps(usage(days=0)))
+    (tmp_path / "text.json").write_text("not json")
+    for bad, says in ((tmp_path / "bad.json", "windowDays is 0"), (tmp_path / "text.json", "Expecting value"), (tmp_path / "gone.json", "No such file")):
+        assert cli.main([*check, "--usage", str(bad)]) == 2
+        err = capsys.readouterr().err
+        assert err.startswith(f"k2gen check: --usage {bad}: ") and says in err and len(err.splitlines()) == 1
+    # a set the documents check refuses: the usage rule, like every other check, does not run on it
+    monkeypatch.setattr(checks, "run", lambda docs, previous: [Finding("docs.x", "error", "p", "m")])
+    assert cli.main([*check, "--usage", str(case / "usage.json")]) == 1
+    assert capsys.readouterr().err == "error docs.x p: m\n"

@@ -640,7 +640,8 @@ def test_emit_run_refuses_a_shared_or_stray_path(monkeypatch: pytest.MonkeyPatch
 
 def test_cli_lists_the_spine_commands_only() -> None:
     sub = next(a for a in cli.parser()._actions if a.dest == "command")
-    assert sorted(sub.choices) == ["check", "diff", "docset", "release"]  # validate, generate, new: deleted in S23
+    # validate, generate, new: deleted in S23; dbt-tree added in B1-C1 (the tree make release parses for its manifest, I-4)
+    assert sorted(sub.choices) == ["check", "dbt-tree", "diff", "docset", "release"]
 
 
 def test_cli_spine_commands_reach_their_modules(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -663,8 +664,10 @@ def test_cli_spine_commands_reach_their_modules(monkeypatch: pytest.MonkeyPatch,
     assert cli.main(["check", "--set", "set", "--previous", "old"]) == 1
     calls.clear()
     assert cli.main(["release", "--set", "set", "--previous", "none", "--images", "i.json", "--out", "releases"]) == 0
-    assert calls.pop() == ("release", Path("set"), None, Path("i.json"), Path("releases"), Path("set") / model.COMPOSE)
+    assert calls.pop() == ("release", Path("set"), None, Path("i.json"), Path("releases"), Path("set") / model.COMPOSE, None)
     assert cli.main(["release", "--set", "set", "--previous", "prev", "--images", "i.json", "--out", "r", "--compose", "c.yml"]) == 0
-    assert calls.pop() == ("release", Path("set"), Path("prev"), Path("i.json"), Path("r"), Path("c.yml"))
+    assert calls.pop() == ("release", Path("set"), Path("prev"), Path("i.json"), Path("r"), Path("c.yml"), None)
+    assert cli.main(["release", "--set", "set", "--previous", "none", "--images", "i.json", "--out", "r", "--dbt-manifest", "m.json"]) == 0
+    assert calls.pop() == ("release", Path("set"), None, Path("i.json"), Path("r"), Path("set") / model.COMPOSE, Path("m.json"))
     assert cli.main(["diff", "old", "new"]) == 0 and calls.pop() == ("diff", Path("old"), Path("new"))
     assert "v3.0.0-0123456789ab" in capsys.readouterr().out

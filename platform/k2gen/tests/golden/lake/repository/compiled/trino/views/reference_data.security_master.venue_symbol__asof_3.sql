@@ -1,0 +1,1 @@
+SELECT "venue", "venue_symbol", "valid_from", "valid_to", "instrument_id", "pair_code", "recorded_at" FROM "reference_data"."security_master__base"."venue_symbol" FOR VERSION AS OF 'asof_3' WHERE EXISTS (SELECT 1 FROM "reference_data"."security_master__base"."venue_symbol$refs" WHERE "name" = 'asof_3' AND "type" = 'TAG')

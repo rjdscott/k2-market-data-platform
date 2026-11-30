@@ -14,7 +14,9 @@ For every table in model.LAKE_BUILDS (a serving table has no lake table and is s
   nothing else, `SELECT <contract columns> FROM <base> FOR VERSION AS OF 'audited' WHERE EXISTS
   (SELECT 1 FROM <base>$refs WHERE "name" = 'audited' AND "type" = 'TAG')` (ADR-061 part 1 and its
   Outcome of 2026-11-26: the guard fails a read when the base is not a tagged table), and
-  model.VIEWS. A policy is a Trino rule on the view's name, never view SQL, so a
+  model.VIEWS; and for each such view its model.ASOF_SLOTS day-slot views (I-9), the same SQL
+  over model.slot_tag in place of `audited`, each a file and an entry of VIEWS' `slots`, never of
+  its `views`. A policy is a Trino rule on the view's name, never view SQL, so a
   masked or filtered column is projected like any other. `create_view` and `view_update` render
   the publisher's statements from the same function, for the wrapper and the drift check. A view
   never shares its name with a table, and no product's namespace is the platform's or another
@@ -39,7 +41,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import replace
 from typing import Any
 
 from k2gen import model as k2
@@ -103,12 +105,15 @@ def view_sql(view: View, columns: Sequence[str] | None = None) -> str:
     keep = tuple(c for c in view.columns if c in wanted)
     if not keep:
         raise ValueError(f"{view.relation}: a view selects at least one column")
+    if view.slot is not None and (type(view.slot) is not int or not 0 <= view.slot < k2.ASOF_SLOTS):
+        raise ValueError(f"{view.relation}: slot {view.slot!r} is not one of 0 to {k2.ASOF_SLOTS - 1}")
     # The guard (ADR-061's Outcome of 2026-11-26): Trino 484 ignores a string version on a view, and
     # the builder owns every name in <fence>__base, so it could swap the base for a view of its own.
     # `<base>$refs` exists only while the base is an Iceberg table (Trino never resolves it as a
     # view, even one created under that name), so a base that is not a table fails the reader's
-    # query, and a table without the tag fails the version clause.
-    tag = sql_literal(k2.AUDITED_TAG)
+    # query, and a table without the tag fails the version clause. A slot's view (I-9) is the
+    # same over its slot's tag.
+    tag = sql_literal(k2.AUDITED_TAG if view.slot is None else k2.slot_tag(view.slot))
     return (f"SELECT {', '.join(quote_ident(c) for c in keep)} FROM {quote_relation(view.base)} FOR VERSION AS OF {tag} "
             f"WHERE EXISTS (SELECT 1 FROM {quote_relation(view.base + '$refs')} "
             f"WHERE {quote_ident('name')} = {tag} AND {quote_ident('type')} = {sql_literal('TAG')})")
@@ -212,6 +217,12 @@ def _json(doc: Any) -> str:
     return json.dumps(doc, indent=2, sort_keys=True) + "\n"
 
 
+def _entry(v: View) -> dict[str, Any]:
+    """A view as VIEWS lists it: a reader view's four fields, a slot's view adds slotOf and slot."""
+    doc: dict[str, Any] = {"relation": v.relation, "base": v.base, "columns": list(v.columns), "owner": v.owner}
+    return doc if v.slot is None else {**doc, "slotOf": v.slot_of, "slot": v.slot}
+
+
 def emit(model: Model) -> dict[str, str]:
     contracts = [t.contract_id.split(".") for p in model.products for t in p.tables]
     domains = {d.name for d in model.domains} | {p.domain for p in model.products} | {c[0] for c in contracts}
@@ -300,12 +311,20 @@ def emit(model: Model) -> dict[str, str]:
     for t in audited:
         if (location := _in_warehouse(k2.reader_relation(t), _parts(t)[0])) in lake:
             raise ValueError(f"{'.'.join(location)}: a view and a table at one name")
+        if len(slot_name := k2.slot_view_relation(t.name, k2.ASOF_SLOTS - 1)) > k2.MAX_IDENTIFIER:
+            raise ValueError(f"{t.path}: table name {t.name!r} is {len(t.name)} characters, so its day-slot view {slot_name} "
+                             f"passes model.MAX_IDENTIFIER ({k2.MAX_IDENTIFIER}); a dbt or code output's name has at most "
+                             f"{k2.MAX_IDENTIFIER - len(slot_name) + len(t.name)} characters")
     views = sorted((View(relation=k2.reader_relation(t), base=k2.input_relation(t), columns=tuple(c.name for c in t.columns),
                          owner=k2.publisher(_parts(t)[1]))
                     for t in audited), key=lambda v: v.relation)
-    for v in views:
+    # Each view's day slots (I-9): under their own key, since every reader of `views` maps it by
+    # base or creates each entry as an `audited` view.
+    slots = sorted((replace(v, relation=k2.slot_view_relation(v.relation, i), slot=i, slot_of=v.relation)
+                    for v in views for i in range(k2.ASOF_SLOTS)), key=lambda v: v.relation)
+    for v in (*views, *slots):
         put(k2.view_sql_path(v.relation), view_sql(v) + "\n")
-    put(k2.VIEWS, _json({"views": [asdict(v) for v in views]}))
+    put(k2.VIEWS, _json({"views": [_entry(v) for v in views], "slots": [_entry(v) for v in slots]}))
 
     put(k2.CONTRACT_SCHEMAS, _json({
         ".".join(_in_warehouse(k2.input_relation(t), _parts(t)[0])): {

@@ -96,6 +96,16 @@ def test_newest_audited_found_and_not_found():
     assert k2runs.newest_audited(Conn(Cur()), "g_build.x.t") is None
 
 
+def test_audited_snapshots_is_every_audited_snapshot_of_the_table_and_no_other_row():
+    cur = Cur(rows=[(42,), ("7",)])
+    assert k2runs.audited_snapshots(Conn(cur), "g_build.x.t") == {42, 7}
+    (sql, params), = cur.calls
+    assert params == ["g_build.x.t"] and "g_build.x.t" not in sql and sql.count("?") == 1
+    # only rows of a publish, and every one of them: no newest-only limit, no time bound
+    assert "event = 'audited'" in sql and "snapshot_after IS NOT NULL" in sql and "LIMIT" not in sql and "recorded_at" not in sql
+    assert k2runs.audited_snapshots(Conn(Cur()), "g_build.x.t") == set()
+
+
 def test_offset_gap_round_trips_and_an_unknown_event_is_still_refused():
     cur = Cur()
     gap = {"partitions": [{"partition": 3, "fromOffset": 10, "toOffset": 19}], "reason": "retention"}

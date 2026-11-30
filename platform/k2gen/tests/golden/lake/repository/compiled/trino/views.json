@@ -1,4 +1,3326 @@
 {
+  "slots": [
+    {
+      "base": "fx_reference.ecb_fx_rates__base.gold_eur_rates_daily",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily__asof_0",
+      "slot": 0,
+      "slotOf": "fx_reference.ecb_fx_rates.gold_eur_rates_daily"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.gold_eur_rates_daily",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily__asof_1",
+      "slot": 1,
+      "slotOf": "fx_reference.ecb_fx_rates.gold_eur_rates_daily"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.gold_eur_rates_daily",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily__asof_2",
+      "slot": 2,
+      "slotOf": "fx_reference.ecb_fx_rates.gold_eur_rates_daily"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.gold_eur_rates_daily",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily__asof_3",
+      "slot": 3,
+      "slotOf": "fx_reference.ecb_fx_rates.gold_eur_rates_daily"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.gold_eur_rates_daily",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily__asof_4",
+      "slot": 4,
+      "slotOf": "fx_reference.ecb_fx_rates.gold_eur_rates_daily"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.gold_eur_rates_daily",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily__asof_5",
+      "slot": 5,
+      "slotOf": "fx_reference.ecb_fx_rates.gold_eur_rates_daily"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.gold_eur_rates_daily",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily__asof_6",
+      "slot": 6,
+      "slotOf": "fx_reference.ecb_fx_rates.gold_eur_rates_daily"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.gold_eur_rates_daily",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily__asof_7",
+      "slot": 7,
+      "slotOf": "fx_reference.ecb_fx_rates.gold_eur_rates_daily"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.silver_rates",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "source_file_sha256"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.silver_rates__asof_0",
+      "slot": 0,
+      "slotOf": "fx_reference.ecb_fx_rates.silver_rates"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.silver_rates",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "source_file_sha256"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.silver_rates__asof_1",
+      "slot": 1,
+      "slotOf": "fx_reference.ecb_fx_rates.silver_rates"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.silver_rates",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "source_file_sha256"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.silver_rates__asof_2",
+      "slot": 2,
+      "slotOf": "fx_reference.ecb_fx_rates.silver_rates"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.silver_rates",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "source_file_sha256"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.silver_rates__asof_3",
+      "slot": 3,
+      "slotOf": "fx_reference.ecb_fx_rates.silver_rates"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.silver_rates",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "source_file_sha256"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.silver_rates__asof_4",
+      "slot": 4,
+      "slotOf": "fx_reference.ecb_fx_rates.silver_rates"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.silver_rates",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "source_file_sha256"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.silver_rates__asof_5",
+      "slot": 5,
+      "slotOf": "fx_reference.ecb_fx_rates.silver_rates"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.silver_rates",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "source_file_sha256"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.silver_rates__asof_6",
+      "slot": 6,
+      "slotOf": "fx_reference.ecb_fx_rates.silver_rates"
+    },
+    {
+      "base": "fx_reference.ecb_fx_rates__base.silver_rates",
+      "columns": [
+        "rate_date",
+        "currency",
+        "rate",
+        "source_file_sha256"
+      ],
+      "owner": "pub_ecb_fx_rates",
+      "relation": "fx_reference.ecb_fx_rates.silver_rates__asof_7",
+      "slot": 7,
+      "slotOf": "fx_reference.ecb_fx_rates.silver_rates"
+    },
+    {
+      "base": "fx_reference.fx_crosses__base.fx_rates_daily",
+      "columns": [
+        "rate_date",
+        "base_currency",
+        "quote_currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_fx_crosses",
+      "relation": "fx_reference.fx_crosses.fx_rates_daily__asof_0",
+      "slot": 0,
+      "slotOf": "fx_reference.fx_crosses.fx_rates_daily"
+    },
+    {
+      "base": "fx_reference.fx_crosses__base.fx_rates_daily",
+      "columns": [
+        "rate_date",
+        "base_currency",
+        "quote_currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_fx_crosses",
+      "relation": "fx_reference.fx_crosses.fx_rates_daily__asof_1",
+      "slot": 1,
+      "slotOf": "fx_reference.fx_crosses.fx_rates_daily"
+    },
+    {
+      "base": "fx_reference.fx_crosses__base.fx_rates_daily",
+      "columns": [
+        "rate_date",
+        "base_currency",
+        "quote_currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_fx_crosses",
+      "relation": "fx_reference.fx_crosses.fx_rates_daily__asof_2",
+      "slot": 2,
+      "slotOf": "fx_reference.fx_crosses.fx_rates_daily"
+    },
+    {
+      "base": "fx_reference.fx_crosses__base.fx_rates_daily",
+      "columns": [
+        "rate_date",
+        "base_currency",
+        "quote_currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_fx_crosses",
+      "relation": "fx_reference.fx_crosses.fx_rates_daily__asof_3",
+      "slot": 3,
+      "slotOf": "fx_reference.fx_crosses.fx_rates_daily"
+    },
+    {
+      "base": "fx_reference.fx_crosses__base.fx_rates_daily",
+      "columns": [
+        "rate_date",
+        "base_currency",
+        "quote_currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_fx_crosses",
+      "relation": "fx_reference.fx_crosses.fx_rates_daily__asof_4",
+      "slot": 4,
+      "slotOf": "fx_reference.fx_crosses.fx_rates_daily"
+    },
+    {
+      "base": "fx_reference.fx_crosses__base.fx_rates_daily",
+      "columns": [
+        "rate_date",
+        "base_currency",
+        "quote_currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_fx_crosses",
+      "relation": "fx_reference.fx_crosses.fx_rates_daily__asof_5",
+      "slot": 5,
+      "slotOf": "fx_reference.fx_crosses.fx_rates_daily"
+    },
+    {
+      "base": "fx_reference.fx_crosses__base.fx_rates_daily",
+      "columns": [
+        "rate_date",
+        "base_currency",
+        "quote_currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_fx_crosses",
+      "relation": "fx_reference.fx_crosses.fx_rates_daily__asof_6",
+      "slot": 6,
+      "slotOf": "fx_reference.fx_crosses.fx_rates_daily"
+    },
+    {
+      "base": "fx_reference.fx_crosses__base.fx_rates_daily",
+      "columns": [
+        "rate_date",
+        "base_currency",
+        "quote_currency",
+        "rate",
+        "is_carried",
+        "carried_days",
+        "rate_available_at"
+      ],
+      "owner": "pub_fx_crosses",
+      "relation": "fx_reference.fx_crosses.fx_rates_daily__asof_7",
+      "slot": 7,
+      "slotOf": "fx_reference.fx_crosses.fx_rates_daily"
+    },
+    {
+      "base": "governance.access_canary__base.events",
+      "columns": [
+        "id",
+        "region",
+        "note",
+        "event_ts"
+      ],
+      "owner": "pub_access_canary",
+      "relation": "governance.access_canary.events__asof_0",
+      "slot": 0,
+      "slotOf": "governance.access_canary.events"
+    },
+    {
+      "base": "governance.access_canary__base.events",
+      "columns": [
+        "id",
+        "region",
+        "note",
+        "event_ts"
+      ],
+      "owner": "pub_access_canary",
+      "relation": "governance.access_canary.events__asof_1",
+      "slot": 1,
+      "slotOf": "governance.access_canary.events"
+    },
+    {
+      "base": "governance.access_canary__base.events",
+      "columns": [
+        "id",
+        "region",
+        "note",
+        "event_ts"
+      ],
+      "owner": "pub_access_canary",
+      "relation": "governance.access_canary.events__asof_2",
+      "slot": 2,
+      "slotOf": "governance.access_canary.events"
+    },
+    {
+      "base": "governance.access_canary__base.events",
+      "columns": [
+        "id",
+        "region",
+        "note",
+        "event_ts"
+      ],
+      "owner": "pub_access_canary",
+      "relation": "governance.access_canary.events__asof_3",
+      "slot": 3,
+      "slotOf": "governance.access_canary.events"
+    },
+    {
+      "base": "governance.access_canary__base.events",
+      "columns": [
+        "id",
+        "region",
+        "note",
+        "event_ts"
+      ],
+      "owner": "pub_access_canary",
+      "relation": "governance.access_canary.events__asof_4",
+      "slot": 4,
+      "slotOf": "governance.access_canary.events"
+    },
+    {
+      "base": "governance.access_canary__base.events",
+      "columns": [
+        "id",
+        "region",
+        "note",
+        "event_ts"
+      ],
+      "owner": "pub_access_canary",
+      "relation": "governance.access_canary.events__asof_5",
+      "slot": 5,
+      "slotOf": "governance.access_canary.events"
+    },
+    {
+      "base": "governance.access_canary__base.events",
+      "columns": [
+        "id",
+        "region",
+        "note",
+        "event_ts"
+      ],
+      "owner": "pub_access_canary",
+      "relation": "governance.access_canary.events__asof_6",
+      "slot": 6,
+      "slotOf": "governance.access_canary.events"
+    },
+    {
+      "base": "governance.access_canary__base.events",
+      "columns": [
+        "id",
+        "region",
+        "note",
+        "event_ts"
+      ],
+      "owner": "pub_access_canary",
+      "relation": "governance.access_canary.events__asof_7",
+      "slot": 7,
+      "slotOf": "governance.access_canary.events"
+    },
+    {
+      "base": "governance.quality_results__base.test_results",
+      "columns": [
+        "product_id",
+        "run_id",
+        "dbt_invocation_id",
+        "release_id",
+        "run_started_at",
+        "writer",
+        "unique_id",
+        "test_name",
+        "tested",
+        "status",
+        "failures",
+        "execution_time",
+        "message"
+      ],
+      "owner": "pub_quality_results",
+      "relation": "governance.quality_results.test_results__asof_0",
+      "slot": 0,
+      "slotOf": "governance.quality_results.test_results"
+    },
+    {
+      "base": "governance.quality_results__base.test_results",
+      "columns": [
+        "product_id",
+        "run_id",
+        "dbt_invocation_id",
+        "release_id",
+        "run_started_at",
+        "writer",
+        "unique_id",
+        "test_name",
+        "tested",
+        "status",
+        "failures",
+        "execution_time",
+        "message"
+      ],
+      "owner": "pub_quality_results",
+      "relation": "governance.quality_results.test_results__asof_1",
+      "slot": 1,
+      "slotOf": "governance.quality_results.test_results"
+    },
+    {
+      "base": "governance.quality_results__base.test_results",
+      "columns": [
+        "product_id",
+        "run_id",
+        "dbt_invocation_id",
+        "release_id",
+        "run_started_at",
+        "writer",
+        "unique_id",
+        "test_name",
+        "tested",
+        "status",
+        "failures",
+        "execution_time",
+        "message"
+      ],
+      "owner": "pub_quality_results",
+      "relation": "governance.quality_results.test_results__asof_2",
+      "slot": 2,
+      "slotOf": "governance.quality_results.test_results"
+    },
+    {
+      "base": "governance.quality_results__base.test_results",
+      "columns": [
+        "product_id",
+        "run_id",
+        "dbt_invocation_id",
+        "release_id",
+        "run_started_at",
+        "writer",
+        "unique_id",
+        "test_name",
+        "tested",
+        "status",
+        "failures",
+        "execution_time",
+        "message"
+      ],
+      "owner": "pub_quality_results",
+      "relation": "governance.quality_results.test_results__asof_3",
+      "slot": 3,
+      "slotOf": "governance.quality_results.test_results"
+    },
+    {
+      "base": "governance.quality_results__base.test_results",
+      "columns": [
+        "product_id",
+        "run_id",
+        "dbt_invocation_id",
+        "release_id",
+        "run_started_at",
+        "writer",
+        "unique_id",
+        "test_name",
+        "tested",
+        "status",
+        "failures",
+        "execution_time",
+        "message"
+      ],
+      "owner": "pub_quality_results",
+      "relation": "governance.quality_results.test_results__asof_4",
+      "slot": 4,
+      "slotOf": "governance.quality_results.test_results"
+    },
+    {
+      "base": "governance.quality_results__base.test_results",
+      "columns": [
+        "product_id",
+        "run_id",
+        "dbt_invocation_id",
+        "release_id",
+        "run_started_at",
+        "writer",
+        "unique_id",
+        "test_name",
+        "tested",
+        "status",
+        "failures",
+        "execution_time",
+        "message"
+      ],
+      "owner": "pub_quality_results",
+      "relation": "governance.quality_results.test_results__asof_5",
+      "slot": 5,
+      "slotOf": "governance.quality_results.test_results"
+    },
+    {
+      "base": "governance.quality_results__base.test_results",
+      "columns": [
+        "product_id",
+        "run_id",
+        "dbt_invocation_id",
+        "release_id",
+        "run_started_at",
+        "writer",
+        "unique_id",
+        "test_name",
+        "tested",
+        "status",
+        "failures",
+        "execution_time",
+        "message"
+      ],
+      "owner": "pub_quality_results",
+      "relation": "governance.quality_results.test_results__asof_6",
+      "slot": 6,
+      "slotOf": "governance.quality_results.test_results"
+    },
+    {
+      "base": "governance.quality_results__base.test_results",
+      "columns": [
+        "product_id",
+        "run_id",
+        "dbt_invocation_id",
+        "release_id",
+        "run_started_at",
+        "writer",
+        "unique_id",
+        "test_name",
+        "tested",
+        "status",
+        "failures",
+        "execution_time",
+        "message"
+      ],
+      "owner": "pub_quality_results",
+      "relation": "governance.quality_results.test_results__asof_7",
+      "slot": 7,
+      "slotOf": "governance.quality_results.test_results"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1d",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1d__asof_0",
+      "slot": 0,
+      "slotOf": "market_analytics.candles.ohlcv_1d"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1d",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1d__asof_1",
+      "slot": 1,
+      "slotOf": "market_analytics.candles.ohlcv_1d"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1d",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1d__asof_2",
+      "slot": 2,
+      "slotOf": "market_analytics.candles.ohlcv_1d"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1d",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1d__asof_3",
+      "slot": 3,
+      "slotOf": "market_analytics.candles.ohlcv_1d"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1d",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1d__asof_4",
+      "slot": 4,
+      "slotOf": "market_analytics.candles.ohlcv_1d"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1d",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1d__asof_5",
+      "slot": 5,
+      "slotOf": "market_analytics.candles.ohlcv_1d"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1d",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1d__asof_6",
+      "slot": 6,
+      "slotOf": "market_analytics.candles.ohlcv_1d"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1d",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1d__asof_7",
+      "slot": 7,
+      "slotOf": "market_analytics.candles.ohlcv_1d"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1h",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1h__asof_0",
+      "slot": 0,
+      "slotOf": "market_analytics.candles.ohlcv_1h"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1h",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1h__asof_1",
+      "slot": 1,
+      "slotOf": "market_analytics.candles.ohlcv_1h"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1h",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1h__asof_2",
+      "slot": 2,
+      "slotOf": "market_analytics.candles.ohlcv_1h"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1h",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1h__asof_3",
+      "slot": 3,
+      "slotOf": "market_analytics.candles.ohlcv_1h"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1h",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1h__asof_4",
+      "slot": 4,
+      "slotOf": "market_analytics.candles.ohlcv_1h"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1h",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1h__asof_5",
+      "slot": 5,
+      "slotOf": "market_analytics.candles.ohlcv_1h"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1h",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1h__asof_6",
+      "slot": 6,
+      "slotOf": "market_analytics.candles.ohlcv_1h"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1h",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1h__asof_7",
+      "slot": 7,
+      "slotOf": "market_analytics.candles.ohlcv_1h"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1m__asof_0",
+      "slot": 0,
+      "slotOf": "market_analytics.candles.ohlcv_1m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1m__asof_1",
+      "slot": 1,
+      "slotOf": "market_analytics.candles.ohlcv_1m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1m__asof_2",
+      "slot": 2,
+      "slotOf": "market_analytics.candles.ohlcv_1m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1m__asof_3",
+      "slot": 3,
+      "slotOf": "market_analytics.candles.ohlcv_1m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1m__asof_4",
+      "slot": 4,
+      "slotOf": "market_analytics.candles.ohlcv_1m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1m__asof_5",
+      "slot": 5,
+      "slotOf": "market_analytics.candles.ohlcv_1m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1m__asof_6",
+      "slot": 6,
+      "slotOf": "market_analytics.candles.ohlcv_1m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_1m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_1m__asof_7",
+      "slot": 7,
+      "slotOf": "market_analytics.candles.ohlcv_1m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_5m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_5m__asof_0",
+      "slot": 0,
+      "slotOf": "market_analytics.candles.ohlcv_5m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_5m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_5m__asof_1",
+      "slot": 1,
+      "slotOf": "market_analytics.candles.ohlcv_5m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_5m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_5m__asof_2",
+      "slot": 2,
+      "slotOf": "market_analytics.candles.ohlcv_5m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_5m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_5m__asof_3",
+      "slot": 3,
+      "slotOf": "market_analytics.candles.ohlcv_5m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_5m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_5m__asof_4",
+      "slot": 4,
+      "slotOf": "market_analytics.candles.ohlcv_5m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_5m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_5m__asof_5",
+      "slot": 5,
+      "slotOf": "market_analytics.candles.ohlcv_5m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_5m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_5m__asof_6",
+      "slot": 6,
+      "slotOf": "market_analytics.candles.ohlcv_5m"
+    },
+    {
+      "base": "market_analytics.candles__base.ohlcv_5m",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_volume",
+        "trade_count",
+        "first_trade_at",
+        "last_trade_at",
+        "through_load_seq"
+      ],
+      "owner": "pub_candles",
+      "relation": "market_analytics.candles.ohlcv_5m__asof_7",
+      "slot": 7,
+      "slotOf": "market_analytics.candles.ohlcv_5m"
+    },
+    {
+      "base": "market_analytics.candles_eur__base.ohlcv_1d_eur",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "quote_asset",
+        "quote_currency",
+        "rate_date",
+        "eur_rate",
+        "open_eur",
+        "high_eur",
+        "low_eur",
+        "close_eur",
+        "rate_missing"
+      ],
+      "owner": "pub_candles_eur",
+      "relation": "market_analytics.candles_eur.ohlcv_1d_eur__asof_0",
+      "slot": 0,
+      "slotOf": "market_analytics.candles_eur.ohlcv_1d_eur"
+    },
+    {
+      "base": "market_analytics.candles_eur__base.ohlcv_1d_eur",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "quote_asset",
+        "quote_currency",
+        "rate_date",
+        "eur_rate",
+        "open_eur",
+        "high_eur",
+        "low_eur",
+        "close_eur",
+        "rate_missing"
+      ],
+      "owner": "pub_candles_eur",
+      "relation": "market_analytics.candles_eur.ohlcv_1d_eur__asof_1",
+      "slot": 1,
+      "slotOf": "market_analytics.candles_eur.ohlcv_1d_eur"
+    },
+    {
+      "base": "market_analytics.candles_eur__base.ohlcv_1d_eur",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "quote_asset",
+        "quote_currency",
+        "rate_date",
+        "eur_rate",
+        "open_eur",
+        "high_eur",
+        "low_eur",
+        "close_eur",
+        "rate_missing"
+      ],
+      "owner": "pub_candles_eur",
+      "relation": "market_analytics.candles_eur.ohlcv_1d_eur__asof_2",
+      "slot": 2,
+      "slotOf": "market_analytics.candles_eur.ohlcv_1d_eur"
+    },
+    {
+      "base": "market_analytics.candles_eur__base.ohlcv_1d_eur",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "quote_asset",
+        "quote_currency",
+        "rate_date",
+        "eur_rate",
+        "open_eur",
+        "high_eur",
+        "low_eur",
+        "close_eur",
+        "rate_missing"
+      ],
+      "owner": "pub_candles_eur",
+      "relation": "market_analytics.candles_eur.ohlcv_1d_eur__asof_3",
+      "slot": 3,
+      "slotOf": "market_analytics.candles_eur.ohlcv_1d_eur"
+    },
+    {
+      "base": "market_analytics.candles_eur__base.ohlcv_1d_eur",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "quote_asset",
+        "quote_currency",
+        "rate_date",
+        "eur_rate",
+        "open_eur",
+        "high_eur",
+        "low_eur",
+        "close_eur",
+        "rate_missing"
+      ],
+      "owner": "pub_candles_eur",
+      "relation": "market_analytics.candles_eur.ohlcv_1d_eur__asof_4",
+      "slot": 4,
+      "slotOf": "market_analytics.candles_eur.ohlcv_1d_eur"
+    },
+    {
+      "base": "market_analytics.candles_eur__base.ohlcv_1d_eur",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "quote_asset",
+        "quote_currency",
+        "rate_date",
+        "eur_rate",
+        "open_eur",
+        "high_eur",
+        "low_eur",
+        "close_eur",
+        "rate_missing"
+      ],
+      "owner": "pub_candles_eur",
+      "relation": "market_analytics.candles_eur.ohlcv_1d_eur__asof_5",
+      "slot": 5,
+      "slotOf": "market_analytics.candles_eur.ohlcv_1d_eur"
+    },
+    {
+      "base": "market_analytics.candles_eur__base.ohlcv_1d_eur",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "quote_asset",
+        "quote_currency",
+        "rate_date",
+        "eur_rate",
+        "open_eur",
+        "high_eur",
+        "low_eur",
+        "close_eur",
+        "rate_missing"
+      ],
+      "owner": "pub_candles_eur",
+      "relation": "market_analytics.candles_eur.ohlcv_1d_eur__asof_6",
+      "slot": 6,
+      "slotOf": "market_analytics.candles_eur.ohlcv_1d_eur"
+    },
+    {
+      "base": "market_analytics.candles_eur__base.ohlcv_1d_eur",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "window_start",
+        "window_end",
+        "quote_asset",
+        "quote_currency",
+        "rate_date",
+        "eur_rate",
+        "open_eur",
+        "high_eur",
+        "low_eur",
+        "close_eur",
+        "rate_missing"
+      ],
+      "owner": "pub_candles_eur",
+      "relation": "market_analytics.candles_eur.ohlcv_1d_eur__asof_7",
+      "slot": 7,
+      "slotOf": "market_analytics.candles_eur.ohlcv_1d_eur"
+    },
+    {
+      "base": "market_analytics.canonical_trades__base.trades",
+      "columns": [
+        "venue",
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "instrument_id",
+        "venue_symbol",
+        "trade_id",
+        "side",
+        "price",
+        "quantity",
+        "is_duplicate",
+        "load_seq"
+      ],
+      "owner": "pub_canonical_trades",
+      "relation": "market_analytics.canonical_trades.trades__asof_0",
+      "slot": 0,
+      "slotOf": "market_analytics.canonical_trades.trades"
+    },
+    {
+      "base": "market_analytics.canonical_trades__base.trades",
+      "columns": [
+        "venue",
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "instrument_id",
+        "venue_symbol",
+        "trade_id",
+        "side",
+        "price",
+        "quantity",
+        "is_duplicate",
+        "load_seq"
+      ],
+      "owner": "pub_canonical_trades",
+      "relation": "market_analytics.canonical_trades.trades__asof_1",
+      "slot": 1,
+      "slotOf": "market_analytics.canonical_trades.trades"
+    },
+    {
+      "base": "market_analytics.canonical_trades__base.trades",
+      "columns": [
+        "venue",
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "instrument_id",
+        "venue_symbol",
+        "trade_id",
+        "side",
+        "price",
+        "quantity",
+        "is_duplicate",
+        "load_seq"
+      ],
+      "owner": "pub_canonical_trades",
+      "relation": "market_analytics.canonical_trades.trades__asof_2",
+      "slot": 2,
+      "slotOf": "market_analytics.canonical_trades.trades"
+    },
+    {
+      "base": "market_analytics.canonical_trades__base.trades",
+      "columns": [
+        "venue",
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "instrument_id",
+        "venue_symbol",
+        "trade_id",
+        "side",
+        "price",
+        "quantity",
+        "is_duplicate",
+        "load_seq"
+      ],
+      "owner": "pub_canonical_trades",
+      "relation": "market_analytics.canonical_trades.trades__asof_3",
+      "slot": 3,
+      "slotOf": "market_analytics.canonical_trades.trades"
+    },
+    {
+      "base": "market_analytics.canonical_trades__base.trades",
+      "columns": [
+        "venue",
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "instrument_id",
+        "venue_symbol",
+        "trade_id",
+        "side",
+        "price",
+        "quantity",
+        "is_duplicate",
+        "load_seq"
+      ],
+      "owner": "pub_canonical_trades",
+      "relation": "market_analytics.canonical_trades.trades__asof_4",
+      "slot": 4,
+      "slotOf": "market_analytics.canonical_trades.trades"
+    },
+    {
+      "base": "market_analytics.canonical_trades__base.trades",
+      "columns": [
+        "venue",
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "instrument_id",
+        "venue_symbol",
+        "trade_id",
+        "side",
+        "price",
+        "quantity",
+        "is_duplicate",
+        "load_seq"
+      ],
+      "owner": "pub_canonical_trades",
+      "relation": "market_analytics.canonical_trades.trades__asof_5",
+      "slot": 5,
+      "slotOf": "market_analytics.canonical_trades.trades"
+    },
+    {
+      "base": "market_analytics.canonical_trades__base.trades",
+      "columns": [
+        "venue",
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "instrument_id",
+        "venue_symbol",
+        "trade_id",
+        "side",
+        "price",
+        "quantity",
+        "is_duplicate",
+        "load_seq"
+      ],
+      "owner": "pub_canonical_trades",
+      "relation": "market_analytics.canonical_trades.trades__asof_6",
+      "slot": 6,
+      "slotOf": "market_analytics.canonical_trades.trades"
+    },
+    {
+      "base": "market_analytics.canonical_trades__base.trades",
+      "columns": [
+        "venue",
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "instrument_id",
+        "venue_symbol",
+        "trade_id",
+        "side",
+        "price",
+        "quantity",
+        "is_duplicate",
+        "load_seq"
+      ],
+      "owner": "pub_canonical_trades",
+      "relation": "market_analytics.canonical_trades.trades__asof_7",
+      "slot": 7,
+      "slotOf": "market_analytics.canonical_trades.trades"
+    },
+    {
+      "base": "market_capture.kraken_instruments__base.silver_listing",
+      "columns": [
+        "pair_code",
+        "first_fetched_at",
+        "is_listed",
+        "ws_name",
+        "base",
+        "quote",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "source_file_sha256"
+      ],
+      "owner": "pub_kraken_instruments",
+      "relation": "market_capture.kraken_instruments.silver_listing__asof_0",
+      "slot": 0,
+      "slotOf": "market_capture.kraken_instruments.silver_listing"
+    },
+    {
+      "base": "market_capture.kraken_instruments__base.silver_listing",
+      "columns": [
+        "pair_code",
+        "first_fetched_at",
+        "is_listed",
+        "ws_name",
+        "base",
+        "quote",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "source_file_sha256"
+      ],
+      "owner": "pub_kraken_instruments",
+      "relation": "market_capture.kraken_instruments.silver_listing__asof_1",
+      "slot": 1,
+      "slotOf": "market_capture.kraken_instruments.silver_listing"
+    },
+    {
+      "base": "market_capture.kraken_instruments__base.silver_listing",
+      "columns": [
+        "pair_code",
+        "first_fetched_at",
+        "is_listed",
+        "ws_name",
+        "base",
+        "quote",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "source_file_sha256"
+      ],
+      "owner": "pub_kraken_instruments",
+      "relation": "market_capture.kraken_instruments.silver_listing__asof_2",
+      "slot": 2,
+      "slotOf": "market_capture.kraken_instruments.silver_listing"
+    },
+    {
+      "base": "market_capture.kraken_instruments__base.silver_listing",
+      "columns": [
+        "pair_code",
+        "first_fetched_at",
+        "is_listed",
+        "ws_name",
+        "base",
+        "quote",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "source_file_sha256"
+      ],
+      "owner": "pub_kraken_instruments",
+      "relation": "market_capture.kraken_instruments.silver_listing__asof_3",
+      "slot": 3,
+      "slotOf": "market_capture.kraken_instruments.silver_listing"
+    },
+    {
+      "base": "market_capture.kraken_instruments__base.silver_listing",
+      "columns": [
+        "pair_code",
+        "first_fetched_at",
+        "is_listed",
+        "ws_name",
+        "base",
+        "quote",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "source_file_sha256"
+      ],
+      "owner": "pub_kraken_instruments",
+      "relation": "market_capture.kraken_instruments.silver_listing__asof_4",
+      "slot": 4,
+      "slotOf": "market_capture.kraken_instruments.silver_listing"
+    },
+    {
+      "base": "market_capture.kraken_instruments__base.silver_listing",
+      "columns": [
+        "pair_code",
+        "first_fetched_at",
+        "is_listed",
+        "ws_name",
+        "base",
+        "quote",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "source_file_sha256"
+      ],
+      "owner": "pub_kraken_instruments",
+      "relation": "market_capture.kraken_instruments.silver_listing__asof_5",
+      "slot": 5,
+      "slotOf": "market_capture.kraken_instruments.silver_listing"
+    },
+    {
+      "base": "market_capture.kraken_instruments__base.silver_listing",
+      "columns": [
+        "pair_code",
+        "first_fetched_at",
+        "is_listed",
+        "ws_name",
+        "base",
+        "quote",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "source_file_sha256"
+      ],
+      "owner": "pub_kraken_instruments",
+      "relation": "market_capture.kraken_instruments.silver_listing__asof_6",
+      "slot": 6,
+      "slotOf": "market_capture.kraken_instruments.silver_listing"
+    },
+    {
+      "base": "market_capture.kraken_instruments__base.silver_listing",
+      "columns": [
+        "pair_code",
+        "first_fetched_at",
+        "is_listed",
+        "ws_name",
+        "base",
+        "quote",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "source_file_sha256"
+      ],
+      "owner": "pub_kraken_instruments",
+      "relation": "market_capture.kraken_instruments.silver_listing__asof_7",
+      "slot": 7,
+      "slotOf": "market_capture.kraken_instruments.silver_listing"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "instrument_id",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "is_duplicate",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade__asof_0",
+      "slot": 0,
+      "slotOf": "market_capture.kraken_trades.silver_trade"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "instrument_id",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "is_duplicate",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade__asof_1",
+      "slot": 1,
+      "slotOf": "market_capture.kraken_trades.silver_trade"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "instrument_id",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "is_duplicate",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade__asof_2",
+      "slot": 2,
+      "slotOf": "market_capture.kraken_trades.silver_trade"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "instrument_id",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "is_duplicate",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade__asof_3",
+      "slot": 3,
+      "slotOf": "market_capture.kraken_trades.silver_trade"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "instrument_id",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "is_duplicate",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade__asof_4",
+      "slot": 4,
+      "slotOf": "market_capture.kraken_trades.silver_trade"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "instrument_id",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "is_duplicate",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade__asof_5",
+      "slot": 5,
+      "slotOf": "market_capture.kraken_trades.silver_trade"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "instrument_id",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "is_duplicate",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade__asof_6",
+      "slot": 6,
+      "slotOf": "market_capture.kraken_trades.silver_trade"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "instrument_id",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "is_duplicate",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade__asof_7",
+      "slot": 7,
+      "slotOf": "market_capture.kraken_trades.silver_trade"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_rejected",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "kafka_timestamp",
+        "reason",
+        "payload"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_rejected__asof_0",
+      "slot": 0,
+      "slotOf": "market_capture.kraken_trades.silver_trade_rejected"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_rejected",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "kafka_timestamp",
+        "reason",
+        "payload"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_rejected__asof_1",
+      "slot": 1,
+      "slotOf": "market_capture.kraken_trades.silver_trade_rejected"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_rejected",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "kafka_timestamp",
+        "reason",
+        "payload"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_rejected__asof_2",
+      "slot": 2,
+      "slotOf": "market_capture.kraken_trades.silver_trade_rejected"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_rejected",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "kafka_timestamp",
+        "reason",
+        "payload"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_rejected__asof_3",
+      "slot": 3,
+      "slotOf": "market_capture.kraken_trades.silver_trade_rejected"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_rejected",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "kafka_timestamp",
+        "reason",
+        "payload"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_rejected__asof_4",
+      "slot": 4,
+      "slotOf": "market_capture.kraken_trades.silver_trade_rejected"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_rejected",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "kafka_timestamp",
+        "reason",
+        "payload"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_rejected__asof_5",
+      "slot": 5,
+      "slotOf": "market_capture.kraken_trades.silver_trade_rejected"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_rejected",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "kafka_timestamp",
+        "reason",
+        "payload"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_rejected__asof_6",
+      "slot": 6,
+      "slotOf": "market_capture.kraken_trades.silver_trade_rejected"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_rejected",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "kafka_timestamp",
+        "reason",
+        "payload"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_rejected__asof_7",
+      "slot": 7,
+      "slotOf": "market_capture.kraken_trades.silver_trade_rejected"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_unresolved",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_unresolved__asof_0",
+      "slot": 0,
+      "slotOf": "market_capture.kraken_trades.silver_trade_unresolved"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_unresolved",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_unresolved__asof_1",
+      "slot": 1,
+      "slotOf": "market_capture.kraken_trades.silver_trade_unresolved"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_unresolved",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_unresolved__asof_2",
+      "slot": 2,
+      "slotOf": "market_capture.kraken_trades.silver_trade_unresolved"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_unresolved",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_unresolved__asof_3",
+      "slot": 3,
+      "slotOf": "market_capture.kraken_trades.silver_trade_unresolved"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_unresolved",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_unresolved__asof_4",
+      "slot": 4,
+      "slotOf": "market_capture.kraken_trades.silver_trade_unresolved"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_unresolved",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_unresolved__asof_5",
+      "slot": 5,
+      "slotOf": "market_capture.kraken_trades.silver_trade_unresolved"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_unresolved",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_unresolved__asof_6",
+      "slot": 6,
+      "slotOf": "market_capture.kraken_trades.silver_trade_unresolved"
+    },
+    {
+      "base": "market_capture.kraken_trades__base.silver_trade_unresolved",
+      "columns": [
+        "kafka_partition",
+        "kafka_offset",
+        "trade_ordinal",
+        "trade_ts",
+        "trade_id",
+        "venue_symbol",
+        "side",
+        "price",
+        "quantity",
+        "order_type",
+        "frame_type",
+        "received_at",
+        "conn_id",
+        "conn_msg_seq"
+      ],
+      "owner": "pub_kraken_trades",
+      "relation": "market_capture.kraken_trades.silver_trade_unresolved__asof_7",
+      "slot": 7,
+      "slotOf": "market_capture.kraken_trades.silver_trade_unresolved"
+    },
+    {
+      "base": "reference_data.calendars__base.target_days",
+      "columns": [
+        "calendar_date",
+        "is_target_day",
+        "closing_reason"
+      ],
+      "owner": "pub_calendars",
+      "relation": "reference_data.calendars.target_days__asof_0",
+      "slot": 0,
+      "slotOf": "reference_data.calendars.target_days"
+    },
+    {
+      "base": "reference_data.calendars__base.target_days",
+      "columns": [
+        "calendar_date",
+        "is_target_day",
+        "closing_reason"
+      ],
+      "owner": "pub_calendars",
+      "relation": "reference_data.calendars.target_days__asof_1",
+      "slot": 1,
+      "slotOf": "reference_data.calendars.target_days"
+    },
+    {
+      "base": "reference_data.calendars__base.target_days",
+      "columns": [
+        "calendar_date",
+        "is_target_day",
+        "closing_reason"
+      ],
+      "owner": "pub_calendars",
+      "relation": "reference_data.calendars.target_days__asof_2",
+      "slot": 2,
+      "slotOf": "reference_data.calendars.target_days"
+    },
+    {
+      "base": "reference_data.calendars__base.target_days",
+      "columns": [
+        "calendar_date",
+        "is_target_day",
+        "closing_reason"
+      ],
+      "owner": "pub_calendars",
+      "relation": "reference_data.calendars.target_days__asof_3",
+      "slot": 3,
+      "slotOf": "reference_data.calendars.target_days"
+    },
+    {
+      "base": "reference_data.calendars__base.target_days",
+      "columns": [
+        "calendar_date",
+        "is_target_day",
+        "closing_reason"
+      ],
+      "owner": "pub_calendars",
+      "relation": "reference_data.calendars.target_days__asof_4",
+      "slot": 4,
+      "slotOf": "reference_data.calendars.target_days"
+    },
+    {
+      "base": "reference_data.calendars__base.target_days",
+      "columns": [
+        "calendar_date",
+        "is_target_day",
+        "closing_reason"
+      ],
+      "owner": "pub_calendars",
+      "relation": "reference_data.calendars.target_days__asof_5",
+      "slot": 5,
+      "slotOf": "reference_data.calendars.target_days"
+    },
+    {
+      "base": "reference_data.calendars__base.target_days",
+      "columns": [
+        "calendar_date",
+        "is_target_day",
+        "closing_reason"
+      ],
+      "owner": "pub_calendars",
+      "relation": "reference_data.calendars.target_days__asof_6",
+      "slot": 6,
+      "slotOf": "reference_data.calendars.target_days"
+    },
+    {
+      "base": "reference_data.calendars__base.target_days",
+      "columns": [
+        "calendar_date",
+        "is_target_day",
+        "closing_reason"
+      ],
+      "owner": "pub_calendars",
+      "relation": "reference_data.calendars.target_days__asof_7",
+      "slot": 7,
+      "slotOf": "reference_data.calendars.target_days"
+    },
+    {
+      "base": "reference_data.currency_master__base.currency",
+      "columns": [
+        "code",
+        "numeric_code",
+        "name",
+        "minor_units",
+        "is_fund"
+      ],
+      "owner": "pub_currency_master",
+      "relation": "reference_data.currency_master.currency__asof_0",
+      "slot": 0,
+      "slotOf": "reference_data.currency_master.currency"
+    },
+    {
+      "base": "reference_data.currency_master__base.currency",
+      "columns": [
+        "code",
+        "numeric_code",
+        "name",
+        "minor_units",
+        "is_fund"
+      ],
+      "owner": "pub_currency_master",
+      "relation": "reference_data.currency_master.currency__asof_1",
+      "slot": 1,
+      "slotOf": "reference_data.currency_master.currency"
+    },
+    {
+      "base": "reference_data.currency_master__base.currency",
+      "columns": [
+        "code",
+        "numeric_code",
+        "name",
+        "minor_units",
+        "is_fund"
+      ],
+      "owner": "pub_currency_master",
+      "relation": "reference_data.currency_master.currency__asof_2",
+      "slot": 2,
+      "slotOf": "reference_data.currency_master.currency"
+    },
+    {
+      "base": "reference_data.currency_master__base.currency",
+      "columns": [
+        "code",
+        "numeric_code",
+        "name",
+        "minor_units",
+        "is_fund"
+      ],
+      "owner": "pub_currency_master",
+      "relation": "reference_data.currency_master.currency__asof_3",
+      "slot": 3,
+      "slotOf": "reference_data.currency_master.currency"
+    },
+    {
+      "base": "reference_data.currency_master__base.currency",
+      "columns": [
+        "code",
+        "numeric_code",
+        "name",
+        "minor_units",
+        "is_fund"
+      ],
+      "owner": "pub_currency_master",
+      "relation": "reference_data.currency_master.currency__asof_4",
+      "slot": 4,
+      "slotOf": "reference_data.currency_master.currency"
+    },
+    {
+      "base": "reference_data.currency_master__base.currency",
+      "columns": [
+        "code",
+        "numeric_code",
+        "name",
+        "minor_units",
+        "is_fund"
+      ],
+      "owner": "pub_currency_master",
+      "relation": "reference_data.currency_master.currency__asof_5",
+      "slot": 5,
+      "slotOf": "reference_data.currency_master.currency"
+    },
+    {
+      "base": "reference_data.currency_master__base.currency",
+      "columns": [
+        "code",
+        "numeric_code",
+        "name",
+        "minor_units",
+        "is_fund"
+      ],
+      "owner": "pub_currency_master",
+      "relation": "reference_data.currency_master.currency__asof_6",
+      "slot": 6,
+      "slotOf": "reference_data.currency_master.currency"
+    },
+    {
+      "base": "reference_data.currency_master__base.currency",
+      "columns": [
+        "code",
+        "numeric_code",
+        "name",
+        "minor_units",
+        "is_fund"
+      ],
+      "owner": "pub_currency_master",
+      "relation": "reference_data.currency_master.currency__asof_7",
+      "slot": 7,
+      "slotOf": "reference_data.currency_master.currency"
+    },
+    {
+      "base": "reference_data.security_master__base.asset",
+      "columns": [
+        "asset_code",
+        "kind",
+        "first_seen_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.asset__asof_0",
+      "slot": 0,
+      "slotOf": "reference_data.security_master.asset"
+    },
+    {
+      "base": "reference_data.security_master__base.asset",
+      "columns": [
+        "asset_code",
+        "kind",
+        "first_seen_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.asset__asof_1",
+      "slot": 1,
+      "slotOf": "reference_data.security_master.asset"
+    },
+    {
+      "base": "reference_data.security_master__base.asset",
+      "columns": [
+        "asset_code",
+        "kind",
+        "first_seen_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.asset__asof_2",
+      "slot": 2,
+      "slotOf": "reference_data.security_master.asset"
+    },
+    {
+      "base": "reference_data.security_master__base.asset",
+      "columns": [
+        "asset_code",
+        "kind",
+        "first_seen_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.asset__asof_3",
+      "slot": 3,
+      "slotOf": "reference_data.security_master.asset"
+    },
+    {
+      "base": "reference_data.security_master__base.asset",
+      "columns": [
+        "asset_code",
+        "kind",
+        "first_seen_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.asset__asof_4",
+      "slot": 4,
+      "slotOf": "reference_data.security_master.asset"
+    },
+    {
+      "base": "reference_data.security_master__base.asset",
+      "columns": [
+        "asset_code",
+        "kind",
+        "first_seen_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.asset__asof_5",
+      "slot": 5,
+      "slotOf": "reference_data.security_master.asset"
+    },
+    {
+      "base": "reference_data.security_master__base.asset",
+      "columns": [
+        "asset_code",
+        "kind",
+        "first_seen_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.asset__asof_6",
+      "slot": 6,
+      "slotOf": "reference_data.security_master.asset"
+    },
+    {
+      "base": "reference_data.security_master__base.asset",
+      "columns": [
+        "asset_code",
+        "kind",
+        "first_seen_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.asset__asof_7",
+      "slot": 7,
+      "slotOf": "reference_data.security_master.asset"
+    },
+    {
+      "base": "reference_data.security_master__base.instrument",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "valid_from",
+        "valid_to",
+        "recorded_at",
+        "base_asset",
+        "quote_asset",
+        "is_listed",
+        "pair_code",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.instrument__asof_0",
+      "slot": 0,
+      "slotOf": "reference_data.security_master.instrument"
+    },
+    {
+      "base": "reference_data.security_master__base.instrument",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "valid_from",
+        "valid_to",
+        "recorded_at",
+        "base_asset",
+        "quote_asset",
+        "is_listed",
+        "pair_code",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.instrument__asof_1",
+      "slot": 1,
+      "slotOf": "reference_data.security_master.instrument"
+    },
+    {
+      "base": "reference_data.security_master__base.instrument",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "valid_from",
+        "valid_to",
+        "recorded_at",
+        "base_asset",
+        "quote_asset",
+        "is_listed",
+        "pair_code",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.instrument__asof_2",
+      "slot": 2,
+      "slotOf": "reference_data.security_master.instrument"
+    },
+    {
+      "base": "reference_data.security_master__base.instrument",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "valid_from",
+        "valid_to",
+        "recorded_at",
+        "base_asset",
+        "quote_asset",
+        "is_listed",
+        "pair_code",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.instrument__asof_3",
+      "slot": 3,
+      "slotOf": "reference_data.security_master.instrument"
+    },
+    {
+      "base": "reference_data.security_master__base.instrument",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "valid_from",
+        "valid_to",
+        "recorded_at",
+        "base_asset",
+        "quote_asset",
+        "is_listed",
+        "pair_code",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.instrument__asof_4",
+      "slot": 4,
+      "slotOf": "reference_data.security_master.instrument"
+    },
+    {
+      "base": "reference_data.security_master__base.instrument",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "valid_from",
+        "valid_to",
+        "recorded_at",
+        "base_asset",
+        "quote_asset",
+        "is_listed",
+        "pair_code",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.instrument__asof_5",
+      "slot": 5,
+      "slotOf": "reference_data.security_master.instrument"
+    },
+    {
+      "base": "reference_data.security_master__base.instrument",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "valid_from",
+        "valid_to",
+        "recorded_at",
+        "base_asset",
+        "quote_asset",
+        "is_listed",
+        "pair_code",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.instrument__asof_6",
+      "slot": 6,
+      "slotOf": "reference_data.security_master.instrument"
+    },
+    {
+      "base": "reference_data.security_master__base.instrument",
+      "columns": [
+        "venue",
+        "instrument_id",
+        "valid_from",
+        "valid_to",
+        "recorded_at",
+        "base_asset",
+        "quote_asset",
+        "is_listed",
+        "pair_code",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.instrument__asof_7",
+      "slot": 7,
+      "slotOf": "reference_data.security_master.instrument"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol",
+      "columns": [
+        "venue",
+        "venue_symbol",
+        "valid_from",
+        "valid_to",
+        "instrument_id",
+        "pair_code",
+        "recorded_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol__asof_0",
+      "slot": 0,
+      "slotOf": "reference_data.security_master.venue_symbol"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol",
+      "columns": [
+        "venue",
+        "venue_symbol",
+        "valid_from",
+        "valid_to",
+        "instrument_id",
+        "pair_code",
+        "recorded_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol__asof_1",
+      "slot": 1,
+      "slotOf": "reference_data.security_master.venue_symbol"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol",
+      "columns": [
+        "venue",
+        "venue_symbol",
+        "valid_from",
+        "valid_to",
+        "instrument_id",
+        "pair_code",
+        "recorded_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol__asof_2",
+      "slot": 2,
+      "slotOf": "reference_data.security_master.venue_symbol"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol",
+      "columns": [
+        "venue",
+        "venue_symbol",
+        "valid_from",
+        "valid_to",
+        "instrument_id",
+        "pair_code",
+        "recorded_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol__asof_3",
+      "slot": 3,
+      "slotOf": "reference_data.security_master.venue_symbol"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol",
+      "columns": [
+        "venue",
+        "venue_symbol",
+        "valid_from",
+        "valid_to",
+        "instrument_id",
+        "pair_code",
+        "recorded_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol__asof_4",
+      "slot": 4,
+      "slotOf": "reference_data.security_master.venue_symbol"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol",
+      "columns": [
+        "venue",
+        "venue_symbol",
+        "valid_from",
+        "valid_to",
+        "instrument_id",
+        "pair_code",
+        "recorded_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol__asof_5",
+      "slot": 5,
+      "slotOf": "reference_data.security_master.venue_symbol"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol",
+      "columns": [
+        "venue",
+        "venue_symbol",
+        "valid_from",
+        "valid_to",
+        "instrument_id",
+        "pair_code",
+        "recorded_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol__asof_6",
+      "slot": 6,
+      "slotOf": "reference_data.security_master.venue_symbol"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol",
+      "columns": [
+        "venue",
+        "venue_symbol",
+        "valid_from",
+        "valid_to",
+        "instrument_id",
+        "pair_code",
+        "recorded_at"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol__asof_7",
+      "slot": 7,
+      "slotOf": "reference_data.security_master.venue_symbol"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_claim",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "base_asset",
+        "quote_asset",
+        "venue_symbol",
+        "instrument_id",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_claim__asof_0",
+      "slot": 0,
+      "slotOf": "reference_data.security_master.venue_symbol_claim"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_claim",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "base_asset",
+        "quote_asset",
+        "venue_symbol",
+        "instrument_id",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_claim__asof_1",
+      "slot": 1,
+      "slotOf": "reference_data.security_master.venue_symbol_claim"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_claim",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "base_asset",
+        "quote_asset",
+        "venue_symbol",
+        "instrument_id",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_claim__asof_2",
+      "slot": 2,
+      "slotOf": "reference_data.security_master.venue_symbol_claim"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_claim",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "base_asset",
+        "quote_asset",
+        "venue_symbol",
+        "instrument_id",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_claim__asof_3",
+      "slot": 3,
+      "slotOf": "reference_data.security_master.venue_symbol_claim"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_claim",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "base_asset",
+        "quote_asset",
+        "venue_symbol",
+        "instrument_id",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_claim__asof_4",
+      "slot": 4,
+      "slotOf": "reference_data.security_master.venue_symbol_claim"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_claim",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "base_asset",
+        "quote_asset",
+        "venue_symbol",
+        "instrument_id",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_claim__asof_5",
+      "slot": 5,
+      "slotOf": "reference_data.security_master.venue_symbol_claim"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_claim",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "base_asset",
+        "quote_asset",
+        "venue_symbol",
+        "instrument_id",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_claim__asof_6",
+      "slot": 6,
+      "slotOf": "reference_data.security_master.venue_symbol_claim"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_claim",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "base_asset",
+        "quote_asset",
+        "venue_symbol",
+        "instrument_id",
+        "tick_size",
+        "pair_decimals",
+        "lot_decimals",
+        "order_min",
+        "status",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_claim__asof_7",
+      "slot": 7,
+      "slotOf": "reference_data.security_master.venue_symbol_claim"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_held",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "venue_symbol",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_held__asof_0",
+      "slot": 0,
+      "slotOf": "reference_data.security_master.venue_symbol_held"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_held",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "venue_symbol",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_held__asof_1",
+      "slot": 1,
+      "slotOf": "reference_data.security_master.venue_symbol_held"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_held",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "venue_symbol",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_held__asof_2",
+      "slot": 2,
+      "slotOf": "reference_data.security_master.venue_symbol_held"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_held",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "venue_symbol",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_held__asof_3",
+      "slot": 3,
+      "slotOf": "reference_data.security_master.venue_symbol_held"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_held",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "venue_symbol",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_held__asof_4",
+      "slot": 4,
+      "slotOf": "reference_data.security_master.venue_symbol_held"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_held",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "venue_symbol",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_held__asof_5",
+      "slot": 5,
+      "slotOf": "reference_data.security_master.venue_symbol_held"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_held",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "venue_symbol",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_held__asof_6",
+      "slot": 6,
+      "slotOf": "reference_data.security_master.venue_symbol_held"
+    },
+    {
+      "base": "reference_data.security_master__base.venue_symbol_held",
+      "columns": [
+        "venue",
+        "pair_code",
+        "claimed_from",
+        "claimed_to",
+        "ws_name",
+        "venue_symbol",
+        "held_reason"
+      ],
+      "owner": "pub_security_master",
+      "relation": "reference_data.security_master.venue_symbol_held__asof_7",
+      "slot": 7,
+      "slotOf": "reference_data.security_master.venue_symbol_held"
+    }
+  ],
   "views": [
     {
       "base": "fx_reference.ecb_fx_rates__base.gold_eur_rates_daily",
