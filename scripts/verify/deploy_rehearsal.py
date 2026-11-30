@@ -778,7 +778,8 @@ def rehearse() -> int:
         second = make("deploy", f"RELEASE={other}", check=False)
         _, err = first.communicate()
         check("two deploys at once: the second refused at the lock (exit 2), the first exits 0",
-              code(second) == 2 and "another deploy holds" in second.stderr and code(subprocess.CompletedProcess([], 0, "", err)) == 0)
+              code(second) == 2 and "another deploy holds" in second.stderr and code(subprocess.CompletedProcess([], 0, "", err)) == 0,
+              f"second exit {code(second)}: {second.stderr.strip()[-300:]} | first: {err.strip()[-300:]}")
 
         # 9. the backup-set refusal (review M4) on a real table: restore, then rebuild while the table holds rows
         edit(EVENTS, "  - property: backup\n    value: rebuild", "  - property: backup\n    value: restore")
