@@ -11,7 +11,8 @@ platform/domains/<domain>/parsers/<parser>.py in the release, and write its rows
 
 A public-api connector fetches pages instead (fetch_api()): its url with {{ds}} rendered and its
 params added, then by pagination `none` (that one page), `next-link` (the rel="next" target of each
-page's Link header) or `page` (params plus page=1, 2, ... until a page's `records` field is empty),
+page's Link header) or `page` (params plus page=1, 2, ... until a page holds no records at
+`records`, a member name or a JSON pointer: has_records()),
 at most maxPages pages, a page beyond that failing the run, and minIntervalS seconds after each page
 before the next is asked for. Every request is download()'s, under the guard below, and the run's
 pages share the 64 MiB cap. The spool then holds raw.<n>.json, the bytes as they arrived, for each
@@ -43,7 +44,8 @@ Exits (phase-001-interfaces.md, the fetch container's table):
   30  parse failed: raw.<ext> and fetch.json kept, no rows.jsonl and no audits.json
   1   anything else is a task error: an unreachable publisher, an HTTP error, the deadline, a
       spool entry that already exists (never overwritten), a bad argument, more pages than
-      maxPages, a `page` page with no records field
+      maxPages, a `page` page whose records cannot be reached (not JSON, or the pointer broken
+      before its last token)
 
 The guard, on the source URL and on each of at most five redirects, followed by hand: https on
 port 443, no userinfo, no control character; the host, IDNA-normalised, exactly one of
@@ -97,6 +99,7 @@ CONTROL = re.compile(r"[\x00-\x20\x7f]")
 PROXY_VARS = {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}
 PAGINATION = {"none", "next-link", "page"}
 LINK = re.compile(r"<([^>]*)>([^<]*)")  # an RFC 8288 Link header's target and its parameters
+ARRAY_INDEX = re.compile(r"0|[1-9][0-9]*")  # RFC 6901's array-index: no sign, no leading zero, never "-"
 
 
 class Refused(Exception):
@@ -283,12 +286,38 @@ def next_link(header: str | None) -> str | None:
     return None
 
 
-def has_records(data: bytes, field: str) -> bool:
-    """Whether a page holds records in `field`; `page` pagination stops at the first that holds none."""
+def has_records(data: bytes, records: str) -> bool:
+    """Whether a `page` page holds records at `records` (I-10, 2026-11-30): a member name, or,
+    beginning with /, an RFC 6901 pointer (/1: an array page's second element). A non-empty array
+    or object does, so the next page is asked for; [], {} or null, or a last token that the
+    container every earlier token reached does not have, does not, and the run stops at this page.
+    Failed when the page is not JSON, an earlier token does not resolve, or the value is a scalar.
+
+    ponytail: an error body lacking the last member stops the run as an empty page would; the
+    product's completeness audit against the publisher's count is what catches it (I-10)."""
+    tokens = [records]
+    if records.startswith("/"):
+        if re.search(r"~(?![01])", records):
+            raise Failed(f"records {records!r} is not an RFC 6901 pointer")
+        tokens = [t.replace("~1", "/").replace("~0", "~") for t in records.split("/")[1:]]
+    unreachable = Failed(f"a page is not JSON with records at {records!r}")
     try:
-        return bool(json.loads(data)[field])
-    except (ValueError, RecursionError, LookupError, TypeError):
-        raise Failed(f"a page is not a JSON object with field {field!r}") from None
+        value = json.loads(data)
+    except (ValueError, RecursionError):
+        raise unreachable from None
+    for i, token in enumerate(tokens):
+        if isinstance(value, list) and ARRAY_INDEX.fullmatch(token):
+            token = int(token)
+        elif not isinstance(value, dict):  # a scalar, or an array and a token that is no index
+            raise unreachable
+        if token not in (value if isinstance(value, dict) else range(len(value))):
+            if i == len(tokens) - 1:
+                return False
+            raise unreachable
+        value = value[token]
+    if value is not None and not isinstance(value, (list, dict)):
+        raise unreachable
+    return bool(value)
 
 
 def fetch_api(connector: dict, ds: str, tmp: Path, before: list[dict]) -> dict:

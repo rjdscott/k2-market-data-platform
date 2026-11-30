@@ -16,6 +16,10 @@ capture, which partition holds them may not.
 
 Prints one line: frames produced, how many are stream = trade, and what Spark's Kafka source reads
 back from the topic. Synthetic data only.
+
+A fixture whose lines are {"key": <text> | null, "value": <the value's bytes in hex> | null} is a JSON
+product's instead (I-3, 2026-11-30: kafka-path.sh group j): each value produced as its bytes, no
+header, no registry asked; null a null value, and any bytes, so a value that is not UTF-8 too.
 """
 
 from __future__ import annotations
@@ -56,22 +60,55 @@ def frames(path: str) -> list[tuple]:
     return out
 
 
-def main(path: str, topic: str) -> None:
+def values(path: str) -> list[tuple] | None:
+    """`[(key, value)]` as bytes or None, when the fixture's lines are a JSON product's; None when
+    they are capture's (`recv_ts_ns`, `payload`). A file mixing the two fails on its first odd line."""
+    with open(path) as f:
+        lines = [json.loads(x) for x in f if x.strip()]
+    if not lines or "payload" in lines[0]:
+        return None
+    return [(None if d["key"] is None else d["key"].encode(), None if d["value"] is None else bytes.fromhex(d["value"]))
+            for d in lines]
+
+
+def session():
     from pyspark.sql import SparkSession
+
+    spark = (SparkSession.builder.appName("throwaway-kafka-seed").master("local[1]")
+             .config("spark.driver.memory", "512m").config("spark.ui.enabled", "false").getOrCreate())
+    spark.sparkContext.setLogLevel("WARN")
+    return spark
+
+
+def seed_json(rows: list[tuple], topic: str, brokers: str) -> None:
+    from pyspark.sql import functions as F
+
+    spark = session()
+    (spark.createDataFrame(rows, "key binary, value binary").write.format("kafka")
+     .option("kafka.bootstrap.servers", brokers).option("kafka.acks", "all").option("topic", topic).save())
+    back = (spark.read.format("kafka").option("kafka.bootstrap.servers", brokers).option("subscribe", topic)
+            .option("startingOffsets", "earliest").option("endingOffsets", "latest").load())
+    print(f"kafka-seed: {len(rows)} JSON values produced to {topic} unframed, {sum(v is None for _, v in rows)} of them "
+          f"null; Spark's Kafka source reads back {back.count()}, {back.where(F.col('value').isNull()).count()} null")
+    spark.stop()
+
+
+def main(path: str, topic: str) -> None:
     from pyspark.sql import functions as F
     from pyspark.sql.avro.functions import to_avro
     from pyspark.sql.types import BinaryType, LongType, StringType, StructField, StructType
 
     brokers = os.environ.get("K2_BROKERS", "redpanda:9092")
+    unframed = values(path)
+    if unframed is not None:
+        return seed_json(unframed, topic, brokers)
     registry = os.environ.get("K2_SCHEMA_REGISTRY_URL", "http://redpanda:8081")
     with urllib.request.urlopen(f"{registry}/subjects/{topic}-value/versions/latest", timeout=10) as r:
         latest = json.load(r)
     header = bytearray(struct.pack(">bi", 0, latest["id"]))
 
     rows = frames(path)
-    spark = (SparkSession.builder.appName("throwaway-kafka-seed").master("local[1]")
-             .config("spark.driver.memory", "512m").config("spark.ui.enabled", "false").getOrCreate())
-    spark.sparkContext.setLogLevel("WARN")
+    spark = session()
     schema = StructType([
         StructField("exchange", StringType(), False), StructField("stream", StringType(), False),
         StructField("symbol", StringType(), True), StructField("recv_ts_ns", LongType(), False),

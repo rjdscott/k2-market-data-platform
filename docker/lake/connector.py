@@ -841,7 +841,8 @@ def shells(spark, pipeline: dict) -> tuple:
     if pipeline["connector"]["kind"] == "kafka":
         import kafka
 
-        return kafka.SparkKafka(spark, pipeline["connector"]), kafka.SparkLanding(spark, pipeline["connector"]["registry"])
+        # a JSON product has no registry (I-3), and its tasks never ask one
+        return kafka.SparkKafka(spark, pipeline["connector"]), kafka.SparkLanding(spark, pipeline["connector"].get("registry"))
     return Landing(), SparkLake(spark)
 
 

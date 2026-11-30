@@ -10,7 +10,7 @@
 # from services/capture-rust/tests/fixtures/synthetic-kraken-20s.jsonl (1185 frames, 3 trades),
 # and its 20 heartbeat lines alone for a batch of control frames.
 #
-#   bash scripts/verify/kafka-path.sh <release dir> [a|b|c|d]   # KEEP=1 keeps the scratch directory
+#   bash scripts/verify/kafka-path.sh <release dir> [a|b|c|d|j]   # KEEP=1 keeps the scratch directory
 #
 # <release dir> is the one run-path.sh takes (rp_start's checks); the lake runs on the fixture's
 # release. A kill is the driver SIGKILLed inside the task by scripts/lib/kafka_path_probe.py's
@@ -91,6 +91,21 @@
 #   7 canonical-trades and candles then build and change nothing
 #   8 each rebuild that placed its lock held it while its build ran (what the DAG's resolve reads)
 #     and released it, and paused and unpaused its DAG
+# group j (W0-2, B1-J3): a JSON product (I-3, 2026-11-30: no framing, no registry, no filter), B1-J1's
+# fixture platform/k2gen/tests/fixtures/kafka-json-fixture/ in place of the Avro one, its records
+# synthetic JSON values (scripts/lib/kafka_seed.py's JSON lines, made below at run time, never committed)
+#   1 one load lands every seeded record (each partition contiguous) and stages every one, 0 skipped;
+#     bronze's columns I-3's, each payload the record's bytes as text; the frozen k2.* keys, the
+#     landing's end offsets the topic's, bronze's k2.kafka-skipped all zero
+#   2 audit writes three passed rows; publish moves main
+#   3 a second run with no new records commits nothing
+#   4 a load killed after its landing commit: the next run stages that range and its own, each
+#     record once, no hole, through-offsets = landing end offsets
+#   5 a load killed before its landing commit leaves the landing unchanged; the next lands once
+#   6 a value that is not UTF-8, a JSON array, a scalar and a null value: every one staged (payload
+#     null for the first and the last), parses failing each by partition and offset with no payload
+#     character; audit and publish exit 3, main not moved
+#   the tasks' wall times (INFO): W0-2's Spark seconds per task of an hourly JSON product
 # Spark task wall times go to <rp>/times and are printed as INFO lines.
 #
 # One container job (run-path-lib.sh's guards); a killed run leaves the lake to
@@ -99,27 +114,33 @@ set -uo pipefail
 # shellcheck source=scripts/lib/run-path-lib.sh
 . "$(dirname "$0")/../lib/run-path-lib.sh"
 GROUP=${2:-a}
-case $GROUP in a) N=12 ;; b) N=6 ;; c) N=6 ;; d) N=8 ;; *) echo "kafka-path: no group $GROUP (a, b, c or d)" >&2; exit 2 ;; esac
+case $GROUP in a) N=12 ;; b) N=6 ;; c) N=6 ;; d) N=8 ;; j) N=6 ;; *) echo "kafka-path: no group $GROUP (a, b, c, d or j)" >&2; exit 2 ;; esac
 rp_start kafka-path "${1:-}" "$N"
 FX=platform/k2gen/tests/fixtures/kafka-fixture
 KF=market-capture.kafka-fixture DAG=kafka_fixture
+if [ "$GROUP" = j ]; then  # B1-J1's fixture: <its domain>.kafka-json-fixture, envelope.format json
+  FX=platform/k2gen/tests/fixtures/kafka-json-fixture
+  KF=$(sed -n 's/^id: *//p' "$FX/kafka-json-fixture/product.odps.yaml") DAG=kafka_json_fixture
+  [ "${KF#*.}" = kafka-json-fixture ] || die "the JSON fixture's id is $KF, not <domain>.kafka-json-fixture"
+fi
+FXP=${FX##*/} FXD=${KF%%.*}  # the product's directory and its domain
 PROBE=scripts/lib/kafka_path_probe.py
 # The fixture's own topic, as its product declares it: one product reads each topic
-# (connectors.topic-claimed-twice), so it never reads a capture topic. Declared under market-capture
-# in the scratch clone's contracts/domains.yaml only, and the throwaway's Redpanda creates and seeds it.
-KTOPIC=$(sed -n 's/^ *topic: *//p' "$FX/kafka-fixture/product.odps.yaml")
+# (connectors.topic-claimed-twice), so it never reads a capture topic. Declared under the fixture's
+# domain in the scratch clone's contracts/domains.yaml only, and the throwaway's Redpanda creates and seeds it.
+KTOPIC=$(sed -n 's/^ *topic: *//p' "$FX/$FXP/product.odps.yaml")
 [[ "$KTOPIC" =~ ^[A-Za-z0-9._-]+$ ]] || die "the fixture product declares no one topic ($KTOPIC)"
 rp_fail_release "$(cat <<PY
 import re, shutil, sys
 from pathlib import Path
 clone, fx = Path(sys.argv[1]), Path("$REPO/$FX")
-shutil.copytree(fx / "kafka-fixture", clone / "contracts/market-capture/kafka-fixture")
+shutil.copytree(fx / "$FXP", clone / "contracts/$FXD/$FXP")
 with open(clone / "tests/access/expectations.yaml", "a") as f:
     f.write((fx / "expectations.yaml").read_text())
 domains = clone / "contracts/domains.yaml"
 text = domains.read_text()
-m = re.search(r"^  market-capture:\n(?:    .*\n|\n)*?    topics:\n", text, re.M)  # its topics list, inside its block
-assert m and "$KTOPIC" not in text, "contracts/domains.yaml: no topics list under market-capture"
+m = re.search(r"^  $FXD:\n(?:    .*\n|\n)*?    topics:\n", text, re.M)  # its topics list, inside its block
+assert m and "$KTOPIC" not in text, "contracts/domains.yaml: no topics list under $FXD"
 domains.write_text(text[:m.end()] + "      - $KTOPIC  # kafka-path.sh's fixture, this clone only\n" + text[m.end():])
 PY
 )" kf
@@ -206,6 +227,32 @@ if [ "$GROUP" = d ]; then
   rb kt "$ID" "$KT"; FP=$KT facts d4; probe chain-state d4              # 5, 6
   build "$ID" "$CT" ct-4; build "$ID" "$CA" ca-4; probe chain-state d5  # 7
   timings; claims rebuild-ct rebuild-candles rebuild-fail rebuild-locked rebuild-replace rebuild-restage rebuild-downstream rebuild-holds
+  finish
+fi
+
+if [ "$GROUP" = j ]; then
+  python3 - "$W" <<'PYJ' || die "the JSON values could not be made"
+# Synthetic events, never committed: kafka_seed.py's JSON lines, {"key", "value": the bytes in hex}
+import json, sys
+w = sys.argv[1]
+def event(i):  # one JSON object of UTF-8 text, non-ASCII included
+    return json.dumps({"queryId": f"synthetic-{i:04d}", "state": "FINISHED", "n": i, "note": "caf\u00e9 \u2603"},
+                      ensure_ascii=False).encode()
+def lines(rows):
+    return "".join(json.dumps({"key": k, "value": None if v is None else v.hex()}) + "\n" for k, v in rows)
+for n, (lo, hi) in enumerate(((0, 40), (40, 55), (55, 70), (70, 85)), 1):
+    open(f"{w}/json-{n}.jsonl", "w").write(lines((f"k{i % 7}", event(i)) for i in range(lo, hi)))
+bad = [b'\xff{"n": 1}', b'[{"n": 2}]', b'"scalar"', None]  # kafka_path_probe.JSON_BAD of them
+open(f"{w}/json-bad.jsonl", "w").write(lines((f"bad-{i}", v) for i, v in enumerate(bad)))
+PYJ
+  seed "$W/json-1.jsonl"; run j1; facts j1                      # 1, 2
+  run j2; facts j2                                              # 3
+  seed "$W/json-2.jsonl"; kkill after j3; facts j3              # 4
+  seed "$W/json-3.jsonl"; run j4; facts j4
+  seed "$W/json-4.jsonl"; kkill before j5; facts j5             # 5
+  run j6; facts j6
+  seed "$W/json-bad.jsonl"; run j7; facts j7                    # 6
+  timings; claims json-land json-publish json-idle json-kill-after json-kill-before json-bad
   finish
 fi
 

@@ -84,26 +84,36 @@ def facts(release: str, product: str) -> dict:
                              "ORDER BY kafka_partition, kafka_offset")
             return out
 
-        envelope = ("schema_id", "exchange", "stream", "symbol", "recv_ts_ns", "conn_id", "conn_msg_seq")
-        rows = {ref: q(f"SELECT kafka_partition, kafka_offset, {', '.join(envelope)}, hex(payload) FROM {bronze} "
-                       f"VERSION AS OF {int(sid)} ORDER BY kafka_partition, kafka_offset")
+        # I-3: a JSON product has no registry and stages every record, so its "trades" are every
+        # record's key and bronze's rows its payload; the values are kept to compare (group j)
+        unframed = (c.get("envelope") or {}).get("format") == "json"
+        envelope = () if unframed else ("schema_id", "exchange", "stream", "symbol", "recv_ts_ns", "conn_id", "conn_msg_seq")
+        selected = ", ".join(["kafka_partition", "kafka_offset", *envelope, "hex(payload)"])
+        rows = {ref: q(f"SELECT {selected} FROM {bronze} VERSION AS OF {int(sid)} ORDER BY kafka_partition, kafka_offset")
                 for ref, sid in dict(q(f"SELECT name, snapshot_id FROM {bronze}.refs")).items()}
-        with urllib.request.urlopen(f"{c['registry']}/subjects/{c['topic']}-value/versions/latest", timeout=10) as r:
-            registered = json.load(r)["id"]
+        registered = values = None
+        if not unframed:
+            with urllib.request.urlopen(f"{c['registry']}/subjects/{c['topic']}-value/versions/latest", timeout=10) as r:
+                registered = json.load(r)["id"]
         earliest, latest, _ = broker_offsets(spark, [c["topic"]], brokers=c["brokers"])
         topic = (spark.read.format("kafka").option("kafka.bootstrap.servers", c["brokers"])
                  .option("subscribe", c["topic"]).option("startingOffsets", "earliest")
                  .option("endingOffsets", "latest").load()
                  .withColumn("sid", F.expr(wire.schema_id_guarded_expr("value"))))
-        trades = []
-        for (sid,) in topic.select("sid").where("sid IS NOT NULL").distinct().collect():
-            schema = fetch_schema(sid, c["registry"])
-            decoded = (topic.where(F.col("sid") == sid)
-                       .withColumn("e", from_avro(F.expr(wire.body_expr("value")), schema, {"mode": "PERMISSIVE"})))
-            trades += [list(r) for r in decoded.where(F.col("e.stream") == "trade").select("partition", "offset").collect()]
+        if unframed:
+            seen = topic.select("partition", "offset", F.hex("value")).collect()
+            trades, values = [[p, o] for p, o, _ in seen], {f"{p}/{o}": v for p, o, v in seen}
+        else:
+            trades = []
+            for (sid,) in topic.select("sid").where("sid IS NOT NULL").distinct().collect():
+                schema = fetch_schema(sid, c["registry"])
+                decoded = (topic.where(F.col("sid") == sid)
+                           .withColumn("e", from_avro(F.expr(wire.body_expr("value")), schema, {"mode": "PERMISSIVE"})))
+                trades += [list(r) for r in decoded.where(F.col("e.stream") == "trade").select("partition", "offset").collect()]
         names = sorted(n for n in os.environ if n.startswith(("K2_", "AWS_", "MINIO_")) and "KEY" in n)
         return {
-            "topic": {"earliest": earliest, "latest": latest, "frames": topic.count(), "trades": sorted(trades)},
+            "topic": {"earliest": earliest, "latest": latest, "frames": topic.count(), "trades": sorted(trades),
+                      **({"values": values} if unframed else {})},
             "landing": table(landing), "bronze": {**table(bronze), "rows": rows, "registered": registered,
                                                   "columns": [[x.name, x.dataType.simpleString()]
                                                               for x in spark.table(bronze).schema]},
@@ -902,7 +912,133 @@ def claim(name: str, rp: Path) -> bool:
                    f"k2runs.offset_gaps reads {gaps[0]['partitions'] if gaps else '?'}, reason {r.get('reason')!r}")
     if name.startswith("rebuild-"):
         return rebuild_claim(name.removeprefix("rebuild-"), rp)
+    if name.startswith("json-"):
+        return json_claim(name.removeprefix("json-"), rp)
     raise SystemExit(f"kafka_path_probe.py: no claim {name}")
+
+
+# --- group j (W0-2): a JSON product (I-3) on B1-J1's fixture, its records kafka_seed.py's JSON values ---
+
+JSON_COLUMNS = [["kafka_partition", "int"], ["kafka_offset", "bigint"], ["kafka_timestamp", "timestamp"],
+                ["payload", "string"], ["batch_id", "string"], ["landed_at", "timestamp"], ["run_id", "string"],
+                ["release_id", "string"]]  # I-3's bronze, in order: no schema_id, no decoded column
+JSON_BAD = 4  # kafka-path.sh's json-bad.jsonl: a value that is not UTF-8, a JSON array, a scalar, a null value
+
+
+def as_text(value_hex: str | None) -> str | None:
+    """What bronze's payload must be, in Spark's hex, for a record value in Spark's hex: the same
+    bytes when they are valid UTF-8, else null (I-3)."""
+    if value_hex is None:
+        return None
+    try:
+        bytes.fromhex(value_hex).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return value_hex
+
+
+def payload_problems(f: dict, ref: str = "main") -> list:
+    """Each bronze row at `ref` whose payload is not its record's value as text; sizes only."""
+    values, bad = f["topic"]["values"], []
+    for p, o, got in f["bronze"]["rows"].get(ref, []):
+        want = as_text(values.get(f"{p}/{o}"))
+        if got != want:
+            bad.append(f"{p}/{o}: payload {'null' if got is None else f'{len(got) // 2} bytes'}, want "
+                       f"{'null' if want is None else f'{len(want) // 2} bytes'}")
+    return bad[:5] + ([f"{len(bad) - 5} more"] if len(bad) > 5 else [])
+
+
+def json_claim(name: str, rp: Path) -> bool:
+    def exits(run):
+        return [rc(rp, f"{run}.{t}") for t in ("load", "audit", "publish")]
+
+    def checks_of(f, label):  # the audit_checks rows of the batch whose task printed <label>.out
+        return [c for c in f["checks"] if c[0] == result(rp, label).get("batchId")]
+
+    if name == "land":  # j1
+        f, r = load_json(rp, "facts-j1.json"), result(rp, "j1.load")
+        la, b = connector_snapshots(f["landing"]), connector_snapshots(f["bronze"])
+        bad = every_frame_once(f) + bronze_is_trades(f) + payload_problems(f)
+        if f["bronze"]["columns"] != JSON_COLUMNS:
+            bad.append(f"bronze columns {f['bronze']['columns']}")
+        if len(la) != 1 or k2_keys(la[0][4]) != LANDING_KEYS or offsets_of(la[0][4]) != topic_ends(f):
+            bad.append(f"landing connector commits {[(sorted(k2_keys(s[4])), s[4].get('k2.kafka-offsets')) for s in la]}")
+        if len(b) != 1 or k2_keys(b[0][4]) != BRONZE_KEYS or any(
+                n for parts in json.loads(b[0][4]["k2.kafka-skipped"]).values() for n in parts.values()):
+            bad.append(f"bronze connector commits {[(sorted(k2_keys(s[4])), s[4].get('k2.kafka-skipped')) for s in b]}")
+        if (r.get("landed"), r.get("rows"), r.get("skipped")) != (f["topic"]["frames"], f["topic"]["frames"], 0) \
+                or exits("j1") != ["0"] * 3:
+            bad.append(f"j1 exits {exits('j1')}: landed {r.get('landed')}, staged {r.get('rows')}, skipped "
+                       f"{r.get('skipped')}, topic {f['topic']['frames']}")
+        return say(1, "a JSON product's load lands every seeded record and stages every one as its text", bad,
+                   f"{r.get('landed')} records landed, every partition contiguous; {r.get('rows')} staged, 0 skipped; "
+                   "bronze's columns I-3's; each payload the record's bytes as text; the landing commit carries "
+                   f"{sorted(LANDING_KEYS)}, end offsets the topic's; bronze's k2.kafka-skipped all zero")
+    if name == "publish":  # j1
+        f, pub = load_json(rp, "facts-j1.json"), result(rp, "j1.publish")
+        rows, bad = checks_of(f, "j1.audit"), []
+        if sorted((c[2], c[3]) for c in rows) != [("accounting", True), ("keys_unique", True), ("parses", True)]:
+            bad.append(f"audit_checks rows {[(c[2], c[3], c[4]) for c in rows]}")
+        if pub.get("snapshotAfter") != f["bronze"]["refs"].get("main") or pub.get("snapshotAfter") == pub.get("snapshotBefore"):
+            bad.append(f"publish moved main {pub.get('snapshotBefore')} -> {pub.get('snapshotAfter')}, main now "
+                       f"{f['bronze']['refs'].get('main')}")
+        return say(2, "the JSON batch's audit writes three passed rows and publish moves main", bad,
+                   f"accounting, parses, keys_unique passed; main {pub.get('snapshotBefore')} -> {pub.get('snapshotAfter')}",
+                   [f"j1 {c[2]}: {c[4]}" for c in rows])
+    if name == "idle":  # j2
+        f1, f = load_json(rp, "facts-j1.json"), load_json(rp, "facts-j2.json")
+        bad = [] if exits("j2") == ["0"] * 3 else [f"j2 exits {exits('j2')}"]
+        for t in ("landing", "bronze"):
+            if [s[0] for s in f[t]["snapshots"]] != [s[0] for s in f1[t]["snapshots"]] or f[t]["main"] != f1[t]["main"]:
+                bad.append(f"{t} gained a snapshot or a row")
+        return say(3, "a JSON run with no new records commits nothing", bad,
+                   "load, audit, publish exit 0; no landing or bronze snapshot, no row")
+    if name == "kill-after":  # j3, j4
+        f2, f3, f = (load_json(rp, f"facts-{x}.json") for x in ("j2", "j3", "j4"))
+        bad = [] if rc(rp, "j3.kill") == "137" else [f"the killed load exited {rc(rp, 'j3.kill')}, not 137"]
+        if len(connector_snapshots(f3["landing"])) != len(connector_snapshots(f2["landing"])) + 1:
+            bad.append("the killed load made no landing commit")
+        if f3["bronze"]["snapshots"] != f2["bronze"]["snapshots"]:
+            bad.append("the killed load staged something")
+        if exits("j4") != ["0"] * 3:
+            bad.append(f"j4 exits {exits('j4')}")
+        bad += every_frame_once(f) + bronze_is_trades(f) + through_is_landing(f) + payload_problems(f)
+        r = result(rp, "j4.load")
+        return say(4, "a JSON load killed after its landing commit: the next run stages that range and its own", bad,
+                   f"j3 killed (exit 137), its landing commit made, bronze unchanged; j4 landed {r.get('landed')} and "
+                   f"staged {r.get('rows')}: bronze main = every record once, each its text; through-offsets = landing ends")
+    if name == "kill-before":  # j5, j6
+        f4, f5, f = (load_json(rp, f"facts-{x}.json") for x in ("j4", "j5", "j6"))
+        bad = [] if rc(rp, "j5.kill") == "137" else [f"the killed load exited {rc(rp, 'j5.kill')}, not 137"]
+        if f5["landing"]["snapshots"] != f4["landing"]["snapshots"] or f5["landing"]["main"] != f4["landing"]["main"]:
+            bad.append("the landing changed under a load killed before its commit")
+        if len(connector_snapshots(f["landing"])) != len(connector_snapshots(f4["landing"])) + 1 or exits("j6") != ["0"] * 3:
+            bad.append(f"j6 did not land in one commit, or exits {exits('j6')}")
+        bad += every_frame_once(f) + bronze_is_trades(f) + through_is_landing(f) + payload_problems(f)
+        return say(5, "a JSON load killed before its landing commit leaves the landing unchanged; the next lands once",
+                   bad, f"j5 killed (exit 137), the landing as before; j6 landed {result(rp, 'j6.load').get('landed')} "
+                   "in one commit: every record once on bronze main")
+    if name == "bad":  # j7
+        f6, f, r = load_json(rp, "facts-j6.json"), load_json(rp, "facts-j7.json"), result(rp, "j7.load")
+        [topic] = f["topic"]["latest"]
+        new = sorted(k for k in f["topic"]["values"] if k not in f6["topic"]["values"])
+        parses = [c for c in checks_of(f, "j7.audit") if c[2] == "parses"]
+        detail, bad = (parses[-1][4] or "") if parses else "", []
+        if len(new) != JSON_BAD or (r.get("rows"), r.get("skipped")) != (JSON_BAD, 0):
+            bad.append(f"{len(new)} new records, staged {r.get('rows')}, skipped {r.get('skipped')}; want {JSON_BAD}, 0")
+        if exits("j7") != ["0", "3", "3"] or f["bronze"]["refs"].get("main") != f6["bronze"]["refs"].get("main"):
+            bad.append(f"j7 exits {exits('j7')}, main {f6['bronze']['refs'].get('main')} -> {f['bronze']['refs'].get('main')}")
+        if not parses or parses[-1][3] or not detail.startswith(f"{JSON_BAD} of {JSON_BAD} frames do not parse"):
+            bad.append(f"parses rows {parses}")
+        bad += [f"parses does not name {k}" for k in new if f"{topic}/{k.replace('/', ' offset ')}: " not in detail]
+        seeded = [bytes.fromhex(v).decode("utf-8", "ignore") for k, v in f["topic"]["values"].items() if k in new and v]
+        bad += [f"parses quotes {len(t)} characters of a payload" for t in seeded if len(t) > 2 and t in detail]
+        bad += payload_problems(f, "audit")
+        return say(6, "a value that is not UTF-8, an array, a scalar and a null value: staged, each failing parses by "
+                   "partition and offset alone", bad, f"j7 staged {r.get('rows')} of {len(new)}, null payload for the "
+                   "value that is not UTF-8 and the null value; audit exit 3, publish exit 3, main not moved; no "
+                   "payload character in the detail", [f"j7 parses: {detail}"])
+    raise SystemExit(f"kafka_path_probe.py: no claim json-{name}")
 
 
 # group d's claims: chain-<label>.json (run_path_probe.py chain-state, each table as its builder),
