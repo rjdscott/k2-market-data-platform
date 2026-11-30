@@ -1192,6 +1192,43 @@ audits JSON values, a non-UTF-8 value, a JSON array, a scalar and a null value, 
 failing `parses`; `kafka-path.sh` group `j` (B1-J3, W0-2) lands, stages, audits and publishes once,
 killed before and after the landing commit.
 
+**Note of 2026-11-30: set aside, not failed (B1-J4, the owner's decision).** For the two governance
+telemetry products alone. Anything on the internal network can write their topics (Redpanda has no
+ACLs) and the topics keep 48 hours, so under `parses` above one record that is not a JSON object
+blocks every later load until an operator clears it, and the topic drops what waited behind it.
+
+- **The contract:** `onMalformed` on the kafka connector (`k2-v2.schema.json#/$defs/kafkaConnector`),
+  copied into `pipeline.json` as declared. `fail`, the default when absent, is everything above.
+  `set-aside` is refused on `avro-confluent` by the schema (`const: fail` there) and outside domain
+  `governance` by `connectors.set-aside-outside-governance`.
+- **Malformed** is `kafka.malformed(value)`: a null value, bytes that are not UTF-8, text that is not
+  RFC 8259 JSON, or JSON that is not an object. Nothing else is ever set aside: a payload bronze
+  holds other than its value, a hole, a repeat and a well-formed record left out all fail as above.
+- **Land:** unchanged. The landing holds every record, malformed ones included: the evidence.
+- **Stage:** the driver reads the range's values at the stage's landing snapshot and names each
+  malformed record by the same Python check `parses` uses. Those are left out of bronze and counted
+  as skipped (`k2.kafka-skipped`), so the through-offsets move past them as past a filtered frame:
+  no hole, no reread, and the same resume after a kill before or after the landing commit. The
+  load's result gains `setAside`, the count (absent for every other product), which `record`
+  writes into the load row's `detail` as it writes the whole result.
+- **Audit:** the same three checks under the same names. `accounting` and `keys_unique` as above.
+  `parses` reads every landing record of the range left-joined to bronze: a staged one passes as
+  above; one not staged passes only when malformed, else `a well-formed record was not staged`.
+  A passed row then reads `<n> frames parse; <k> set aside, landed and not staged:
+  <topic>/<partition> offset <offset>: <reason>; ...`, at most `LISTED` named, then a count, facts
+  only: the batch's `audit_checks` rows are the durable record.
+- **The alert:** no per-product series carries a load's result ("Per-product alerts" above).
+  `record`, after its rows and the lineage, fails as a task when load's result has `setAside`
+  above 0, so `AirflowTaskFailed` fires on `<dag>.record`; `record` is a teardown, so the run's
+  state is unchanged, as with I-4's undelivered lineage.
+- **Silver** is unchanged: a set-aside record never reaches bronze, and before this note it never
+  published either (it blocked). So `run_event`'s `unlisted_events_zero` and
+  `conflicting_events_zero` still count bronze's JSON objects only.
+- **Proofs:** `tests/test_lake_kafka.py`'s set-aside tests, the Avro pin unchanged;
+  `test_checks_connectors.py` and `test_emit_pipeline.py` (`make test-k2gen`);
+  `docker/airflow/tests/test_factory.py`'s `SetAside` (`make test-airflow`); `kafka-path.sh` group
+  `j` claims 7 to 10, on `governance.lineage-events` (a container job).
+
 ## Lineage, 2026-11-30 (phases 006 and 007, step I-4)
 
 Frozen for B1-C1 to B1-C3, B1-L1 to B1-L10, B1-O1 and B1-O2, W2-1, W2-2 and W2-5b, from D4 and the
