@@ -144,5 +144,5 @@ def test_the_contracts_give_every_domain_its_fence_and_each_mart_its_product(tmp
     mart = next(iter(MARTS))
     product.write_text(yaml.safe_dump({"marts": [{"table": mart, "grain": MARTS[mart]["grain"], "reads": MARTS[mart]["reads"]}]}))
     fences, marts = contracts(tmp_path)
-    assert {"market_analytics", "reference_data", "market_capture", "fx_reference", "governance"} == fences
+    assert {"market_analytics", "reference_data", "market_capture", "fx_reference", "governance", "macro_economy"} == fences
     assert marts == {mart: {"table": mart, **MARTS[mart], "product": "contracts/market-analytics/candles/product.yaml"}}
