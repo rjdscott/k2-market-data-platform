@@ -486,6 +486,76 @@ class Record(unittest.TestCase):
             task("station_readings", "record").execute(ctx(TI({("resolve", "return_value"): None})))
 
 
+class Facets(unittest.TestCase):
+    """B1-L3: each data task's datasets by I-4's naming, as the provider's OperatorLineage, from what its
+    execute saw; a facet that never raises."""
+
+    DOC = golden_json(f"{RP}/compiled/products/sensor-net.station-readings/pipeline.json")
+
+    def test_each_data_task_names_its_datasets(self):
+        t = factory.TRINO
+        self.assertEqual(factory.datasets("fetch", None, self.DOC, "2026-11-27"),
+                         ([("https://data.example.org", "/readings/2026-11-27.csv")], []))
+        api = {"connector": {"url": "https://API.example.org/pairs?since={{ds}}"}}
+        self.assertEqual(factory.datasets("fetch", None, api, "2026-11-27"), ([("https://api.example.org", "/pairs")], []))
+        self.assertEqual(factory.datasets("fetch", None, {"connector": {"url": "http://plain.example.org/x"}}, "d"), ([], []))
+        self.assertEqual(factory.datasets("build", {"exit": 0, "expire": [{"table": "x.y.z"}]}, self.DOC, None),
+                         ([], [(t, "sensor_net_build.station_readings__base.silver_readings")]))
+        load = {"exit": 0, "landing": "lake.trade_feed.landing", "table": "lake.trade_feed.bronze_trade",
+                "offsetGaps": [{"topic": "example.trades", "partition": 3}], "objectKey": "s3://k2-landing/a/b.csv"}
+        self.assertEqual(factory.datasets("load", load, None, None),
+                         ([], [(t, "lake.trade_feed.landing"), (t, "lake.trade_feed.bronze_trade")]))
+        audit = {"exit": 3, "table": "lake.station_readings.bronze_readings", "failed": ["parses"]}
+        self.assertEqual(factory.datasets("audit", audit, None, None), ([(t, "lake.station_readings.bronze_readings")], []))
+        expire = {"exit": 0, "expired": [{"table": "a_build.b__base.c", "ids": [1]}, {"table": "a_build.b__base.c"},
+                                         {"table": "a_build.b__base.d"}]}
+        self.assertEqual(factory.datasets("expire", expire, None, None), ([], [(t, "a_build.b__base.c"), (t, "a_build.b__base.d")]))
+        maintain = {"exit": 0, "checks": [{"check": "offset_continuity", "table": "lake.k.landing"}], "maintaining": {"product": "p.q"}}
+        self.assertEqual(factory.datasets("maintain", maintain, None, None), ([], [(t, "lake.k.landing")]))
+        for odd in (None, [], "lake.a.b", {"table": 7}, {"table": "s3://k2-landing/x"}, {"table": "two.parts"},
+                    {"table": "Lake.A.B"}, {"landing": "lake.a.b;drop"}):
+            with self.subTest(result=odd):
+                self.assertEqual(factory.datasets("publish", odd, None, None), ([], []))
+
+    def test_the_facet_methods_give_the_providers_lineage_from_what_execute_saw(self):
+        from airflow.providers.common.compat.openlineage.facet import Dataset
+        from airflow.providers.openlineage.extractors import OperatorLineage
+        from airflow.providers.openlineage.extractors.base import DefaultExtractor
+
+        publish = task("station_readings", "publish")
+        with Docker(lines=['{"exit": 0, "task": "publish", "table": "lake.station_readings.bronze_readings"}']):
+            publish.execute(ctx(TI()))
+        want = OperatorLineage(outputs=[Dataset(namespace=factory.TRINO, name="lake.station_readings.bronze_readings")])
+        self.assertEqual(publish.get_openlineage_facets_on_complete(None), want)
+        self.assertEqual(publish.get_openlineage_facets_on_failure(None), want)
+        self.assertEqual(DefaultExtractor(publish).extract_on_complete(None), want)  # the provider's own call
+        fetch = task("station_readings", "fetch")
+        with Docker():
+            fetch.execute(ctx(TI()))
+        self.assertEqual(fetch.get_openlineage_facets_on_complete(None),
+                         OperatorLineage(inputs=[Dataset(namespace="https://data.example.org", name="/readings/2026-11-27.csv")]))
+        build = task("station_readings", "build")
+        with Docker(lines=['{"exit": 1, "expire": []}'], code=1), self.assertRaises(AirflowException):
+            build.execute(ctx(TI()))
+        self.assertEqual(build.get_openlineage_facets_on_failure(None),
+                         OperatorLineage(outputs=[Dataset(namespace=factory.TRINO,
+                                                          name="sensor_net_build.station_readings__base.silver_readings")]))
+
+    def test_a_facet_never_raises(self):
+        from airflow.providers.openlineage.extractors import OperatorLineage
+
+        audit = task("station_readings", "audit")
+        with Docker(lines=['{"exit": 0, "table": "lake.station_readings.bronze_readings"}']):
+            audit.execute(ctx(TI()))
+        with mock.patch.object(factory, "datasets", side_effect=RecursionError("deep")):
+            self.assertEqual(audit.get_openlineage_facets_on_complete(None), OperatorLineage())
+        with mock.patch.dict(sys.modules, {"airflow.providers.openlineage.extractors": None}):  # no provider
+            self.assertIsNone(audit.get_openlineage_facets_on_failure(None))
+        for t in ("fetch", "load", "build"):  # failed before execute kept anything: nothing named, no raise
+            with self.subTest(task=t):
+                self.assertEqual(task("station_readings", t).get_openlineage_facets_on_failure(None), OperatorLineage())
+
+
 class FetchTimeout(unittest.TestCase):
     def test_a_hung_fetch_is_killed_at_the_runs_timeout_or_the_modules(self):
         """F7: the fetch pool holds one slot, so a fetch held open stalls every product's fetch."""
@@ -497,8 +567,8 @@ class FetchTimeout(unittest.TestCase):
 
 
 class NoProductCode(unittest.TestCase):
-    ALLOWED = {"__future__", "importlib", "json", "os", "re", "subprocess", "datetime", "pathlib", "airflow",
-               "croniter", "oneshot"}
+    ALLOWED = {"__future__", "importlib", "json", "os", "re", "subprocess", "urllib", "datetime", "pathlib",
+               "airflow", "croniter", "oneshot"}
 
     def test_it_imports_only_stdlib_airflow_and_oneshot_and_loads_only_k2runs(self):
         tree = ast.parse(SOURCE.read_text())

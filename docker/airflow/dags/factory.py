@@ -69,6 +69,11 @@ release's `platform/docker/lake/`. The scheduler holds the Docker socket (ADR-05
 2026-11-27); this module imports only the standard library, Airflow and oneshot.py, and loads one
 platform module, `platform/runs/k2runs.py`, from the pinned release in `resolve` and `record`;
 never anything under `domains/` (docker/airflow/tests/test_factory.py holds it to that).
+
+OpenLineage (D4; phase-001-interfaces.md, "Lineage", I-4). The provider is on when it imports and
+compose gives it a transport; then its listener writes each task's and DAG run's events, one file
+each, to the spool's events/, and the data tasks name their datasets (lineage_facets). Nothing of
+lineage changes a data task's state: the facet method never raises.
 """
 
 from __future__ import annotations
@@ -78,6 +83,7 @@ import json
 import os
 import re
 import subprocess
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -122,10 +128,65 @@ FETCH_TIMEOUT = timedelta(minutes=10)  # a fetch's execution_timeout without the
 KILL = ('p=$(cat "$0" 2>/dev/null) || exit 0; kill -TERM "$p" 2>/dev/null; i=0; '
         f'while kill -0 "$p" 2>/dev/null && [ $i -lt {KILL_GRACE_S} ]; do sleep 1; i=$((i+1)); done; '
         'kill -KILL "$p" 2>/dev/null; rm -f "$0"; true')
+TRINO = "trino://trino:8443"  # I-4: a lake dataset's namespace, its name <catalog>.<schema>.<table>
+RELATION = re.compile(r"[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*){2}")
 
 
 def read_json(path: str | Path) -> dict:
     return json.loads(Path(path).read_text())
+
+
+def tables(value: object, out: list[str] | None = None) -> list[str]:
+    """Every <catalog>.<schema>.<table> a script's result names under a key `table` or `landing`, at
+    any depth, once each, in order: load's landing and bronze, audit's and publish's bronze,
+    expire's expired tables, maintain's checked landing.
+    ponytail: compaction names its tables as keys of `compacted`, so compact's events carry none."""
+    out = [] if out is None else out
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k in ("table", "landing") and isinstance(v, str):
+                if RELATION.fullmatch(v) and v not in out:
+                    out.append(v)
+            else:
+                tables(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            tables(v, out)
+    return out
+
+
+def datasets(task_id: str, result: object, doc: object, ds: object) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """(inputs, outputs) of one data task as (namespace, name), by I-4's naming: fetch reads its
+    connector's URL ({{ds}} rendered as fetch renders it; namespace https://<host>, name the path
+    without its query); build writes its pipeline's outputs; audit reads the tables its result names,
+    every other Spark task writes them. Raises on a malformed input: lineage_facets catches it."""
+    if task_id == "fetch":
+        url = urllib.parse.urlsplit(doc["connector"]["url"].replace("{{ds}}", ds))
+        return ([(f"https://{url.hostname}", url.path or "/")] if url.scheme == "https" and url.hostname else []), []
+    if task_id == "build":
+        return [], [(TRINO, t) for t in doc["build"]["outputs"] if RELATION.fullmatch(t)]
+    named = [(TRINO, t) for t in tables(result)]
+    return (named, []) if task_id == "audit" else ([], named)
+
+
+def lineage_facets(self, task_instance=None):
+    """get_openlineage_facets_on_complete and _on_failure of SparkTask and PinnedOneShot (B1-L3): the
+    datasets the task's execute saw, as the provider's OperatorLineage. It never raises: an empty one
+    on anything odd, None when the provider does not import (the extractor then adds nothing). It
+    reads only what execute kept in memory, never XCom: the provider calls it in a fork of the task
+    process, and a fork that talks to the task's supervisor can leave the task stuck running."""
+    try:
+        from airflow.providers.common.compat.openlineage.facet import Dataset
+        from airflow.providers.openlineage.extractors import OperatorLineage
+    except Exception:  # noqa: BLE001 - no provider: no lineage, and the task is untouched
+        return None
+    try:
+        inputs, outputs = datasets(self.task_id, getattr(self, "_result", None), getattr(self, "_doc", None),
+                                   getattr(self, "_ds", None))
+        return OperatorLineage(inputs=[Dataset(namespace=n, name=m) for n, m in inputs],
+                               outputs=[Dataset(namespace=n, name=m) for n, m in outputs])
+    except Exception:  # noqa: BLE001 - a facet never fails a task
+        return OperatorLineage()
 
 
 def pinned(ti) -> dict:
@@ -246,6 +307,8 @@ class PinnedOneShot(OneShotOperator):
     """fetch or build: the one-shot with the run's release and the command the interface gives,
     its product's principals read from the pinned release's pipeline.json."""
 
+    get_openlineage_facets_on_complete = get_openlineage_facets_on_failure = lineage_facets
+
     def __init__(self, *, product: str, **kwargs) -> None:
         super().__init__(release_path="", command=[], **kwargs)
         self.product = product
@@ -253,11 +316,11 @@ class PinnedOneShot(OneShotOperator):
     def execute(self, context) -> None:
         ti = context["ti"]
         pin = pinned(ti)
-        doc = pipeline(pin, self.product, ti.dag_id)
+        self._doc = doc = pipeline(pin, self.product, ti.dag_id)
         common = ["--release", pin["release"], "--product", self.product, "--run-id", run_id(ti)]
         self.release_path = pin["releasePath"]
         if self.kind == "fetch":
-            ds = context["dag_run"].run_after.astimezone(timezone.utc).strftime("%Y-%m-%d")
+            self._ds = ds = context["dag_run"].run_after.astimezone(timezone.utc).strftime("%Y-%m-%d")
             self.command = ["k2-fetch", *common, "--ds", ds]
         else:
             build = doc["build"]
@@ -278,6 +341,8 @@ def maintain_due(doc: dict, when: datetime) -> bool:
 class SparkTask(BaseOperator):
     """One release script in the Spark container, by `docker exec`; its last stdout line, the
     script's JSON result, is pushed as XCom `result` whatever the exit, for record."""
+
+    get_openlineage_facets_on_complete = get_openlineage_facets_on_failure = lineage_facets
 
     def __init__(self, *, product: str, kafka: bool = False, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -331,6 +396,7 @@ class SparkTask(BaseOperator):
             result = json.loads(last)
         except ValueError:
             result = None
+        self._result = result  # lineage_facets' tables, in memory
         if isinstance(result, dict):
             ti.xcom_push(key="result", value=result)
         if code in NO_RETRY:
