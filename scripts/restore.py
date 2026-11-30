@@ -792,7 +792,8 @@ def run_history(a: argparse.Namespace, lake: Any = None, store: Any = None) -> d
 
 
 def run_drift(a: argparse.Namespace) -> dict[str, Any]:
-    found = cd.drift(CATALOG, cd.expected(Path(a.release)), newest_audited=cd.runs_reader(MOUNT["runs"], MOUNT["ca"]))
+    # Each audited tag and each day slot's tag (I-9) held to the run records; without the second every slot is a SKIP line.
+    found = cd.drift(CATALOG, cd.expected(Path(a.release)), **cd.runs_readers(MOUNT["runs"], MOUNT["ca"]))
     bad, left = classify(found, json.loads(a.recreated))
     return {"bad": bad, "rebuild": left, "pending": found["pending"], "left": found["left"], "skipped": found["skipped"]}
 

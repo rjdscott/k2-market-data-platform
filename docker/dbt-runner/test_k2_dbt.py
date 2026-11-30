@@ -889,8 +889,8 @@ class Catalog:
             return None
         at = f"s3://lake/{ns}/{name}"
         return {"location": at, "current-schema-id": t["main"],
-                "refs": {ref: {"type": kind, "snapshot-id": t[key]} for ref, kind, key in (("main", "branch", "main"), ("audited", "tag", "tag"))
-                         if t[key] is not None},
+                "refs": {**{ref: {"type": kind, "snapshot-id": t[key]} for ref, kind, key in (("main", "branch", "main"), ("audited", "tag", "tag"))
+                            if t[key] is not None}, **{name: {"type": "tag", "snapshot-id": sid} for name, sid in t.get("asof", {}).items()}},
                 "snapshots": [{"snapshot-id": s, "schema-id": s, "manifest-list": f"{at}/metadata/snap-{s}.avro"} for s in t["snaps"]],
                 "snapshot-log": [{"snapshot-id": s} for s in t["snaps"]],
                 "schemas": [{"schema-id": s, "fields": [{"name": c} for c in cols]} for s, (cols, _) in t["snaps"].items()]}
@@ -899,7 +899,7 @@ class Catalog:
         rel = f"{self.warehouse}.{ns}.{name}"
         if rel not in self.fake.views:
             return None
-        v = self.fake.view_of[build_rel(rel, "__base")]
+        v = self.fake.view_of.get(build_rel(rel, "__base")) or {sv.relation: sv for x in self.fake.view_of.values() for sv in slot_views(x)}[rel]
         return {"properties": {w.catalog_drift.OWNER_PROPERTY: v.owner}, "current-version-id": 1,
                 "versions": [{"version-id": 1, "representations": [{"dialect": "trino", "sql": self.fake.view_sql(v)}]}]}
 
@@ -913,12 +913,19 @@ class Catalogued(Fake):
         tables = {("governance", "access_canary__base"): {v.base.split(".")[2] for v in self.view_of.values()}}
         want = {"namespaces": {"governance": {"access_canary", "access_canary__base"}}, "tables": tables, "views": views,
                 "pending_tables": tables, "results": {("governance", "access_canary__base")}, "sql": w.catalog_drift.generated_sql}
+        slotted = getattr(self, "slotted", False)  # the release lists day slots: expected() reads them so (I-9)
+        if slotted:
+            want["slots"] = {("governance", "access_canary"): {sv.relation.split(".")[2]: {"view": sv, "base": tuple(v.base.split(".")[1:]), "record": rel,
+                                                                                         "tag": k2.slot_tag(sv.slot)}
+                                                             for rel, v in self.view_of.items() for sv in slot_views(v)}}
         def newest(rel):
             return next((r["snapshot_after"] for r in reversed(self.records) if r["table_name"] == rel and r["event"] == "audited"), None)
+        def audited(rel):
+            return {r["snapshot_after"] for r in self.records if r["table_name"] == rel and r["event"] == "audited"}
         real, w.catalog_drift.Catalog = w.catalog_drift.Catalog, lambda uri, warehouse: Catalog(self, warehouse)
         try:
             found = w.catalog_drift.drift("http://lakekeeper", want, newest, only={("governance", "access_canary"), ("governance", "access_canary__base")},
-                                          left=[])
+                                          left=[], **({"audited_snapshots": audited} if slotted else {}))
         finally:
             w.catalog_drift.Catalog = real
         return {**found, "differences": found["differences"] + self.extra_drift}
@@ -2206,3 +2213,88 @@ def test_across_midnight_the_slot_view_moved_is_the_days_of_the_tag(monkeypatch)
     assert w.run(ctx(slots=True), fake)[0] == 0
     touched = {re.search(r"__asof_(\d)", s)[1] for _, s in fake.statements[n:] if "__asof_" in s}
     assert touched == {str(k2.slot_of(late.date()))} and fake.violations == []
+
+
+
+# ---- the reconcile's slot views and drift, and what a rebuild and a restore leave of the slots -------
+
+def test_the_reconcile_makes_a_missing_slot_view_and_puts_a_narrowed_one_back_over_its_tag():
+    fake = Catalogued()
+    s0 = fake.seed()
+    fake.slotted = True
+    prev = (SLOT - 1) % k2.ASOF_SLOTS
+    fake.tables[OUT]["asof"] = {TAG_I: s0, MARK_I: s0, k2.slot_tag(prev): s0, k2.slot_marker(prev, DAY - timedelta(days=1)): s0}
+    fake.views[slot_view(prev).relation] = {"id": "bigint"}  # narrowed by a publish that died after its commit
+    found = fake.drift()["differences"]
+    assert len(found) == 2 and any("missing; its base holds its slot's tag" in d for d in found)  # what the reconcile meets
+    w.reconcile(ctx(slots=True), fake)
+    assert fake.views[slot_view().relation] == fake.views[slot_view(prev).relation] == V1  # C and its slot's columns
+    assert {v for v in fake.views if "__asof_" in v} == {slot_view().relation, slot_view(prev).relation}  # no tag, no view
+    assert fake.drift()["differences"] == [] and fake.violations == []
+    n = len(fake.statements)
+    w.reconcile(ctx(slots=True), fake)
+    assert len(fake.statements) == n  # nothing left to do
+
+
+def test_the_reconciles_drift_holds_each_slot_tag_to_the_audited_records_when_the_release_can(monkeypatch):
+    seen = {}
+
+    def drift(uri, want, newest_audited=None, only=None, audited_snapshots=None):
+        seen.update(snapshots=None if audited_snapshots is None else audited_snapshots(OUT))
+        return {"differences": [], "pending": [], "skipped": []}
+    monkeypatch.setattr(w.catalog_drift, "expected", lambda path: "the release")
+    monkeypatch.setattr(w.catalog_drift, "drift", drift)
+    live = object.__new__(w.Live)
+    live.ctx, live.uri, live.conns = ctx(), "http://lakekeeper:8181/catalog", {"runs": "svc.runs"}
+    live.k2runs = types.SimpleNamespace(newest_audited=lambda conn, table: 5,
+                                        audited_snapshots=lambda conn, table: {4, 5} if (conn, table) == ("svc.runs", OUT) else set())
+    live.drift()
+    assert seen == {"snapshots": {4, 5}}
+    live.k2runs = types.SimpleNamespace(newest_audited=lambda conn, table: 5)  # a release's client from before I-9
+    live.drift()
+    assert seen == {"snapshots": None}
+
+
+def lost_slotted():
+    """lost(), its output published with day slots before the restore: two slot views stand over the
+    recreated table, which, a new Iceberg table, holds no ref of the old one."""
+    fake = lost()
+    fake.slotted = True
+    for i in (SLOT, (SLOT + 1) % k2.ASOF_SLOTS):
+        fake.views[slot_view(i).relation] = dict(V1)
+    return fake
+
+
+@pytest.mark.parametrize("killed_first", [False, True], ids=["rebuild", "a rebuild killed after dbt, then another"])
+def test_a_rebuild_of_a_recreated_table_holds_the_new_days_slot_alone_on_its_own_snapshot(monkeypatch, killed_first):
+    at_day(monkeypatch, noon())
+    fake = lost_slotted()
+    other = slot_view((SLOT + 1) % k2.ASOF_SLOTS)
+    assert [p for p in fake.drift()["pending"] if "__asof_" in p] == [
+        f"PENDING view {v.relation}: its base governance.access_canary__base.events holds no {k2.slot_tag(v.slot)} tag, so the view fails closed at its guard"
+        for v in sorted(slot_views(VIEW), key=lambda v: v.relation)]
+    if killed_first:
+        fake.after_dbt = lambda f: (_ for _ in ()).throw(Crash())
+        with pytest.raises(Crash):
+            w.run(ctx(full_refresh=True, slots=True), fake)
+        fake.after_dbt = None
+    assert w.run(ctx("access_canary/r2", full_refresh=True, slots=True), fake) == (0, [])
+    t = fake.tables[OUT]
+    assert t["asof"] == {TAG_I: t["tag"], MARK_I: t["tag"]} and t["snaps"][t["tag"]][1]  # the day's slot, on the new table's tested snapshot
+    assert fake.views[slot_view().relation] == V1 and fake.violations == []
+    found = fake.drift()
+    assert found["differences"] == [] and any(p.startswith(f"PENDING view {other.relation}:") for p in found["pending"])  # closed, not wrong
+
+
+def test_a_full_refresh_of_a_standing_table_keeps_the_older_slots_on_its_own_tested_snapshots(monkeypatch):
+    at_day(monkeypatch, noon())
+    fake = Catalogued()
+    s0 = fake.seed()
+    fake.slotted = True
+    prev = (SLOT - 1) % k2.ASOF_SLOTS
+    fake.tables[OUT]["asof"] = {k2.slot_tag(prev): s0, k2.slot_marker(prev, DAY - timedelta(days=1)): s0}
+    assert w.run(ctx(full_refresh=True, slots=True), fake) == (0, [])
+    t = fake.tables[OUT]
+    assert t["asof"] == {k2.slot_tag(prev): s0, k2.slot_marker(prev, DAY - timedelta(days=1)): s0, TAG_I: t["tag"], MARK_I: t["tag"]}
+    assert s0 in t["snaps"] and t["snaps"][s0][1]  # dbt's create-or-replace keeps the table and its history: yesterday is yesterday's
+    assert fake.views[slot_view(prev).relation] == V1 and fake.drift()["differences"] == [] and fake.violations == []

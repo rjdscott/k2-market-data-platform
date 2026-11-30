@@ -26,8 +26,14 @@ docs/research/2026-11-26-release-spine-spikes.md. In order:
    reconcile: an output whose `main` is not its `audited` tag (an earlier run died) is restored to
    the tag as the builder (no tag: DROP TABLE), `reconciled`; a tag ahead of the run records, which
    only an unfinished run explains (it died between the tag commit and its `audited` row), gets
-   that row; every view is put back to C and the tagged columns; then the catalog drift check,
-   with the run-record comparison, must find nothing in this product's namespaces (Live.drift).
+   that row; every view is put back to C and the tagged columns, and every day slot's view whose
+   tag stands (I-9) to C and its slot's columns, made if missing; then the catalog drift check,
+   with the run-record comparison (each audited tag, each slot tag against the audited records),
+   must find nothing in this product's namespaces (Live.drift). No rollback or reconcile moves a
+   slot. A full refresh of a lost output builds on a new table, which holds no ref of the old one,
+   so its first publish holds that day's slot alone and the other slot views fail closed until
+   their days publish; a full refresh of a standing table (dbt's create-or-replace keeps the table
+   and its history) leaves each older slot on the snapshot it was tested as.
 2. resolve each input's tested snapshot from `t$refs` as svc.runs, the whole set read twice and
    compared (a publish between two reads restarts it, RESOLVE_ATTEMPTS times); a required input
    never tested exits 4. An optional input whose port says whenAbsent empty (or emptyIntoTable)
@@ -504,6 +510,18 @@ def reconcile(ctx: Ctx, io: Any) -> None:
         if have is None or catalog_drift.tokens(have) != catalog_drift.tokens(want):
             log(f"reconcile {o.view.relation}: the view is put back to the tagged columns")
             io.sql("publisher", lake.view_update(o.view, cols, cols)[1])
+    for o in ctx.outputs:  # the same for each day slot's view whose tag stands (I-9): missing, or narrowed by a dead publish
+        found = slot_refs(o.relation, io.refs("builder", o.relation)) if o.slots else {}
+        for v in o.slots:
+            if (sid := found.get(k2.slot_tag(v.slot))) is None:
+                continue  # no tag: the view, if any, fails closed at its guard; the slot's next publish makes it
+            cols = io.columns(o.relation, sid)
+            if not any(c in cols for c in v.columns):
+                continue  # no view of the contract can read that snapshot: the drift check's to judge
+            have = io.view_sql(v)
+            if have is None or catalog_drift.tokens(have) != catalog_drift.tokens(lake.view_sql(v, list(cols))):
+                log(f"reconcile {v.relation}: {'made' if have is None else 'put back'} over its slot's columns")
+                io.sql("publisher", lake.view_update(v, cols, cols)[1])
     let_through = {line for o in lost for line in lost_lines(ctx, o)}
     differences = [d for d in io.drift()["differences"] if d not in let_through]
     if differences:
@@ -1316,8 +1334,12 @@ class Live:
         release-verify, which checks the whole release."""
         runs = self.conn("runs")
         own = {(self.ctx.warehouse, rel.split(".")[1]) for o in self.ctx.outputs for rel in (o.relation, o.view.relation)}
+        # Each day slot's tag held to the audited records too (I-9; without it a SKIP line): by the release's
+        # own client, which one compiled before I-9 lacks, as it lacks slots.
+        snapshots = getattr(self.k2runs, "audited_snapshots", None)
         found: dict[str, list[str]] = catalog_drift.drift(self.uri, catalog_drift.expected(self.ctx.release_path),
-                                                          newest_audited=lambda t: self.k2runs.newest_audited(runs, t), only=own)
+                                                          newest_audited=lambda t: self.k2runs.newest_audited(runs, t), only=own,
+                                                          **({"audited_snapshots": lambda t: snapshots(runs, t)} if snapshots else {}))
         return found
 
 
