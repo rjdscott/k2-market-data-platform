@@ -67,9 +67,11 @@ if [ -z "$rel" ] || [ -z "$tools" ]; then
 elif [ -z "$project" ]; then
   refuse catalog "no compose project label on $LAKEKEEPER (set K2_COMPOSE_PROJECT)"
 else
-  out=$(docker run --rm --network "${project}_k2-catalog" --read-only --memory 256m --cpus 0.5 \
+  # The program on stdin, not in an argument: the docker run line stays one shell word list, its image
+  # the manifest's tools ref held in $tools (scripts/check-budget.py checks it where the manifest pins it).
+  out=$(docker run -i --rm --network "${project}_k2-catalog" --read-only --memory 256m --cpus 0.5 \
     --user "$(id -u):$(id -g)" -v "$rel:/release:ro" -v "$PWD/scripts:/opt/k2/scripts:ro" "$tools" \
-    python3 -B -c '
+    python3 -B - /release 2>&1 <<'PY'
 import json, sys, time
 sys.path.insert(0, "/opt/k2/scripts")
 from verify.catalog_drift import CATALOG_URI, Catalog, Unreachable
@@ -123,7 +125,8 @@ for wh in (w["name"] for w in plan["warehouses"]):
                     print(f"run-record files={files} per_day={day}" + (f" ACTION over {RUNS_FILES_DAY_MAX}" if over else ""))
     except (Unreachable, OSError, KeyError, ValueError) as e:
         print(f"REFUSED catalog {wh}: {type(e).__name__}: {e}")
-' /release 2>&1) || refuse catalog "the tools one-shot exited $?: ${out##*$'\n'}"
+PY
+  ) || refuse catalog "the tools one-shot exited $?: ${out##*$'\n'}"
   while IFS= read -r l; do
     case "$l" in
       "REFUSED "*) l=${l#REFUSED }; refuse "${l%%: *}" "${l#*: }" ;;
