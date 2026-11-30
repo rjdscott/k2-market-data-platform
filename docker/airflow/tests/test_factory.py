@@ -1260,6 +1260,46 @@ class OffsetGap(unittest.TestCase):
         self.assertEqual(cur.execute.call_count, len(rows))
 
 
+class SetAside(unittest.TestCase):
+    """B1-J4: a load that set records aside fails record after its rows, the count in load's
+    detail; any other load result leaves record as it was."""
+
+    def record(self, load):
+        written = []
+        k2runs = SimpleNamespace(connect=lambda: "conn", record=lambda conn, **row: written.append(row))
+        ti = TI({("load", "result"): load}, OffsetGap.CRUMBS, dag_id=KDAG)
+        with mock.patch.object(factory, "load_k2runs", return_value=k2runs), mock.patch.object(factory, "provider_on", return_value=False):
+            factory.build(KINDS)[KDAG].get_task("record").execute(ctx(ti))
+        return written
+
+    def test_records_set_aside_fail_record_after_its_rows(self):
+        load = {"exit": 0, "task": "load", "landing": f"lake.{KDAG}.landing", "landed": 3, "rows": 2, "skipped": 1, "setAside": 1}
+        with self.assertRaises(AirflowFailException) as e:
+            self.record(load)
+        self.assertIn(f"1 records of {KDAG}/{RUN} set aside at load", str(e.exception))
+        self.assertIn("its rows are written", str(e.exception))
+
+    def test_the_count_is_in_loads_row_and_the_rows_are_all_written_first(self):
+        load = {"exit": 0, "task": "load", "landing": f"lake.{KDAG}.landing", "rows": 2, "skipped": 1, "setAside": 1}
+        written = []
+        k2runs = SimpleNamespace(connect=lambda: "conn", record=lambda conn, **row: written.append(row))
+        ti = TI({("load", "result"): load}, OffsetGap.CRUMBS, dag_id=KDAG)
+        with mock.patch.object(factory, "load_k2runs", return_value=k2runs), mock.patch.object(factory, "provider_on", return_value=False), \
+                self.assertRaises(AirflowFailException):
+            factory.build(KINDS)[KDAG].get_task("record").execute(ctx(ti))
+        [row] = [r for r in written if r["task"] == "load"]
+        self.assertEqual((row["event"], json.loads(row["detail"])["setAside"]), ("passed", 1))
+        self.assertEqual(len(written), len([c for c in OffsetGap.CRUMBS if c["state"] == "success" and c["task_id"] != "resolve"]))
+
+    def test_no_record_set_aside_leaves_record_as_it_was(self):
+        landing = f"lake.{KDAG}.landing"
+        for case, load in (("none set aside", {"exit": 0, "landing": landing, "rows": 3, "setAside": 0}),
+                           ("a product that sets none aside", {"exit": 0, "landing": landing, "rows": 3, "skipped": 2}),
+                           ("a died load", None), ("an odd count", {"exit": 0, "setAside": "2"})):
+            with self.subTest(case=case):
+                self.assertTrue(self.record(load))  # rows written, nothing raised
+
+
 class Holds(unittest.TestCase):
     """resolve under a release, with the release's real k2runs and only its Trino connection faked."""
 

@@ -49,6 +49,13 @@ Accepting data loss (phase-001-interfaces.md, "Accepting data loss"): a manually
 Kafka product's DAG with conf exactly {"acceptDataLoss": true, "reason": "<non-empty>"} gives load,
 and no other task, `--accept-data-loss`; resolve refuses any other conf before anything is read.
 Record then writes one `offset_gap` row when load's result shows the landing commit with the gap.
+
+Set aside (B1-J4, phase-001-interfaces.md, I-3's note of 2026-11-30): a JSON Kafka product declaring
+onMalformed set-aside publishes its batch without the records that are not JSON objects, and load's
+result counts them as setAside. Record, after its rows (where that result is in load's detail) and
+the lineage, then fails as a task, so AirflowTaskFailed fires on it and the run stays as it is: no
+per-product series carries a load's result to Prometheus (I-5's per-product alerts), and this is how
+the run path already says "look" without failing a run.
 A scheduled run is created with no conf (the DAG declares no params), and resolve refuses the conf
 on any run that is not manual, so a scheduled run cannot accept a loss.
 
@@ -485,6 +492,13 @@ def offset_gap(ti, product: str, release: str, reason: str) -> dict | None:
             "table_name": result.get("landing"), "detail": json.dumps(detail, separators=(",", ":"))}
 
 
+def set_aside(ti) -> int:
+    """How many records load set aside as malformed (B1-J4), from its result: 0 for every product
+    that declares no set-aside, and for a load that died or staged nothing."""
+    result = ti.xcom_pull(task_ids="load", key="result")
+    return (_int(result.get("setAside")) or 0) if isinstance(result, dict) else 0
+
+
 def rows(ti, product: str, release: str, lineage: dict[str, str] | None = None) -> list[dict]:
     """One task-level row per task of the run that ran: success is passed, failed is failed, and
     fetch skipped is passed (exit 10, unchanged). A task that never ran (skipped, upstream failed)
@@ -678,7 +692,8 @@ class Record(BaseOperator):
     steps 1 to 5): each row carries its task's run id from the spool; after the rows, build's events
     go into the spool, the run's files are claimed and each posted to Redpanda, and record fails as a
     task (no retry: its rows are written) when a post failed, a row has no run id, build's events were
-    dropped, or a file was set aside. It is a teardown, so the run's state is unchanged."""
+    dropped, or a file was set aside; and, after the lineage, when load set records aside (B1-J4). It
+    is a teardown, so the run's state is unchanged."""
 
     def __init__(self, *, product: str, kafka: bool = False, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -709,6 +724,10 @@ class Record(BaseOperator):
         self.log.info("recorded %d rows: %s", len(todo), ", ".join(f"{r['task']} {r['event']}" for r in todo))
         if lineage and (problems := self.deliver(ti, spool, todo)):
             raise AirflowFailException(f"lineage of {run_id(ti)} not delivered (its rows are written): {'; '.join(problems)}")
+        if aside := set_aside(ti):  # the alert (B1-J4): load's row in the run records already counts them
+            raise AirflowFailException(f"{aside} records of {run_id(ti)} set aside at load as not JSON objects (its rows "
+                                       "are written): landed, not staged, each named in the batch's parses row in "
+                                       "audit_checks; the batch published without them")
 
     def lineage_ids(self, ti, dag_run, spool: Path) -> dict[str, str]:
         """{task_id: run id} from this run's events in events/ and in its own claimed/ directory
