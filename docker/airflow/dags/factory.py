@@ -71,9 +71,17 @@ platform module, `platform/runs/k2runs.py`, from the pinned release in `resolve`
 never anything under `domains/` (docker/airflow/tests/test_factory.py holds it to that).
 
 OpenLineage (D4; phase-001-interfaces.md, "Lineage", I-4). The provider is on when it imports and
-compose gives it a transport; then its listener writes each task's and DAG run's events, one file
-each, to the spool's events/, and the data tasks name their datasets (lineage_facets). Nothing of
-lineage changes a data task's state: the facet method never raises.
+compose gives it a transport (provider_on); then its listener writes each task's and DAG run's
+events, one file each, to the spool's events/, the data tasks name their datasets (lineage_facets),
+and record fills each row's `openlineage_run_id` and delivers the spool to Redpanda (Record.deliver).
+Off, every task and every row is as before. Nothing of lineage changes a data task's state: the facet
+method never raises, and record, a teardown, fails only after its rows are written.
+Lagging events: Airflow 3's task runner reports a task's state before its listener writes the
+COMPLETE (finalize), so a downstream task can start up to the provider's 10 s emit timeout before it
+is written; a DAG run's own events, and record's, are written after record. Each is posted by the
+DAG's next record (its next run), or by any DAG's record once it is an hour old (STALE_S): while the
+five-minute chain runs, a DAG that never runs again still has its last events posted within about an
+hour and five minutes; with every DAG paused they wait, kept, in the volume.
 """
 
 from __future__ import annotations
@@ -84,7 +92,9 @@ import json
 import os
 import re
 import subprocess
+import time
 import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -136,6 +146,17 @@ RELATION = re.compile(r"[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*){2}")
 # claimed/<dag_id>__<run_id>/ each record's, unparsed/ the files set aside.
 SPOOL = "/var/lib/k2/openlineage"
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")  # run-record.schema.json's
+# Redpanda's HTTP proxy on k2-net (docker-compose.yml's redpanda, --pandaproxy-addr), the topic
+# docker/redpanda/init.sh creates. Unauthenticated, as the proxy is; reached directly, never through
+# an environment proxy.
+PROXY = "http://redpanda:8082/topics/k2.governance.openlineage"
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+POST_TIMEOUT_S = 10
+# A provider file younger than this may still be being written (a plain open and write, in a fork the
+# listener kills at its 10 s emit timeout, 3 s more for the kill): record leaves it to a later
+# record. Older, it is whole or never will be.
+SETTLE_S = 30
+STALE_S = 3600  # I-4: a file this old is any record's to claim (a DAG that runs no more, a record that died)
 
 
 def read_json(path: str | Path) -> dict:
@@ -561,10 +582,86 @@ def spool_build_events(ti, events_dir: Path) -> tuple[list[str], list[str]]:
     return names, []
 
 
+def take(path: Path, into: Path) -> bool:
+    """One spool file moved into `into` by rename, its time set first, so a file just claimed never
+    looks an hour old to another record. False when another record took it first."""
+    try:
+        os.utime(path)
+        os.rename(path, into / path.name)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def ours(event: dict, dag_id: str) -> bool:
+    """I-4 step 3: the DAG's own event: its job's name, or its parent job's, is <dag_id> or <dag_id>.*."""
+    return any(isinstance(n, str) and (n == dag_id or n.startswith(dag_id + "."))
+               for n in (dig(event, "job", "name"), dig(event, "run", "facets", "parent", "job", "name")))
+
+
+def claim(spool: Path, dag_id: str, mine: Path, written: list[str], now: float) -> list[str]:
+    """I-4 step 3, into `mine`: each file of events/ that is build's (`written`, whole by its rename),
+    or settled and the DAG's own or an hour old; each file of another claimed/*/ an hour old (its
+    record died, or its post failed). A provider file younger than SETTLE_S stays for a later record;
+    one that does not parse once settled is set aside in unparsed/, kept and never posted. Every
+    move is a rename, so two records never hold one file. The names set aside.
+    ponytail: a run longer than STALE_S can have its first events swept by another DAG's record
+    before its own reads them; its record then fails on a null run id, the events delivered all
+    the same."""
+    aside = []
+    for path in event_files(spool / "events"):
+        try:
+            age = now - path.stat().st_mtime
+        except FileNotFoundError:
+            continue
+        if path.name in written:
+            take(path, mine)
+        elif age >= SETTLE_S:
+            if (event := read_event(path)) is None:
+                if take(path, spool / "unparsed"):
+                    aside.append(path.name)
+            elif age > STALE_S or ours(event, dag_id):
+                take(path, mine)
+    for other in sorted(p for p in (spool / "claimed").iterdir() if p.is_dir() and p != mine):
+        for path in event_files(other):
+            try:
+                if now - path.stat().st_mtime > STALE_S:
+                    take(path, mine)
+            except FileNotFoundError:
+                continue
+        try:  # an emptied directory goes once it too is an hour old, so a live record's never does
+            if now - other.stat().st_mtime > STALE_S:
+                other.rmdir()
+        except OSError:
+            pass
+    return aside
+
+
+def post(event: dict) -> str | None:
+    """I-4 step 4: one event alone to the proxy's topic. None once the proxy gives the record an
+    offset, else why not: refused, timed out, a non-2xx, or a 2xx naming an error."""
+    body = json.dumps({"records": [{"value": event}]}, separators=(",", ":")).encode()
+    request = urllib.request.Request(PROXY, body, method="POST", headers={"Content-Type": "application/vnd.kafka.json.v2+json"})
+    try:
+        with OPENER.open(request, timeout=POST_TIMEOUT_S) as response:
+            answer = json.loads(response.read())
+    except (OSError, ValueError) as e:  # URLError, HTTPError and timeouts are OSErrors
+        return f"{type(e).__name__}: {e}"
+    offsets = answer.get("offsets") if isinstance(answer, dict) else None
+    if isinstance(offsets, list) and offsets and all(
+            isinstance(o, dict) and not o.get("error_code") and _int(o.get("offset")) is not None and o["offset"] >= 0
+            for o in offsets):
+        return None
+    return f"the proxy did not take it: {json.dumps(answer)[:200]}"
+
+
 class Record(BaseOperator):
-    """The run record, as svc.runs, on every outcome; it fails only when it cannot write. With the
-    OpenLineage provider on (I-4's `record`), each row carries its task's run id from the spool, and
-    after the rows build's events go into the spool."""
+    """The run record, as svc.runs, on every outcome; it fails only when it cannot write, or, with the
+    OpenLineage provider on, after its rows when the run's lineage is not delivered (I-4's `record`,
+    steps 1 to 5): each row carries its task's run id from the spool; after the rows, build's events
+    go into the spool, the run's files are claimed and each posted to Redpanda, and record fails as a
+    task (no retry: its rows are written) when a post failed, a row has no run id, build's events were
+    dropped, or a file was set aside. It is a teardown, so the run's state is unchanged."""
 
     def __init__(self, *, product: str, kafka: bool = False, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -589,12 +686,12 @@ class Record(BaseOperator):
             for row in todo:
                 k2runs.record(conn, **row)
         except Exception as e:  # noqa: BLE001 - any failure to write is this task's failure
-            if lineage:  # the build's events kept in the spool all the same, for a retry or the hour's sweep
-                self.deliver(ti, spool, [])
+            if lineage:  # build's events kept in the spool all the same, for a retry or the hour's sweep; nothing claimed
+                self.spool_build(ti, spool)
             raise AirflowException(f"run record not written for {run_id(ti)}: {type(e).__name__}: {e}") from None
         self.log.info("recorded %d rows: %s", len(todo), ", ".join(f"{r['task']} {r['event']}" for r in todo))
-        if lineage:
-            self.deliver(ti, spool, todo)
+        if lineage and (problems := self.deliver(ti, spool, todo)):
+            raise AirflowFailException(f"lineage of {run_id(ti)} not delivered (its rows are written): {'; '.join(problems)}")
 
     def lineage_ids(self, ti, dag_run, spool: Path) -> dict[str, str]:
         """{task_id: run id} from this run's events in events/ and in its own claimed/ directory
@@ -608,13 +705,41 @@ class Record(BaseOperator):
             self.log.warning("openlineage: the spool %s could not be read: %s: %s", spool, type(e).__name__, e)
             return {}
 
-    def deliver(self, ti, spool: Path, written: list[dict]) -> list[str]:
-        """After the rows: build's events into events/ (I-4 step 2). Never raises: what went wrong."""
+    def spool_build(self, ti, spool: Path) -> tuple[list[str], list[str]]:
+        """I-4 step 2, never raising: (the names written, what went wrong)."""
         try:
-            names, problems = spool_build_events(ti, spool / "events")
+            return spool_build_events(ti, spool / "events")
         except Exception as e:  # noqa: BLE001
-            names, problems = [], [f"build's events not spooled: {type(e).__name__}: {e}"]
-        self.log.info("openlineage: %d build events spooled%s", len(names), "".join(f"; {p}" for p in problems))
+            return [], [f"build's events not spooled: {type(e).__name__}: {e}"]
+
+    def deliver(self, ti, spool: Path, todo: list[dict]) -> list[str]:
+        """After the rows, I-4 steps 2 to 4: build's events spooled, the run's files claimed, each
+        posted and deleted, stopping at the first post that fails (the rest stay claimed for a later
+        record, so a dead proxy costs one timeout). Never raises: what went wrong (step 5)."""
+        problems = [f"no event of {r['task']} ({r['event']}) in the spool" for r in todo if r.get("openlineage_run_id") is None]
+        names, wrong = self.spool_build(ti, spool)
+        problems += wrong
+        mine, posted, aside = spool / "claimed" / f"{ti.dag_id}__{ti.run_id}", 0, []
+        try:
+            mine.mkdir(parents=True, exist_ok=True)
+            (spool / "unparsed").mkdir(exist_ok=True)
+            aside = claim(spool, ti.dag_id, mine, names, time.time())
+            for path in event_files(mine):
+                if (event := read_event(path)) is None:  # gone to another record, or never whole
+                    if path.exists() and take(path, spool / "unparsed"):
+                        aside.append(path.name)
+                    continue
+                if why := post(event):
+                    problems.append(f"{path.name} not posted, kept claimed for a later record: {why}")
+                    break
+                path.unlink(missing_ok=True)
+                posted += 1
+            if not any(mine.iterdir()):
+                mine.rmdir()
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"the spool {spool}: {type(e).__name__}: {e}")
+        problems += [f"{n} does not parse, set aside in {spool}/unparsed" for n in aside]
+        self.log.info("openlineage: %d build events spooled, %d posted to %s, %d set aside", len(names), posted, PROXY, len(aside))
         return problems
 
 

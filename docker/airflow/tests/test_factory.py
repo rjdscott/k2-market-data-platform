@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -22,6 +23,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from collections import namedtuple
 from datetime import datetime, timezone
 from pathlib import Path
@@ -505,6 +507,23 @@ def ol_event(task_id: str, n: int, parent: str, event_type: str = "START", at: s
             "job": {"namespace": "k2", "name": f"{dag_id}.{task_id}"}, "inputs": [], "outputs": []}
 
 
+class Proxy:
+    """Redpanda's HTTP proxy, faked at the factory's opener: each request kept (and its body in
+    `log`), each answer as given in turn, else an offset."""
+
+    def __init__(self):
+        self.requests, self.answers, self.log = [], [], []
+
+    def open(self, request, timeout):
+        body = json.loads(request.data)
+        self.requests.append((request.full_url, request.get_method(), request.get_header("Content-type"), body, timeout))
+        answer = self.answers.pop(0) if self.answers else {"offsets": [{"partition": 0, "offset": len(self.requests) - 1}]}
+        if isinstance(answer, Exception):
+            raise answer
+        self.log.extend(body["records"])
+        return io.BytesIO(json.dumps(answer).encode())
+
+
 class ProviderOn(unittest.TestCase):
     def test_the_provider_is_on_only_when_it_imports_with_a_transport(self):
         from airflow.providers.openlineage import conf
@@ -552,8 +571,10 @@ class Lineage(unittest.TestCase):
         self.spool = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.spool)
         (self.spool / "events").mkdir()
-        self.on, self.written = True, []
-        for p in (mock.patch.object(factory, "SPOOL", str(self.spool)), mock.patch.object(factory, "provider_on", lambda: self.on)):
+        self.on, self.written, self.proxy = True, [], Proxy()
+        self.proxy.log = self.written  # rows and posts in one list, in the order they happen
+        for p in (mock.patch.object(factory, "SPOOL", str(self.spool)), mock.patch.object(factory, "provider_on", lambda: self.on),
+                  mock.patch.object(factory, "OPENER", self.proxy)):
             p.start()
             self.addCleanup(p.stop)
         self.parent = factory.dag_run_ol_id("station_readings", SimpleNamespace(**DRUN))
@@ -578,6 +599,9 @@ class Lineage(unittest.TestCase):
         with mock.patch.object(factory, "load_k2runs", return_value=k2runs):
             factory.build(root)[dag_id].get_task("record").execute({"ti": ti, "dag_run": dag_run})
 
+    def rows(self) -> list[dict]:
+        return [e for e in self.written if "run_id" in e]
+
     def names(self) -> dict[str, list[str]]:
         """Each spool directory's files, by path below the spool."""
         out: dict[str, list[str]] = {}
@@ -591,10 +615,10 @@ class Lineage(unittest.TestCase):
         self.every_task_spooled()
         before = {p: p.read_bytes() for p in self.spool.rglob("*") if p.is_file()}
         self.record()
-        self.assertEqual([(r["task"], r["event"]) for r in self.written],
+        self.assertEqual([(r["task"], r["event"]) for r in self.rows()],
                          [("fetch", "passed"), ("load", "passed"), ("audit", "passed"), ("publish", "passed"), ("build", "passed")])
-        self.assertFalse([r for r in self.written if "openlineage_run_id" in r])  # the call is today's, key for key
-        self.assertEqual(json.loads(self.written[-1]["detail"]), {"exit": 0, "expire": []})  # build's events never in detail
+        self.assertFalse([r for r in self.rows() if "openlineage_run_id" in r])  # the call is today's, key for key
+        self.assertEqual(json.loads(self.rows()[-1]["detail"]), {"exit": 0, "expire": []})  # build's events never in detail
         self.assertEqual({p: p.read_bytes() for p in self.spool.rglob("*") if p.is_file()}, before)  # nothing written or moved
         self.assertEqual(sorted(p.name for p in self.spool.iterdir()), ["events"])
 
@@ -613,9 +637,9 @@ class Lineage(unittest.TestCase):
             self.record()
         except AirflowException:
             pass  # a later step may fail on delivery; the rows are the point here
-        self.assertEqual({r["task"]: r["openlineage_run_id"] for r in self.written},
+        self.assertEqual({r["task"]: r["openlineage_run_id"] for r in self.rows()},
                          {"fetch": uid(1), "load": uid(22), "audit": uid(3), "publish": uid(4), "build": uid(55)})
-        self.assertEqual(json.loads(self.written[-1]["detail"]), {"exit": 0, "expire": []})
+        self.assertEqual(json.loads(self.rows()[-1]["detail"]), {"exit": 0, "expire": []})
 
     def test_a_task_with_no_usable_event_has_a_null_run_id(self):
         self.every_task_spooled()
@@ -629,7 +653,7 @@ class Lineage(unittest.TestCase):
             self.record()
         except AirflowException:
             pass
-        self.assertEqual({r["task"]: r["openlineage_run_id"] for r in self.written},
+        self.assertEqual({r["task"]: r["openlineage_run_id"] for r in self.rows()},
                          {"fetch": uid(1), "load": uid(2), "audit": None, "publish": uid(4), "build": uid(5)})
 
     def test_an_unreadable_spool_writes_the_rows_with_null_run_ids(self):
@@ -639,7 +663,7 @@ class Lineage(unittest.TestCase):
             self.record()
         except AirflowException:
             pass
-        self.assertEqual([r["openlineage_run_id"] for r in self.written], [None] * 5)
+        self.assertEqual([r["openlineage_run_id"] for r in self.rows()], [None] * 5)
 
     def test_the_gap_row_carries_loads_run_id(self):
         self.xcom = {("load", "result"): {"exit": 0, "landing": f"lake.{KDAG}.landing", "table": f"lake.{KDAG}.bronze_trade",
@@ -649,18 +673,21 @@ class Lineage(unittest.TestCase):
             self.record([{"task_id": "load", "state": "success"}], conf=ACCEPT, run_type=DagRunType.MANUAL, dag_id=KDAG, root=KINDS)
         except AirflowException:
             pass
-        self.assertEqual([(r["event"], r["openlineage_run_id"]) for r in self.written], [("passed", uid(41)), ("offset_gap", uid(41))])
+        self.assertEqual([(r["event"], r["openlineage_run_id"]) for r in self.rows()], [("passed", uid(41)), ("offset_gap", uid(41))])
 
     def test_builds_events_go_into_the_spool_by_digest_and_never_into_detail(self):
         self.every_task_spooled()
         names = [f"dbt-{hashlib.sha256(json.dumps(e, separators=(',', ':')).encode()).hexdigest()}.json" for e in self.DBT]
-        for _ in (1, 2):  # a retried record writes the same names
-            self.record()
-            spooled = {p.name: p for p in self.spool.rglob("dbt-*.json")}
-            self.assertEqual(sorted(spooled), sorted(names))
-            self.assertEqual([json.loads(spooled[n].read_text()) for n in names], self.DBT)
+        self.proxy.answers = [ConnectionRefusedError("down")] * 2  # every file then stays claimed, for a look
+        for _ in (1, 2):  # a retried record writes the same names: no file twice
+            with self.assertRaises(AirflowFailException):
+                self.record()
+            claimed = {p.name: p for p in (self.spool / f"claimed/station_readings__{RUN}").iterdir()}
+            self.assertEqual(sorted(n for n in claimed if n.startswith("dbt-")), sorted(names))
+            self.assertEqual([json.loads(claimed[n].read_text()) for n in names], self.DBT)
+            self.assertEqual(len(claimed), 7)
         self.assertEqual(list(self.spool.rglob(".*")), [])  # no temporary left
-        self.assertEqual(json.loads(self.written[-1]["detail"]), {"exit": 0, "expire": []})
+        self.assertEqual(json.loads(self.rows()[-1]["detail"]), {"exit": 0, "expire": []})
 
     def test_rows_that_cannot_be_written_fail_as_before_and_keep_builds_events(self):
         def refuse():
@@ -672,6 +699,165 @@ class Lineage(unittest.TestCase):
         self.assertEqual(str(e.exception), f"run record not written for station_readings/{RUN}: ConnectionError: trino unreachable")
         self.assertEqual(len(list((self.spool / "events").glob("dbt-*.json"))), 2)  # kept for a retry, nothing claimed
         self.assertFalse((self.spool / "claimed").exists())
+
+    # B1-L4b: the claim, the post, the failure after the rows
+
+    def posted(self) -> list[dict]:
+        return [entry["value"] for entry in self.written if isinstance(entry, dict) and "value" in entry]
+
+    def test_a_run_posts_each_of_its_events_once_after_its_rows_and_leaves_the_spool_empty(self):
+        self.every_task_spooled()
+        self.record()
+        rows = self.rows()
+        self.assertEqual(len(rows), 5)
+        self.assertTrue(all("value" not in e for e in self.written[:5]), "every row before any post")
+        self.assertEqual(sorted(e["job"]["name"] for e in self.posted()),
+                         ["dbt-run-k2", "k2.silver_readings", *sorted(f"station_readings.{t}" for t in
+                                                                       ("audit", "build", "fetch", "load", "publish"))])
+        for url, method, content_type, body, timeout in self.proxy.requests:
+            self.assertEqual((url, method, content_type, timeout),
+                             ("http://redpanda:8082/topics/k2.governance.openlineage", "POST", "application/vnd.kafka.json.v2+json", 10))
+            self.assertEqual(list(body), ["records"])
+            self.assertEqual(len(body["records"]), 1)  # each event alone
+        self.assertEqual(self.names(), {})  # events/ empty, this run's claimed/ removed, nothing set aside
+
+    def test_a_young_file_waits_an_old_partial_one_is_set_aside_and_each_old_one_is_anyones(self):
+        self.every_task_spooled()
+        young = self.spooled("airflow-20261127-021509.000000.json",
+                            ol_event("publish", 60, self.parent, "COMPLETE", "2026-11-27T02:15:30+00:00"), age=5)
+        writing = self.spooled("airflow-20261127-021509.100000.json", '{"eventTime": "2026-11-27T02:15', age=5)
+        self.spooled("airflow-20261127-021509.200000.json", '{"eventTime": "2026-11-27T02:15', age=45)  # cut off: never whole
+        other = ol_event("load", 70, uid(998), dag_id="daily_load")
+        self.spooled("airflow-20261127-021509.300000.json", other, age=1800)  # another DAG's, under an hour: its own record's
+        self.spooled("airflow-20261127-021509.400000.json", {**other, "run": {"runId": uid(71)}}, age=3700)  # over: anyone's
+        self.spooled("airflow-1.json", {**other, "run": {"runId": uid(72)}}, age=3700, where="claimed/daily_load__dead")
+        self.spooled("airflow-2.json", {**other, "run": {"runId": uid(73)}}, age=600, where="claimed/daily_load__live")
+        with self.assertRaises(AirflowFailException) as e:
+            self.record()
+        self.assertIn("airflow-20261127-021509.200000.json does not parse, set aside", str(e.exception))
+        self.assertNotIn("not posted", str(e.exception))
+        self.assertEqual(len(self.rows()), 5)
+        self.assertEqual(self.names(), {"events": [young.name, writing.name, "airflow-20261127-021509.300000.json"],
+                                        "claimed/daily_load__live": ["airflow-2.json"],
+                                        "unparsed": ["airflow-20261127-021509.200000.json"]})
+        ids = [e["run"]["runId"] for e in self.posted()]
+        self.assertIn(uid(71), ids)
+        self.assertIn(uid(72), ids)
+        self.assertEqual((len(ids), len(set(ids))), (9, 9), ids)  # five tasks, two dbt, two swept, each once
+        self.assertEqual({r["task"]: r["openlineage_run_id"] for r in self.rows()}["publish"], uid(60))  # young, read all the same
+
+    def test_lagging_events_of_the_dag_go_with_its_next_record(self):
+        """A DAG run's own events and record's are written after record; the next record posts them."""
+        self.every_task_spooled()
+        before = uid(500)
+        dag_complete = {**ol_event("x", 501, before, "COMPLETE"), "job": {"namespace": "k2", "name": "station_readings"}}
+        dag_complete["run"] = {"runId": before}
+        self.spooled("airflow-20261127-011600.000000.json", dag_complete, age=300)
+        self.spooled("airflow-20261127-011601.000000.json", ol_event("record", 502, before, "COMPLETE"), age=300)
+        bare = ol_event("record", 503, before, "COMPLETE")
+        del bare["run"]["facets"]  # the DAG's by its job's name alone
+        self.spooled("airflow-20261127-011602.000000.json", bare, age=300)
+        child = {**ol_event("x", 504, uid(505)), "job": {"namespace": "k2", "name": "dbt-run-k2"}}
+        child["run"]["facets"]["parent"]["job"]["name"] = "station_readings.build"  # the DAG's by its parent job's name
+        self.spooled("dbt-0.json", child, age=300)
+        self.record()
+        self.assertTrue({before, uid(502), uid(503), uid(504)} <= {e["run"]["runId"] for e in self.posted()})
+        self.assertEqual(self.names(), {})
+
+    def test_a_dead_proxy_fails_record_after_its_rows_and_a_later_record_posts_what_it_kept(self):
+        self.every_task_spooled()
+        self.proxy.answers = [urllib.error.URLError(TimeoutError("timed out"))]
+        with self.assertRaises(AirflowFailException) as e:
+            self.record()
+        self.assertIn("not posted, kept claimed for a later record: URLError", str(e.exception))
+        self.assertEqual(len(self.rows()), 5)
+        self.assertEqual(len(self.proxy.requests), 1)  # the first failure stops the rest: one timeout, not seven
+        mine = self.spool / f"claimed/station_readings__{RUN}"
+        kept = sorted(p.name for p in mine.iterdir())
+        self.assertEqual(len(kept), 7)
+        self.assertEqual(self.names().get("events"), None)
+        for p in mine.iterdir():  # an hour on, another DAG's record finds them
+            os.utime(p, (time.time() - 3700,) * 2)
+        self.written.clear()
+        self.proxy.requests.clear()
+        self.xcom = {}
+        self.record(crumbs=[], dag_id="daily_load")
+        self.assertEqual(sorted(e["run"]["runId"] for e in self.posted()), sorted(uid(n) for n in (1, 2, 3, 4, 5, 90, 91)))
+        self.assertEqual([p.name for p in mine.iterdir()], [])
+
+    def test_a_file_just_claimed_is_never_another_records_stale_file(self):
+        """Claiming sets a file's time, so an hour-old file this record holds is not taken by the next."""
+        self.spooled("airflow-0.json", ol_event("load", 80, uid(997), dag_id="daily_load"), age=7200)
+        self.proxy.answers = [ConnectionRefusedError("down")]
+        with self.assertRaises(AirflowFailException):
+            self.record(crumbs=[], dag_id="station_readings")
+        self.assertEqual(self.names(), {f"claimed/station_readings__{RUN}": ["airflow-0.json", *sorted(
+            f"dbt-{hashlib.sha256(json.dumps(e, separators=(',', ':')).encode()).hexdigest()}.json" for e in self.DBT)]})
+        self.xcom = {}
+        self.record(crumbs=[], dag_id="daily_load")  # another DAG's record, at once
+        self.assertEqual(self.proxy.requests[1:], [])
+        self.assertEqual(len(self.names()[f"claimed/station_readings__{RUN}"]), 3)
+
+    def test_a_2xx_that_names_an_error_or_no_offset_is_not_taken(self):
+        for answer in ({"offsets": [{"partition": 0, "offset": -1, "error_code": 50003}]}, {"offsets": [{"partition": 0}]},
+                       {"offsets": [{"partition": 0, "offset": 5, "error_code": 3, "error": "unknown topic"}]},
+                       {"offsets": []}, {}, ["offsets"], urllib.error.HTTPError(factory.PROXY, 500, "down", {}, None),
+                       ValueError("not JSON")):
+            with self.subTest(answer=answer):
+                self.setUp()
+                self.every_task_spooled()
+                self.proxy.answers = [answer]
+                with self.assertRaises(AirflowFailException) as e:
+                    self.record()
+                self.assertIn("not posted", str(e.exception))
+                self.assertEqual(len(list((self.spool / f"claimed/station_readings__{RUN}").iterdir())), 7)
+
+    def test_a_task_with_no_event_fails_record_after_its_rows_and_its_other_events_are_posted(self):
+        self.every_task_spooled()
+        (self.spool / "events/airflow-20261127-021503.000001.json").unlink()  # audit's
+        with self.assertRaises(AirflowFailException) as e:
+            self.record()
+        self.assertIn("no event of audit (passed) in the spool", str(e.exception))
+        self.assertEqual(len(self.rows()), 5)
+        self.assertEqual(len(self.posted()), 6)
+
+    def test_dropped_or_malformed_build_events_fail_record(self):
+        for events, message in (({"dropped": 812, "bytes": 600001}, '{"dropped": 812, "bytes": 600001}'),
+                                ("events", '"events"'), ([{"eventType": "START"}, 7], '[{"eventType": "START"}, 7]')):
+            with self.subTest(events=events):
+                self.setUp()
+                self.every_task_spooled()
+                self.xcom[("build", "result")] = {"exit": 0, "expire": [], "openlineage": events}
+                with self.assertRaises(AirflowFailException) as e:
+                    self.record()
+                self.assertIn(f"build's events are not delivered: {message}", str(e.exception))
+                self.assertEqual(len(self.posted()), 5)  # every task's event all the same
+
+    def test_a_file_another_record_takes_first_is_not_posted_twice(self):
+        self.every_task_spooled()
+        real, lost = os.rename, self.spool / "events/airflow-20261127-021502.000001.json"
+
+        def race(src, dst):
+            if Path(src) == lost:
+                os.remove(src)  # the other record's rename won
+                raise FileNotFoundError(src)
+            return real(src, dst)
+        with mock.patch.object(factory.os, "rename", side_effect=race):
+            self.record()
+        self.assertNotIn(uid(2), [e["run"]["runId"] for e in self.posted()])
+        self.assertEqual(len(self.posted()), 6)
+
+    def test_off_nothing_is_posted(self):
+        self.on = False
+        self.every_task_spooled()
+        self.record()
+        self.assertEqual(self.proxy.requests, [])
+
+    def test_a_failed_record_leaves_the_runs_state_as_its_data_tasks_set_it(self):
+        for dag in factory.build(GOLDEN).values():
+            for outcomes, want in (({"record": F}, "success"), ({"record": F, "build": F}, "failed")):
+                states, run = schedule(dag, outcomes)
+                self.assertEqual((states["record"], run), (F, want), (dag.dag_id, outcomes))
 
 
 class Facets(unittest.TestCase):
@@ -755,7 +941,7 @@ class FetchTimeout(unittest.TestCase):
 
 
 class NoProductCode(unittest.TestCase):
-    ALLOWED = {"__future__", "hashlib", "importlib", "json", "os", "re", "subprocess", "urllib", "datetime",
+    ALLOWED = {"__future__", "hashlib", "importlib", "json", "os", "re", "subprocess", "time", "urllib", "datetime",
                "pathlib", "airflow", "croniter", "oneshot"}
 
     def test_it_imports_only_stdlib_airflow_and_oneshot_and_loads_only_k2runs(self):
