@@ -21,8 +21,10 @@ What the phase 002 DAG factory reads, and nothing it decides at run time:
   for the one product that expires the platform's run records hourly, their tables (maintain()).
 - A kafka connector (I-1, docs/development/phase-001-interfaces.md) lands lake.<fence>.landing and
   stages its one bronze table from it, keyed (kafka_partition, kafka_offset), its values the
-  record's timestamp, its writer schema id and the decoded envelope's columns, no fetch task. A public-api connector runs the fetch one-shot
-  on k2-egress as a file kind does, pagination none only (k2gen check connectors.*).
+  record's timestamp, its writer schema id and the decoded envelope's columns, no fetch task; for
+  a json envelope (I-3) the record's timestamp and its payload text, by the same code (the
+  contract's columns less key and lineage). A public-api connector runs the fetch one-shot
+  on k2-egress as a file kind does, pagination none or page (k2gen check connectors.*).
 - A product's `refresh` property is copied as `refresh`, {product, rules}: the product whose DAG
   a build degraded by one of the warn rules in `rules` starts (W1-6); k2gen check refresh.*
   (checks/refresh.py) has held product to an upstream, scheduled, one-hop target and each of rules
