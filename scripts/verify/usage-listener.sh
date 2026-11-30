@@ -35,9 +35,15 @@
 #     access_verify reads a whole table: more rows than `limit` is 422 result_too_large until I-5's
 #     cursor, services/k2-api/k2api/app.py), answered 200: an event with the caller as context.user
 #     and svc.api as context.principal, source k2-api, and no k2-api event with another principal
-#   6 the broker killed (SIGKILL) during 40 queries and started again: every query answered, each
-#     under 2 s; events there before the kill; events of the queries answered in the outage counted
-#     delivered late or lost; bytes per event (n, median, mean, max) on an INFO line
+#   6 a down broker never fails or slows a query, and the producer delivers again once it is back:
+#     after claim 3's stop, a probe query every 10 s until one's event lands, within 300 s (more
+#     than the producer's default 120 s delivery timeout), the delay from the broker's answer
+#     printed and each earlier probe counted delivered late or lost; then the broker killed
+#     (SIGKILL) during 40 queries and started 10 s later: every query answered, each under 2 s,
+#     events there before the kill (the listener was live), events of the queries answered in the
+#     outage counted delivered late or lost. INFO lines: bytes per event (n, median, mean, max) and
+#     the exception classes Trino logged for the producer, the mechanism of any loss. What it does
+#     not prove: that no event is lost (claim 3's stop loses them; the soak's landing measures it)
 # Then `usage-listener: <n> PASS, <m> FAIL in <s> s`; exit 0 only on 6 PASS. The run is a slot job
 # (about 15 minutes): refused while another container job runs or under 10 GiB available (Trino,
 # k2-api and the broker beside the lake). A killed run leaves the lake to
@@ -226,6 +232,9 @@ def judge(cmd, d, *args):
     if cmd == "seen":  # every query of the label has its event on the topic
         rows = load(d, args[0])
         sys.exit(0 if rows and all(r["queryId"] in ids for r in rows) else 1)
+    if cmd == "seen-any":  # some query of the recovery probes r0, r1, ... has its event on the topic
+        rows = [r for x in sorted(d.glob("r[0-9]*.json")) for r in json.loads(x.read_text())]
+        sys.exit(0 if any(r["queryId"] in ids for r in rows) else 1)
     f = facts(d)
     num = lambda k, default=-1: int(f.get(k, default))
     answered = lambda rows: bool(rows) and all(r.get("error") is None for r in rows)
@@ -325,12 +334,20 @@ def judge(cmd, d, *args):
     sizes = [len(r["value"]) for r in recs]
     size = (f"n {len(sizes)}, median {statistics.median(sizes):.0f}, mean {statistics.mean(sizes):.0f}, max {max(sizes)}"
             if sizes else "no record")
-    claim(6, f.get("live_c6pre") == "1" and answered(c6) and len(c6) == 40 and slowest(c6) < 2 and bool(got(before)) and bool(outage),
-          f"listener live after the stop's restart: {f.get('live_c6pre') == '1'}; killed during {len(c6)} queries {says(c6)}, slowest "
-          f"{slowest(c6)} s (bound 2 s); events before the kill {len(got(before))}/{len(before)}, of queries answered in the outage "
-          f"{len(got(outage))} delivered late and {len(outage) - len(got(outage))} lost of {len(outage)}, after the broker's start "
-          f"{len(got(after))}/{len(after)}; bytes per event {size}")
+    probes = [load(d, x.stem) for x in sorted(d.glob("r[0-9]*.json"), key=lambda x: int(x.stem[1:]))]
+    first = next((i for i, rows in enumerate(probes) if got(rows)), None)
+    earlier = probes[:first] if first is not None else probes
+    late = sum(bool(got(rows)) for rows in earlier)
+    stopped = float(f.get("back_at", "nan")) - float(f.get("stop_at", "nan"))
+    recovered = f.get("recovered_s", "none")
+    claim(6, recovered != "none" and answered(c6) and len(c6) == 40 and slowest(c6) < 2 and bool(got(before)) and bool(outage),
+          f"after a {stopped:.0f} s stop, the first probe event landed {recovered} s after the broker answered again (probe "
+          f"{'none' if first is None else first + 1} of {len(probes)}; the earlier probes' events: {late} delivered late, "
+          f"{len(earlier) - late} lost); then killed for 10 s during {len(c6)} queries {says(c6)}, slowest {slowest(c6)} s (bound 2 s); "
+          f"events before the kill {len(got(before))}/{len(before)}, of queries answered in the outage {len(got(outage))} delivered "
+          f"late and {len(outage) - len(got(outage))} lost of {len(outage)}, after the broker's start {len(got(after))}/{len(after)}")
     print(f"INFO bytes per event: {size}")
+    print(f"INFO the producer's exception classes in Trino's log (class:count): {f.get('producer_errors') or 'none'}")
 
 
 if __name__ == "__main__":
@@ -367,6 +384,17 @@ rp_up() {  # throwaway-lake.sh's broker (compose's image, dev-container, one sha
 consume() {  # the topic whole: rpk's header line, then the key and value bytes, per record
   timeout 60 docker exec "$RPC" rpk topic consume "$TOPIC" -o :end -f '%p %o %K %V\n%k%v\n' > "$U/topic.bin" 2> "$U/consume.err"
 }
+recover() {  # recover <seconds>: a probe query r0, r1, ... every 10 s until one's event is on the topic
+  local t0=$SECONDS i=0
+  while [ $((SECONDS - t0)) -lt "$1" ]; do
+    probe queries "r$i" 1 0 >> "$U/recover.log"
+    if consume && judge seen-any "$U"; then
+      fact recovered_s "$((SECONDS - t0))"; echo "$P: the producer delivered again, $((SECONDS - t0)) s after the broker answered"; return 0
+    fi
+    i=$((i + 1)); sleep 10
+  done
+  fact recovered_s none; echo "$P: no probe event in $1 s"
+}
 wait_events() {  # wait_events <label> <seconds>: until every query of <label> has its event on the topic
   local t0=$SECONDS
   while [ $((SECONDS - t0)) -lt "$2" ]; do
@@ -400,19 +428,20 @@ probe queries c1 3 0.2
 wait_events c1 60
 probe queries c4 2 0 fail                                                        # 4: a failed query
 probe rest c5                                                                    # 5
-docker stop -t 10 "$RPC" >/dev/null; echo "$P: broker stopped"                    # 3
+fact stop_at "$(now)"; docker stop -t 10 "$RPC" >/dev/null; echo "$P: broker stopped"  # 3
 probe queries c3 20 0.5
 fact maxblock "$(logged 'max\.block\.ms *[=:] *1000([^0-9]|$)')"
 fact maxblock_default "$(logged 'max\.block\.ms *[=:] *60000')"
-docker start "$RPC" >/dev/null; rp_wait                                          # 6
-probe queries c6pre 1 0
-wait_events c6pre 90
+docker start "$RPC" >/dev/null; rp_wait; fact back_at "$(now)"                    # 6
+recover 300
 probe queries c6 40 0.5 & bg=$!
 sleep 5; fact kill_at "$(now)"; docker kill "$RPC" >/dev/null; echo "$P: broker killed"
 sleep 10; fact start_at "$(now)"; docker start "$RPC" >/dev/null; echo "$P: broker started"
 wait "$bg"
 rp_wait && sleep 30  # late deliveries
 consume || echo "$P: the topic could not be read: $(tail -2 "$U/consume.err")"
+fact producer_errors "$(docker logs "$TRINO" 2>&1 | grep -E 'WARN|ERROR' | grep -i kafka | grep -oE '[A-Za-z]+(Exception|Error)\b' \
+  | sort | uniq -c | awk '{printf "%s%s:%s", NR > 1 ? "," : "", $2, $1}')"
 
 judge claims "$U" "$STATE/releases/$ID/compiled/trino/etc/event-listener.properties" | tee "$U/claims"
 pass=$(grep -c '^PASS' "$U/claims"); fail=$(grep -c '^FAIL' "$U/claims")
