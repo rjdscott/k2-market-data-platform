@@ -44,8 +44,10 @@ NAME = re.compile(r"[a-z][a-z0-9_]*")  # a relation part or a column (catalog-pr
 SITE = Path("/srv/k2-site")  # the k2-site volume, read-only: <name>/current/ of each generated site
 CURRENT = "current"  # the link each generator renames onto its newest tree (k2site.CURRENT)
 RUN_FACTS = "run-facts.json"  # the catalog site's run facts, in each of its trees (I-4)
-# The catalog site is static HTML with one inline <style> and no script, image or font.
-CATALOG_CSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+# The catalog site is static HTML with one inline <style>, no image or font, and one script: the
+# search page's filter, search.js, loaded from this origin (I-6). No inline script runs.
+CATALOG_CSP = ("default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; "
+               "base-uri 'none'; form-action 'none'")
 # dbt's docs app: one index.html of inline script and style (AngularJS, which falls back to its
 # no-eval mode under a CSP), data: fonts and images, manifest.json and catalog.json fetched from
 # this origin. Nothing else: its usage tracker and any external asset are refused.
