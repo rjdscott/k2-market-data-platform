@@ -9,7 +9,11 @@ marts are retired to `legacy/v3-lake-ingest/` and their tables dropped. Live cry
 reaches the lake again as products (`docs/architecture/23-crypto-as-products.md`): Kraken's trades
 land from Redpanda and its listing from the venue's public REST API, and a security master,
 canonical trades and candles build from them; `candles-eur` and `fx-crosses` join them to the
-ECB's rates as at a point in time (`25-joins-across-domains.md`). Kraken is the only venue in the
+ECB's rates as at a point in time (`25-joins-across-domains.md`). The `governance` domain lands
+Trino's completed queries (`query-usage`, ADR-064) and the run path's OpenLineage events
+(`lineage-events`, ADR-065), each from its own topic; tables keep the snapshot days their contracts
+declare (ADR-067); readers reach the last seven days through day-slot views (ADR-066; chapter 26).
+Kraken is the only venue in the
 lake, and no reader holds a grant on a Kraken-derived product until its terms are recorded.
 `make hold` and `make unhold` stop and release a product, `make rebuild PRODUCT=<domain>/<product>`
 builds one again from its inputs, and `make backup` with `make restore-drill` is the lake's backup
@@ -28,7 +32,7 @@ compiles a tag's documents into a sealed release (`make release TAG=<annotated t
 `make deploy RELEASE=<id>` swaps it in by pointer, `make release-verify` checks it and
 `make rollback` undoes it (ADR-058). Airflow, Spark, Prometheus and k2-api mount the releases
 root too: Airflow reads its DAGs and Prometheus its alert rules through their pointers, and each
-DAG run pins one release for its Spark scripts and one-shots. k2-api serves read-only REST, the
+DAG run pins one release for its Spark scripts and one-shots. k2-api serves read-only REST (lineage, a keyset cursor, `as_of`), the
 catalog site and the dbt docs on `127.0.0.1:${K2_API_PORT:-8095}`, each data request run on
 Trino as its caller. Lakekeeper has no authentication, so it is on network `k2-catalog` alone
 with no host port (ADR-059 part 7; `make catalog-fence` probes it); MinIO publishes no host port
@@ -166,6 +170,9 @@ considered before committing*.
   summary comment in `docker-compose.yml`. The 25 CPU / 48 GiB ceiling at the
   bootstrap peak (ADR-045, gated by `scripts/check-budget.py`) is a stated
   constraint of the project, not an accident.
+- **Deploy creates no Kafka topic.** `redpanda-init` runs `docker/redpanda/init.sh` from the checkout:
+  before `make deploy` of a release that adds a topic, `docker compose run --rm redpanda-init` from
+  the live checkout at that tag (`docs/runbooks/deploy-a-release.md` section 9).
 - **Bind-mount gotcha:** file-level bind mounts pin the inode. Editing
   `config/instruments.yaml` in place needs
   `docker compose up -d --force-recreate --no-deps <service>`; `docker restart`
@@ -197,6 +204,9 @@ make test-api      # k2-api's tests and ruff from its own lock; a fake at its on
 make test-platform # the run-records client, the catalog site generator and the dbt wrapper; fakes only
 make access-verify RELEASE=<dir>  # every tests/access/expectations.yaml row on a throwaway lake; LIVE=1: the stack's, in a tools one-shot, `.env` loaded
 make test-access RELEASE=<dir>    # the suite's own proofs: a loosened rule must fail its row
+make api-verify [RELEASE=<dir>]  # k2-api against SQL, a cursor walk, as_of, on a throwaway; LIVE=1 the stack's
+make demo          # the four demo moments on the live release; holds the container slot
+make soak-diff RELEASE=<id>  # does a release change the soaked data path? SAME or CHANGED
 make catalog-fence # dial every probe row from its network: Lakekeeper refused or open as expected
 make spine-e2e     # the release and rules spine end to end from a scratch clone; run at merge points
 ```
