@@ -53,6 +53,7 @@ VIEWS = "compiled/trino/views.json"  # k2gen.model.VIEWS: each reader view's bas
 RUNS = '"governance"."run_records"."run_record"'  # svc.catalog's exact table rule in rules.json
 TESTS = '"governance"."quality_results"."test_results"'  # likewise; the reader view
 RUN_WINDOW_DAYS = 35  # ponytail: runs older than this are not read; widen when a product runs less than monthly
+BUILDS = 5  # the last runs' outcomes a page lists (I-6)
 NOT_YET = {"TABLE_NOT_FOUND", "SCHEMA_NOT_FOUND"}  # a base before its first build, as k2-api reads it
 REF_TYPE = {"audited": "TAG", "main": "BRANCH"}  # k2gen.model.tested_ref, as `$refs` types it
 POLICY_KINDS = ("delay", "mask", "rowScope")  # k2-v2.schema.json#/$defs/rolePolicy; a new one fails the tests
@@ -118,11 +119,16 @@ def load(release: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
 def read_facts(conn: Any, release: Path) -> dict[str, Any]:
     """Every fact the pages show, read as svc.catalog with bound values. A product never built has
-    no entry in `outputs` with a snapshot; Trino unreachable raises FactsUnavailable."""
+    no entry in `outputs` with a snapshot; Trino unreachable raises FactsUnavailable. Per product
+    (I-6): `lastRun`, the newest run of the window; `builds`, its newest BUILDS runs, newest first,
+    each {runId, at, ok, failedTasks}, a run of the product's DAG whichever tasks it has; `tests`, the
+    newest dbt invocation's counts by status, and `testsByName`, its tests [{name, status, failures}]
+    sorted by name, never a test's message."""
     _, docs = load(release)
     bases = {v["relation"]: v["base"] for v in json.loads((release / VIEWS).read_text())["views"]}
     ids = [d["id"] for d in docs]
-    products: dict[str, dict[str, Any]] = {pid: {"outputs": {}, "lastRun": None, "tests": None, "state": None, "gaps": []} for pid in ids}
+    products: dict[str, dict[str, Any]] = {pid: {"outputs": {}, "lastRun": None, "tests": None, "state": None, "gaps": [],
+                                                 "testsByName": [], "builds": []} for pid in ids}
     for doc in docs:
         for out in doc["outputs"]:
             if not out["relation"] or not out["testedRef"]:
@@ -146,11 +152,17 @@ def read_facts(conn: Any, release: Path) -> dict[str, Any]:
            array_agg("task") FILTER (WHERE "event" IN ('failed', 'rolled_back')))), ', '), '') AS failed
   FROM {RUNS}
   WHERE "product_id" IN ({marks}) AND "recorded_at" > current_timestamp - INTERVAL '{RUN_WINDOW_DAYS}' DAY
-  GROUP BY "product_id", "run_id")
-SELECT "product_id", max_by("run_id", at), max(at), max_by(ok, at), max_by(failed, at), max(at) FILTER (WHERE ok)
-FROM runs GROUP BY "product_id\"""", ids)
-    for pid, run_id, at, ok, failed, last_ok in runs or []:
-        products[pid]["lastRun"] = {"runId": run_id, "at": at, "ok": ok, "failedTasks": failed, "lastOkAt": last_ok}
+  GROUP BY "product_id", "run_id"),
+ranked AS (
+  SELECT *, row_number() OVER (PARTITION BY "product_id" ORDER BY at DESC, "run_id" DESC) AS n,
+         max(CASE WHEN ok THEN at END) OVER (PARTITION BY "product_id") AS last_ok
+  FROM runs)
+SELECT "product_id", "run_id", at, ok, failed, last_ok FROM ranked WHERE n <= {BUILDS} ORDER BY "product_id", n""", ids)
+    for pid, run_id, at, ok, failed, last_ok in runs or []:  # each product's newest run first
+        run = {"runId": run_id, "at": at, "ok": ok, "failedTasks": failed}
+        if products[pid]["lastRun"] is None:
+            products[pid]["lastRun"] = run | {"lastOkAt": last_ok}
+        products[pid]["builds"].append(run)
     recs = _rows(conn, f"""SELECT "product_id", "run_id", "task", "event", "recorded_at", "inputs", "detail" FROM {RUNS}
 WHERE "product_id" IN ({marks}) AND "recorded_at" > current_timestamp - INTERVAL '{RUN_WINDOW_DAYS}' DAY
 AND ("task" = 'build' OR "event" = 'offset_gap')""", ids)  # ponytail: every build row of the window; narrow to the newest run when a product builds often
@@ -164,13 +176,15 @@ AND ("task" = 'build' OR "event" = 'offset_gap')""", ids)  # ponytail: every bui
     tests = _rows(conn, f"""WITH newest AS (
   SELECT "product_id", max_by("dbt_invocation_id", "run_started_at") AS inv, max("run_started_at") AS at
   FROM {TESTS} WHERE "product_id" IN ({marks}) GROUP BY "product_id")
-SELECT t."product_id", n.inv, n.at, t."status", count(*)
-FROM {TESTS} t JOIN newest n ON t."product_id" = n."product_id" AND t."dbt_invocation_id" = n.inv
-GROUP BY t."product_id", n.inv, n.at, t."status\"""", ids)
-    for pid, inv, at, status, n in tests or []:
+SELECT t."product_id", n.inv, n.at, t."test_name", t."status", t."failures"
+FROM {TESTS} t JOIN newest n ON t."product_id" = n."product_id" AND t."dbt_invocation_id" = n.inv""", ids)  # never "message": a unit test's diff holds rows
+    for pid, inv, at, name, status, failures in tests or []:
         entry = products[pid]["tests"] or {"invocation": inv, "at": at, "counts": {}}
-        entry["counts"][status] = n
+        entry["counts"][status] = entry["counts"].get(status, 0) + 1
         products[pid]["tests"] = entry
+        products[pid]["testsByName"].append({"name": name, "status": status, "failures": failures})
+    for pf in products.values():
+        pf["testsByName"].sort(key=lambda t: (t["name"] or "", t["status"] or ""))
     return {"available": True, "products": products}
 
 

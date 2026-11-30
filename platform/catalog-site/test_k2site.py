@@ -371,7 +371,8 @@ def test_read_facts_binds_values_and_reads_the_bases_refs(tmp_path: Path) -> Non
                  'min("recorded_at")': [(T,)],
                  "WITH runs AS": [("fx-reference.rates", "r/1", T, True, "", T)],
                  '"task" = \'build\'': [],
-                 "WITH newest AS": [("fx-reference.rates", "inv-1", T, "pass", 7), ("fx-reference.rates", "inv-1", T, "fail", 1)]})
+                 "WITH newest AS": [("fx-reference.rates", "inv-1", T, f"t{i}", "pass", 0) for i in range(7)]
+                 + [("fx-reference.rates", "inv-1", T, "t7", "fail", 3)]})
     got = k2site.read_facts(conn, rel)
     pf = got["products"]["fx-reference.rates"]
     assert pf["outputs"] == {"fx-reference.rates.daily": {"snapshot": 42, "publishedAt": T},
@@ -392,7 +393,32 @@ def test_read_facts_with_no_run_records_yet(tmp_path: Path) -> None:
     rel = release(tmp_path, product())
     conn = Conn({"$refs": not_found(), "WITH runs AS": not_found(), "WITH newest AS": not_found(), '"task" = \'build\'': not_found()})
     pf = k2site.read_facts(conn, rel)["products"]["fx-reference.rates"]
-    assert pf == {"outputs": {"fx-reference.rates.daily": {"snapshot": None, "publishedAt": None}}, "lastRun": None, "tests": None, "state": None, "gaps": []}
+    assert pf == {"outputs": {"fx-reference.rates.daily": {"snapshot": None, "publishedAt": None}}, "lastRun": None, "tests": None, "state": None,
+                  "gaps": [], "testsByName": [], "builds": []}
+
+
+def test_read_facts_gives_each_tests_status_by_name_and_the_last_runs_newest_first(tmp_path: Path) -> None:
+    rel = release(tmp_path, product(), product("reference-data.calendars"))
+    t = [datetime(2026, 11, 27, h, 0, tzinfo=timezone.utc) for h in range(10)]
+    conn = Conn({"$refs": [], "WITH runs AS": [("fx-reference.rates", "r/9", t[9], False, "build", t[8]),  # Trino's order: newest first
+                                               ("fx-reference.rates", "r/8", t[8], True, "", t[8]),
+                                               ("reference-data.calendars", "c/1", t[1], True, "", t[1])],
+                 '"task" = \'build\'': [],
+                 "WITH newest AS": [("fx-reference.rates", "inv-2", t[9], "unique_x", "fail", 2),
+                                    ("fx-reference.rates", "inv-2", t[9], "not_null_day", "pass", 0)]})
+    got = k2site.read_facts(conn, rel)["products"]
+    pf = got["fx-reference.rates"]
+    assert pf["lastRun"] == {"runId": "r/9", "at": t[9], "ok": False, "failedTasks": "build", "lastOkAt": t[8]}
+    assert pf["builds"] == [{"runId": "r/9", "at": t[9], "ok": False, "failedTasks": "build"},
+                            {"runId": "r/8", "at": t[8], "ok": True, "failedTasks": ""}]
+    assert pf["testsByName"] == [{"name": "not_null_day", "status": "pass", "failures": 0},
+                                 {"name": "unique_x", "status": "fail", "failures": 2}]
+    assert pf["tests"] == {"invocation": "inv-2", "at": t[9], "counts": {"fail": 1, "pass": 1}}
+    assert got["reference-data.calendars"]["builds"] == [{"runId": "c/1", "at": t[1], "ok": True, "failedTasks": ""}]
+    assert got["reference-data.calendars"]["testsByName"] == []
+    runs = next(sql for sql, _ in conn.calls if "WITH runs AS" in sql)
+    assert f"n <= {k2site.BUILDS}" in runs and k2site.BUILDS == 5 and 'ORDER BY "product_id", n' in runs
+    assert not any('"message"' in sql for sql, _ in conn.calls)  # a unit test's diff holds rows: never read
 
 
 @pytest.mark.parametrize("error", [trino.exceptions.HttpError("503"), ConnectionRefusedError(), not_found("PERMISSION_DENIED")])
