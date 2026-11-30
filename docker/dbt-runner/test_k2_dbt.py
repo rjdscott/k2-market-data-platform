@@ -8,6 +8,7 @@ and selects only columns that snapshot holds with the view's types (no "broken" 
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import importlib.util
 import json
 import os
@@ -16,7 +17,7 @@ import subprocess
 import sys
 import time
 import types
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -43,10 +44,17 @@ INPUT = w.Input("fx.ecb-fx.rates", "fx.ecb_fx__base.rates", True, "audited", "ec
 UUID = "0123abcd-0000-4000-8000-000000000000"
 
 
-def ctx(run="access_canary/r1", inputs=(INPUT,), outputs=((OUT, VIEW),), incremental=False, full_refresh=False):
+def ctx(run="access_canary/r1", inputs=(INPUT,), outputs=((OUT, VIEW),), incremental=False, full_refresh=False, slots=False):
     return w.Ctx(RELEASE, Path(f"/k2/releases/{RELEASE}"), "governance.access-canary", run, "governance", "access_canary",
-                 "dbt_access_canary", "pub_access_canary", tuple(w.Output(r, v, ("region",), (), incremental) for r, v in outputs),
+                 "dbt_access_canary", "pub_access_canary",
+                 tuple(w.Output(r, v, ("region",), (), incremental, slot_views(v) if slots else ()) for r, v in outputs),
                  tuple(inputs), datetime.now(timezone.utc), full_refresh)
+
+
+def slot_views(view):
+    """A view's ASOF_SLOTS day-slot views, as lake.emit lists them under VIEWS' `slots` (I-9)."""
+    return tuple(dataclasses.replace(view, relation=k2.slot_view_relation(view.relation, i), slot=i, slot_of=view.relation)
+                 for i in range(k2.ASOF_SLOTS))
 
 
 class Crash(BaseException):
@@ -95,6 +103,7 @@ class Fake:
         self.optimize_commits = True  # an optimize with nothing to rewrite commits nothing
         self.compaction: dict = {}  # overrides of the optimize's snapshot: a forged one
         self.after_optimize = None
+        self.ignored: set[str] = set()  # ref names the catalog's commit answers for and drops
 
     # -- set-up
     def seed(self, rel=OUT, cols=V1, tagged=True, record=True):
@@ -110,7 +119,7 @@ class Fake:
 
     def _snap(self, rel, cols, passed, query_id=None, **summary):
         sid = next(self.ids)
-        t = self.tables.setdefault(rel, {"snaps": {}, "schema": None, "main": None, "tag": None})
+        t = self.tables.setdefault(rel, {"snaps": {}, "schema": None, "main": None, "tag": None, "asof": {}})
         self.meta[sid] = {"committed_at": datetime.now(timezone.utc), "query_id": query_id, "parent": t["main"],
                           "operation": "append", "records": "12", "position_deletes": "2", "equality_deletes": "0",
                           "data_files": "3", "delete_files": "2", **summary}
@@ -146,7 +155,7 @@ class Fake:
             out["main"] = ("BRANCH", t["main"])
         if t["tag"] is not None:
             out["audited"] = ("TAG", t["tag"])
-        return out
+        return out | {name: ("TAG", sid) for name, sid in t["asof"].items()}  # the day slots' tags and markers (I-9)
 
     def columns(self, rel, snapshot):
         t = self.tables[rel]
@@ -273,14 +282,23 @@ class Fake:
         self.commits.append(changes)
         if self.commit_status:
             return self.commit_status
-        for ch in changes:
+        for ch in changes:  # every requirement of every change, then every update: one commit or none (spike g)
             t = self.tables[f"{warehouse}_build.{ch['identifier']['namespace'][0]}.{ch['identifier']['name']}"]
             for r in ch["requirements"]:
-                if t["main" if r["ref"] == "main" else "tag"] != r["snapshot-id"]:
+                if {"main": t["main"], "audited": t["tag"]}.get(r["ref"], t["asof"].get(r["ref"])) != r["snapshot-id"]:
                     return 409
         for ch in changes:
             t = self.tables[f"{warehouse}_build.{ch['identifier']['namespace'][0]}.{ch['identifier']['name']}"]
-            t["tag"] = ch["updates"][0]["snapshot-id"]
+            for u in ch["updates"]:
+                if u["ref-name"] in self.ignored:  # a catalog that answers and drops an update
+                    continue
+                if u["action"] == "remove-snapshot-ref":
+                    del t["asof"][u["ref-name"]]
+                elif u["ref-name"] == "audited":
+                    t["tag"] = u["snapshot-id"]
+                else:
+                    assert u["action"] == "set-snapshot-ref" and u["type"] == "tag", u
+                    t["asof"][u["ref-name"]] = u["snapshot-id"]
         self.check()
         if self.crash == "tag":
             raise Crash
@@ -908,7 +926,7 @@ def lost(views=(VIEW,)):
     fake = Catalogued(views)
     for rel in fake.view_of:
         fake.seed(rel)
-    fake.tables[OUT] = {"snaps": {}, "schema": dict(V1), "main": None, "tag": None}
+    fake.tables[OUT] = {"snaps": {}, "schema": dict(V1), "main": None, "tag": None, "asof": {}}  # a new table: no ref of the old one
     return fake
 
 
@@ -1870,3 +1888,223 @@ def test_the_rows_name_the_command_only_when_the_events_name_exactly_one(real):
     assert w.dbt_run(upper, PARENT) is None  # not the run-record schema's pattern
     assert w.dbt_run([], PARENT) is None and w.dbt_run({"dropped": 9, "bytes": 1}, PARENT) is None
     assert w.dbt_run([{"run": "x"}, {"run": {"facets": None}}], PARENT) is None
+
+
+# ---- B1-S4a and S4b: the day slots. Without slots, every call to the lake is what it was before them --
+
+class Recording:
+    """The io a run is given, every call to it recorded in order, name and arguments: the statements
+    sent to Trino, the refs, columns and snapshots read, the catalog commits, the run records."""
+
+    def __init__(self, fake):
+        self.fake, self.calls = fake, []
+
+    def __getattr__(self, name):
+        attr = getattr(self.fake, name)
+        if not callable(attr):
+            return attr
+
+        def call(*args, **kwargs):
+            self.calls.append([name, args, kwargs])
+            return attr(*args, **kwargs)
+        return call
+
+
+AT = datetime(2026, 11, 30, 10, 0, tzinfo=timezone.utc)  # every recorded run's start, so its rows are fixed
+
+
+def out2(f):
+    f.view_of = {OUT: VIEW, OUT2: VIEW2}
+    f.seed(OUT2)
+
+
+# name: (set-up of a seeded fake, the run's context): every path of steps 1 to 6 without slots
+TRANSCRIPTS = {
+    "pass": (lambda f: None, {}),
+    "schema change": (lambda f: f.build.__setitem__(OUT, V2), {}),
+    "first publish": (lambda f: (f.tables.clear(), f.records.clear(), f.views.clear()), {}),
+    "failed test": (failing, {}),
+    "build error after a schema change": (lambda f: (f.build.__setitem__(OUT, V2), build_error(f)), {}),
+    "write after its tests": (lambda f: setattr(f, "after_dbt", lambda g: g._snap(OUT, V1, False, query_id=ORPHAN_AFTER)), {}),
+    "tag commit refused": (lambda f: setattr(f, "commit_status", 409), {}),
+    "no common column": (lambda f: f.build.__setitem__(OUT, {"other": "varchar"}), {}),
+    "compaction": (lambda f: f.file_counts.__setitem__(OUT, dict(DUE)), {"incremental": True}),
+    "warn": (lambda f: setattr(f, "extra_results", [warn("test.k2.held_rows_zero")]), {}),
+    "unfinished run": (lambda f: (f.records.append(dict(run_id="access_canary/r0", product_id="governance.access-canary", task="build",
+                                                        event="started", table_name=OUT, snapshot_before=f.tables[OUT]["main"],
+                                                        snapshot_after=None)), f._snap(OUT, V2, False)), {}),
+    "two outputs": (out2, {"outputs": ((OUT, VIEW), (OUT2, VIEW2))}),
+}
+
+
+def transcript(monkeypatch, case, c=None):
+    """One run of a case on a fresh fake through Recording: its calls, exit and result line."""
+    monkeypatch.setattr(w, "client_tag", lambda: "k2-dbt-" + "0" * 32)
+    setup, kw = TRANSCRIPTS[case]
+    fake = Fake()
+    fake.seed()
+    fake.input_at = AT - timedelta(minutes=30)
+    setup(fake)
+    io = Recording(fake)
+    code, expire = w.run(c or dataclasses.replace(ctx(**kw), started_at=AT), io, xcom := {})
+    return {"calls": io.calls, "exit": code, "expire": expire, "xcom": xcom}
+
+
+# The sha256 of every case's transcript, recorded on the wrapper before the day slots (B1-S4a's parent,
+# phase/006-007-b1 at 7c87608): a run of a release with no slots sends exactly what it sent then.
+NO_SLOTS_SHA256 = "b633247090193cc84149ca7a9919f305dac884f1f3331fe26f89ccf4f6856eb6"
+
+
+def test_without_slots_every_call_to_the_lake_is_what_it_was_before_them(monkeypatch):
+    runs = {case: transcript(monkeypatch, case) for case in sorted(TRANSCRIPTS)}
+    assert {case: r["exit"] for case, r in runs.items()} == {
+        "build error after a schema change": 2, "compaction": 0, "failed test": 1, "first publish": 0, "no common column": 3,
+        "pass": 0, "schema change": 0, "tag commit refused": 3, "two outputs": 0, "unfinished run": 0, "warn": 0,
+        "write after its tests": 3}
+    names = {name for r in runs.values() for name, _, _ in r["calls"]}
+    assert {"refs", "sql", "commit", "record", "dbt", "optimize", "columns", "snapshot", "history", "drift"} <= names  # every kind recorded
+    text = json.dumps(runs, sort_keys=True, default=str)
+    assert hashlib.sha256(text.encode()).hexdigest() == NO_SLOTS_SHA256, text[:2000]
+
+
+DAY = date(2026, 11, 30)
+SLOT = k2.slot_of(DAY)
+TAG_I, MARK_I = k2.slot_tag(SLOT), k2.slot_marker(SLOT, DAY)
+
+
+def at_day(monkeypatch, *instants):
+    """w.clock answers each instant in turn (the last one again); returns the list of its reads."""
+    reads = []
+
+    def clock():
+        reads.append(instants[min(len(reads), len(instants) - 1)])
+        return reads[-1]
+    monkeypatch.setattr(w, "clock", clock)
+    return reads
+
+
+def noon(day=DAY):
+    return datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc)
+
+
+def test_a_publish_moves_audited_the_days_slot_and_its_marker_in_one_commit(monkeypatch):
+    reads = at_day(monkeypatch, noon())
+    fake = Fake()
+    s0 = fake.seed()
+    old = DAY - timedelta(days=k2.ASOF_SLOTS)  # the publish eight days before held the slot
+    other = k2.slot_tag((SLOT + 1) % k2.ASOF_SLOTS)
+    fake.tables[OUT]["asof"] = {TAG_I: s0, k2.slot_marker(SLOT, old): s0, other: s0, f"{other}_19700101": s0}
+    assert w.run(ctx(slots=True), fake) == (0, [])
+    t = fake.tables[OUT]
+    tested = t["tag"]
+    assert tested == t["main"] != s0 and len(reads) == 1
+    assert t["asof"] == {TAG_I: tested, MARK_I: tested, other: s0, f"{other}_19700101": s0}  # the other seven untouched
+    ((change,),) = fake.commits
+    assert change["requirements"] == [
+        {"type": "assert-ref-snapshot-id", "ref": "main", "snapshot-id": tested},
+        {"type": "assert-ref-snapshot-id", "ref": "audited", "snapshot-id": s0},
+        {"type": "assert-ref-snapshot-id", "ref": TAG_I, "snapshot-id": s0},
+        {"type": "assert-ref-snapshot-id", "ref": k2.slot_marker(SLOT, old), "snapshot-id": s0}]
+    assert change["updates"] == [
+        {"action": "set-snapshot-ref", "ref-name": "audited", "type": "tag", "snapshot-id": tested},
+        {"action": "set-snapshot-ref", "ref-name": TAG_I, "type": "tag", "snapshot-id": tested},
+        {"action": "set-snapshot-ref", "ref-name": MARK_I, "type": "tag", "snapshot-id": tested},
+        {"action": "remove-snapshot-ref", "ref-name": k2.slot_marker(SLOT, old)}]
+    assert audited_row(fake)["snapshot_after"] == tested
+
+
+def test_a_first_slot_asserts_it_absent_and_a_second_publish_that_day_moves_it_again(monkeypatch):
+    at_day(monkeypatch, noon())
+    fake = Fake()
+    fake.seed()
+    assert w.run(ctx(slots=True), fake)[0] == 0
+    first = fake.tables[OUT]["tag"]
+    assert fake.commits[0][0]["requirements"][2:] == [{"type": "assert-ref-snapshot-id", "ref": TAG_I, "snapshot-id": None}]
+    assert w.run(ctx("access_canary/r2", slots=True), fake)[0] == 0
+    second = fake.tables[OUT]["tag"]
+    assert second != first and fake.tables[OUT]["asof"] == {TAG_I: second, MARK_I: second}
+    (change,) = fake.commits[1]
+    assert change["requirements"][2:] == [{"type": "assert-ref-snapshot-id", "ref": TAG_I, "snapshot-id": first},
+                                          {"type": "assert-ref-snapshot-id", "ref": MARK_I, "snapshot-id": first}]
+    assert [u["action"] for u in change["updates"]] == ["set-snapshot-ref"] * 3  # its own marker set again, never removed
+
+
+def test_a_slot_moved_during_the_build_moves_nothing_and_exits_3(monkeypatch):
+    at_day(monkeypatch, noon())
+    fake = Fake()
+    s0 = fake.seed()
+    fake.after_dbt = lambda f: f.tables[OUT]["asof"].update({TAG_I: s0})  # another publisher's slot, after the refs were read
+    assert w.run(ctx(slots=True), fake)[0] == 3
+    t = fake.tables[OUT]
+    assert t["tag"] == s0 and t["asof"] == {TAG_I: s0} and not [r for r in fake.records if r["run_id"] == "access_canary/r1" and r["event"] == "audited"]
+    assert fake.leaks() == []
+
+
+@pytest.mark.parametrize("dropped", ["audited", TAG_I, MARK_I])
+def test_a_commit_the_catalog_answers_but_does_not_apply_exits_3_unrecorded(monkeypatch, dropped):
+    at_day(monkeypatch, noon())
+    fake = Fake()
+    fake.seed()
+    fake.ignored = {dropped}
+    assert w.run(ctx(slots=True), fake)[0] == 3
+    assert not [r for r in fake.records if r["run_id"] == "access_canary/r1" and r["event"] == "audited"]  # the next reconcile decides
+
+
+def test_an_old_marker_the_commit_left_is_read_back_and_exits_3(monkeypatch):
+    at_day(monkeypatch, noon())
+    fake = Fake()
+    s0 = fake.seed()
+    old = k2.slot_marker(SLOT, DAY - timedelta(days=k2.ASOF_SLOTS))
+    fake.tables[OUT]["asof"] = {TAG_I: s0, old: s0}
+    fake.ignored = {old}  # the remove is dropped
+    assert w.run(ctx(slots=True), fake)[0] == 3 and old in fake.tables[OUT]["asof"]
+
+
+def test_a_build_across_midnight_moves_one_days_slot_for_every_output(monkeypatch):
+    late, early = datetime(2026, 11, 30, 23, 59, 59, 999999, timezone.utc), datetime(2026, 12, 1, 0, 0, 0, 1, timezone.utc)
+    assert k2.slot_of(late.date()) != k2.slot_of(early.date())
+    reads = at_day(monkeypatch, late, early)
+    fake = Fake(views=(VIEW, VIEW2))
+    fake.seed(OUT), fake.seed(OUT2)
+    assert w.run(ctx(outputs=((OUT, VIEW), (OUT2, VIEW2)), slots=True), fake)[0] == 0
+    assert len(reads) == 1  # one read of the clock for the build
+    for rel in (OUT, OUT2):
+        t = fake.tables[rel]
+        assert t["asof"] == {k2.slot_tag(SLOT): t["tag"], k2.slot_marker(SLOT, late.date()): t["tag"]}
+
+
+def test_rollback_and_reconcile_move_no_slot(monkeypatch):
+    at_day(monkeypatch, noon())
+    fake = Fake()
+    s0 = fake.seed()
+    fake.tables[OUT]["asof"] = {TAG_I: s0, MARK_I: s0}
+    failing(fake)
+    assert w.run(ctx(slots=True), fake)[0] == 1 and fake.tables[OUT]["asof"] == {TAG_I: s0, MARK_I: s0}
+    fake.records.append(dict(run_id="access_canary/r9", product_id="governance.access-canary", task="build", event="started",
+                             table_name=OUT, snapshot_before=s0, snapshot_after=None))
+    fake._snap(OUT, V2, False)  # a dead run's build: reconcile restores main
+    w.reconcile(ctx(slots=True), fake)
+    assert fake.tables[OUT]["asof"] == {TAG_I: s0, MARK_I: s0} and fake.commits == []
+
+
+def test_a_day_slot_ref_that_is_no_tag_refuses_before_dbt(monkeypatch):
+    at_day(monkeypatch, noon())
+    fake = Fake()
+    fake.seed()
+    real = fake.refs
+    fake.refs = lambda role, rel: {**real(role, rel), TAG_I: ("BRANCH", 5)} if role == "builder" else real(role, rel)
+    assert w.run(ctx(slots=True), fake)[0] == 3 and fake.dbt_calls == []
+
+
+def test_the_slots_are_read_from_views_json_strictly():
+    entries = [{"relation": v.relation, "base": v.base, "columns": list(v.columns), "owner": v.owner, "slotOf": v.slot_of, "slot": v.slot}
+               for v in slot_views(VIEW)]
+    run = w.ctx_from(RELEASE, Path("/r"), "governance.access-canary", "access_canary/r1", PIPELINE, VIEWS, {}, SCHEMAS, frozenset(), False,
+                     list(reversed(entries)))
+    assert run.outputs[0].slots == slot_views(VIEW)
+    assert ctx_from().outputs[0].slots == ()  # a release compiled before SLOT-9: no slots, every call as before them
+    for broken in (entries[:-1], [*entries, entries[0]], [{**e, "owner": "pub_other"} if e["slot"] == 3 else e for e in entries],
+                   [{**e, "relation": e["relation"] + "x"} if e["slot"] == 0 else e for e in entries],
+                   [{**e, "columns": ["id"]} if e["slot"] == 7 else e for e in entries]):
+        with pytest.raises(w.Refused):
+            w.ctx_from(RELEASE, Path("/r"), "governance.access-canary", "access_canary/r1", PIPELINE, VIEWS, {}, SCHEMAS, frozenset(), False, broken)
