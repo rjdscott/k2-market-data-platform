@@ -160,7 +160,7 @@ check-release-alerts:  ## [RELEASE=<dir>] promtool: check a compiled release's p
 
 # platform/k2gen is checked with the ruff and mypy pinned in its own lock, as CI's contracts job does.
 lint:  ## Ruff over docker/lake, the Airflow image tests, the gate scripts and other scripts/ Python, and the tests; ruff and mypy (strict) over platform/k2gen
-	uv run --no-project --with ruff==0.17.6 ruff check docker/lake docker/airflow scripts/screenshots scripts/check_docs.py scripts/check-budget.py scripts/check-env.py scripts/make-synthetic-fixtures.py scripts/principal-secret.py scripts/engine-keys.py scripts/backup_lake.py scripts/deploy.py scripts/hold.py scripts/restore.py scripts/rebuild.py scripts/product_verify.py scripts/parity_silver.py scripts/parity_ohlcv.py scripts/access_verify.py scripts/trino_rules_test.py scripts/trino_rules_c1_test.py scripts/verify docker/tools docker/fetch docker/dbt-runner platform/runs platform/catalog-site domains tests
+	uv run --no-project --with ruff==0.17.6 ruff check docker/lake docker/airflow scripts/screenshots scripts/check_docs.py scripts/check-budget.py scripts/check-env.py scripts/make-synthetic-fixtures.py scripts/principal-secret.py scripts/engine-keys.py scripts/backup_lake.py scripts/deploy.py scripts/demo.py scripts/hold.py scripts/restore.py scripts/rebuild.py scripts/product_verify.py scripts/parity_silver.py scripts/parity_ohlcv.py scripts/access_verify.py scripts/trino_rules_test.py scripts/trino_rules_c1_test.py scripts/verify docker/tools docker/fetch docker/dbt-runner platform/runs platform/catalog-site domains tests
 	cd platform/k2gen && uv run --locked -q ruff check . && uv run --locked -q mypy
 
 # Stood down, not deleted: the old lake ingest, the tables these gates read and
@@ -211,7 +211,7 @@ chaos:  ## Inject each capture failure, wait for its alert, measure recovery (LO
 	@echo "copy the measured recovery times into docs/architecture/16-failure-modes.md by hand, with the date"
 
 .PHONY: drop
-drop:  ## Copy, compare, then drop TARGET=<warehouse>.<namespace>[.<table>] or TARGET=bucket:<name>; DRY_RUN=1 lists only (docs/runbooks/drop-and-rebuild.md)
+drop:  ## Copy, compare, then drop TARGET=<warehouse>.<namespace>[.<table>], TARGET=bucket:<name> or TARGET=landing:<domain>/<product>; DRY_RUN=1 lists only (docs/runbooks/drop-and-rebuild.md)
 	bash scripts/drop.sh
 
 # One file per owning step of phase 001, so parallel steps never edit this file

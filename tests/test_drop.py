@@ -32,6 +32,11 @@ LOC = "s3://k2-lake/warehouse/k2/u-{}"
 FILES = {"data/p=1/a.parquet": "rows-a", "metadata/00001-a.metadata.json": "{}",
          "metadata/00002-b.metadata.json": '{"v": 2}', "metadata/snap-1.avro": "m"}
 OBJECTS, BYTES = len(FILES), sum(len(b) for b in FILES.values())
+# The landing bucket: the product dropped, one whose name extends it, and another domain's.
+LANDING = "landing:fx-reference/ecb-fx-rates"
+MINE = {"2026-11-27/aa.xml": "<a/>", "2026-11-28/bb.xml": "<bb/>"}
+LANDED = {**{f"fx-reference/ecb-fx-rates/{k}": v for k, v in MINE.items()},
+          "fx-reference/ecb-fx-rates-eu/2026-11-28/cc.xml": "<c/>", "reference-data/calendars/2026-11-28/dd.csv": "d"}
 
 FAKE_DOCKER = r'''#!/usr/bin/env python3
 import hashlib, json, os, pathlib, shutil, sys, urllib.parse as up
@@ -193,6 +198,13 @@ def mc(args):
         shutil.rmtree(MINIO / b)
         w["versioned"].pop(b, None)
         save()
+    elif pos[0] == "rm":
+        # S3's prefix is a string prefix: without its trailing slash, a/b would also take a/bc/.
+        assert {"--recursive", "--force"} <= flags, args
+        b, _, prefix = pos[1][3:].partition("/")
+        for p in files(MINIO / b):
+            if str(p.relative_to(MINIO / b)).startswith(prefix):
+                p.unlink()
     else:
         sys.exit(f"fake mc: unhandled {args}")
 
@@ -225,6 +237,10 @@ def stack(tmp_path):
             p.write_text(body)
     (tmp_path / "minio/landing").mkdir(parents=True)
     (tmp_path / "minio/landing/a.txt").write_text("new a")
+    for key, body in LANDED.items():
+        p = tmp_path / "minio/k2-landing" / key
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body)
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin/docker").write_text(FAKE_DOCKER)
     (tmp_path / "bin/docker").chmod(0o755)
@@ -250,7 +266,7 @@ def calls(stack) -> list[list[str]]:
 
 
 def deletes(stack) -> list[list[str]]:
-    return [c for c in calls(stack) if "DELETE" in c or (c[2:3] == ["mc"] and "rb" in c)]
+    return [c for c in calls(stack) if "DELETE" in c or (c[2:3] == ["mc"] and ("rb" in c or "rm" in c))]
 
 
 def namespaces(stack) -> dict:
@@ -278,6 +294,12 @@ def copy_root(stack) -> Path:
     ("k2..t1", {}, "is not"),
     ("k2.spike/../kept", {}, "is not"),
     ("k2.spike", {"DRY_RUN": "yes"}, "DRY_RUN must be 0 or 1"),
+    ("landing:fx-reference", {}, "is not"),
+    ("landing:fx-reference/ecb-fx-rates/2026-11-27", {}, "is not"),
+    ("landing:fx-reference/../k2-lake", {}, "is not"),
+    ("landing:fx-reference/ecb--fx", {}, "is not"),
+    ("landing:Fx/rates", {}, "is not"),
+    ("landing:/ecb-fx-rates", {}, "is not"),
 ])
 def test_refuses_a_bad_target_before_touching_the_stack(stack, target, env, says):
     out = run(stack, target, **env)
@@ -345,7 +367,7 @@ def test_dry_run_lists_and_changes_nothing(stack):
     assert ["backup-lake"] not in calls(stack)
 
 
-@pytest.mark.parametrize("target", ["k2.spike", "bucket:landing"])
+@pytest.mark.parametrize("target", ["k2.spike", "bucket:landing", LANDING])
 def test_a_backup_that_does_not_complete_refuses_the_drop(stack, target):
     world, before = (stack / "world.json").read_text(), tree(stack / "minio")
     out = run(stack, target, BACKUP_FAIL="1")
@@ -387,10 +409,11 @@ def test_drops_a_namespace_after_a_matching_copy_in_order(stack):
     assert drops == ["spike/tables/t1?purgeRequested=true", "spike/views/v1?purgeRequested=true", "spike"]
 
 
+@pytest.mark.parametrize("target", ["k2.spike.t1", LANDING])
 @pytest.mark.parametrize("switch", ["SKIP", "TRUNCATE"])
-def test_a_count_or_bytes_mismatch_stops_before_the_drop(stack, switch):
+def test_a_count_or_bytes_mismatch_stops_before_the_drop(stack, switch, target):
     world, before = (stack / "world.json").read_text(), tree(stack / "minio")
-    out = run(stack, "k2.spike.t1", **{switch: "1"})
+    out = run(stack, target, **{switch: "1"})
     assert out.returncode == 1
     assert "in the copy" in out.stderr and "nothing was dropped" in out.stderr
     assert deletes(stack) == []
@@ -465,6 +488,7 @@ def test_drops_a_versioned_bucket_with_every_version_copied(stack):
     ("k2.spike", {"DRY_RUN": "1"}, 0),
     ("k2.spike.t1", {"TRUNCATE": "1"}, 1),
     ("bucket:landing", {}, 0),
+    (LANDING, {}, 0),
 ])
 def test_never_prints_or_passes_the_credential(stack, target, env, rc):
     out = run(stack, target, **env)
@@ -524,3 +548,63 @@ def test_no_answer_on_the_lock_fails_closed(stack):
     assert out.returncode == 1
     assert "could not read its object retention" in out.stderr
     assert deletes(stack) == [] and not any(c[3:4] in (["mirror"], ["cp"]) for c in calls(stack))
+
+
+def test_drops_a_landing_prefix_after_a_matching_copy_and_nothing_beside_it(stack):
+    out = run(stack, LANDING)
+    assert out.returncode == 0, out.stderr
+    day = copy_root(stack)
+    assert tree(day / LANDING) == MINE
+    assert (f"drop: {LANDING}: copied s3://k2-landing/fx-reference/ecb-fx-rates to {day}/{LANDING}: 2 objects, "
+            f"{sum(map(len, MINE.values()))} bytes in MinIO; 2 objects") in out.stdout
+    assert "drop: landing:fx-reference/ecb-fx-rates: 0 objects left under s3://k2-landing/fx-reference/ecb-fx-rates/" in out.stdout
+    # The product's prefix alone: a product whose name extends it and another domain's keep every object.
+    assert tree(stack / "minio/k2-landing") == {k: v for k, v in LANDED.items() if not k.startswith("fx-reference/ecb-fx-rates/")}
+    [manifest] = (day / "landing:fx-reference").glob("ecb-fx-rates.*.json")
+    rows = json.loads(manifest.read_text())["objects"]
+    assert [(r["kind"], r["location"], r["objects"]) for r in rows] == [("prefix", "s3://k2-landing/fx-reference/ecb-fx-rates", 2)]
+    c = calls(stack)
+    rm = next(i for i, a in enumerate(c) if a[2:4] == ["mc", "rm"])
+    assert c.index(["backup-lake"]) < min(i for i, a in enumerate(c) if "mirror" in a) < rm
+    assert c[rm][-1] == "k2/k2-landing/fx-reference/ecb-fx-rates/"   # the trailing slash bounds the prefix
+    assert namespaces(stack)["spike"] and not [a for a in c if "DELETE" in a]   # the catalog is never asked to drop
+
+
+def test_a_landing_dry_run_lists_and_changes_nothing(stack):
+    before = tree(stack / "minio")
+    out = run(stack, LANDING, DRY_RUN="1")
+    assert out.returncode == 0, out.stderr
+    assert "2026-11-27/aa.xml" in out.stdout and "then drop prefix landing:fx-reference/ecb-fx-rates" in out.stdout
+    assert "would then drop namespace" not in out.stdout
+    assert tree(stack / "minio") == before and not (stack / "k2-backup").exists() and deletes(stack) == []
+
+
+def test_an_empty_landing_prefix_is_absent_and_refuses_before_the_backup(stack):
+    out = run(stack, "landing:fx-reference/no-such-product")
+    assert out.returncode == 1
+    assert "MinIO holds no object under s3://k2-landing/fx-reference/no-such-product/" in out.stderr
+    assert ["backup-lake"] not in calls(stack) and deletes(stack) == []
+
+
+def test_refuses_a_landing_bucket_that_holds_a_warehouse(stack):
+    world = json.loads((stack / "world.json").read_text())
+    world["warehouses"]["k2"]["bucket"] = "k2-landing"
+    (stack / "world.json").write_text(json.dumps(world))
+    out = run(stack, LANDING)
+    assert out.returncode == 1 and "bucket k2-landing holds a lake warehouse" in out.stderr
+    assert deletes(stack) == [] and not any("mirror" in c for c in calls(stack))
+
+
+@pytest.mark.parametrize("env, minio", [({}, "k2-minio"), ({"K2_MINIO_CONTAINER": "k2-rehearsal-minio-1"}, "k2-rehearsal-minio-1")])
+def test_the_stack_is_the_one_whose_minio_it_is_given(stack, env, minio):
+    # make demo-reset PROJECT=k2-rehearsal names the rehearsal's MinIO: its networks and mounts, never the live one's.
+    out = run(stack, "k2.spike", DRY_RUN="1", **env)
+    assert out.returncode == 0, out.stderr
+    asked = [c[-1] for c in calls(stack) if c[0] == "inspect"]
+    assert asked == [minio, minio]
+
+
+def test_a_malformed_minio_container_is_refused_before_any_call(stack):
+    out = run(stack, "k2.spike", K2_MINIO_CONTAINER="--help")
+    assert out.returncode == 2 and "is not a container name" in out.stderr
+    assert calls(stack) == []

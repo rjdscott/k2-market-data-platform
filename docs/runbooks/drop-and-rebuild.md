@@ -23,7 +23,9 @@ nor rebuilding a product in place, which returns as `make rebuild` in
 ## What it does, in order
 
 `TARGET=<warehouse>.<namespace>[.<table>]` names a table or a view, or every table and view in
-a namespace; `TARGET=bucket:<name>` names a bucket. Each step must hold before the next runs:
+a namespace; `TARGET=bucket:<name>` names a bucket; `TARGET=landing:<domain>/<product>` names one
+product's prefix of the landing bucket, `k2-landing/<domain>/<product>/`, removed by `mc rm` after
+the same copy and compare. Each step must hold before the next runs:
 
 1. **Resolve** from the catalog what the target holds: each table's and view's location and
    current metadata file. It reads every table and view in the warehouse to prove that none

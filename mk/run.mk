@@ -36,7 +36,7 @@ test-api:  ## k2-api's tests and ruff from its own lock (services/k2-api/), with
 
 .PHONY: test-platform
 test-platform:  ## The run-records client, the catalog site generator and the dbt wrapper (platform/runs, platform/catalog-site, docker/dbt-runner): fakes only, no stack
-	uv run --no-project --with pytest==9.2.0 --with trino==0.340.0 pytest platform/runs platform/catalog-site -q
+	uv run --no-project --with pytest==9.2.0 --with trino==0.340.0 --with pyyaml==6.0.4 pytest platform/runs platform/catalog-site -q
 	uv run --project platform/k2gen --locked -q --with pytest==9.2.0 --with trino==0.340.0 pytest docker/dbt-runner -q
 	uv run --no-project --with pytest==9.2.0 --with pyyaml==6.0.4 pytest domains -q
 
