@@ -18,7 +18,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from functools import cache
 from pathlib import Path
 from typing import Any, Literal
@@ -249,6 +249,9 @@ LINEAGE_COLUMN = "source_file_sha256"  # every fetch-kind bronze table's landed-
 AUDIT_BRANCH = "audit"  # bronze write-audit-publish branch (Spark)
 AUDITED_TAG = "audited"  # the tested-data marker on dbt and code outputs (ADR-061)
 ASOF_SLOTS = 8  # day slots per dbt or code output (I-9): the publish day and the seven before it, each UTC
+# A slot's life (I-5's refusal, B1-S9's ageing): a marker dated before today - ASOF_MAX_AGE_DAYS (UTC
+# days) is never read and is dropped. docker/lake/maintain.py, whose image holds no k2gen, copies it.
+ASOF_MAX_AGE_DAYS = 8
 BASE_SUFFIX = "__base"  # <fence>__base: the namespace a build writes into (ADR-061)
 SNAPSHOT_SUMMARY_KEYS = ("k2.run-id", "k2.release", "k2.batch-id", "k2.source-sha256")  # a file connector's every commit, in connector.summary's order
 # A kafka connector's commits (I-1, 2026-11-28; docker/lake/kafka.py, which writes exactly these:
@@ -1010,6 +1013,24 @@ def slot_view_relation(relation: str, i: int) -> str:
     """`<reader relation>__asof_<i>`: slot i's view, beside the reader view; never a table's name,
     since a table name holds no `__` (TABLE_NAME)."""
     return f"{relation}__{slot_tag(i)}"
+
+
+def marker_day(name: str) -> tuple[int, date] | None:
+    """(slot, day) of a marker `asof_<i>_<yyyymmdd>` (slot_marker's form, a real day of slot i), else None."""
+    m = re.fullmatch(r"asof_([0-9])_([0-9]{4})([0-9]{2})([0-9]{2})", name)
+    if not m or int(m[1]) >= ASOF_SLOTS:
+        return None
+    try:
+        day = date(int(m[2]), int(m[3]), int(m[4]))
+    except ValueError:
+        return None
+    return (int(m[1]), day) if slot_of(day) == int(m[1]) else None
+
+
+def slot_stale(day: date, today: date) -> bool:
+    """Whether a slot marked `day` is past its life on `today`, both UTC days: dated before
+    today - ASOF_MAX_AGE_DAYS. A marker of exactly that day still stands (I-5 trusts it)."""
+    return day < today - timedelta(days=ASOF_MAX_AGE_DAYS)
 
 
 @dataclass(frozen=True)

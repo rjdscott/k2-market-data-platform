@@ -925,7 +925,7 @@ class Catalogued(Fake):
         real, w.catalog_drift.Catalog = w.catalog_drift.Catalog, lambda uri, warehouse: Catalog(self, warehouse)
         try:
             found = w.catalog_drift.drift("http://lakekeeper", want, newest, only={("governance", "access_canary"), ("governance", "access_canary__base")},
-                                          left=[], **({"audited_snapshots": audited} if slotted else {}))
+                                          left=[], **({"audited_snapshots": audited} if slotted else {}), today=w.today())
         finally:
             w.catalog_drift.Catalog = real
         return {**found, "differences": found["differences"] + self.extra_drift}
@@ -1082,7 +1082,7 @@ def test_after_a_crash_at_each_point_of_the_publish_the_next_run_finishes_it(cra
 def test_the_reconciles_drift_check_covers_this_product_and_holds_tags_to_svc_runs(monkeypatch):
     seen = {}
 
-    def drift(uri, want, newest_audited=None, only=None):
+    def drift(uri, want, newest_audited=None, only=None, today=None):
         seen.update(want=want, only=only, recorded=newest_audited(OUT))
         return {"differences": [], "pending": [], "skipped": []}
     monkeypatch.setattr(w.catalog_drift, "expected", lambda path: "the release")
@@ -1998,6 +1998,13 @@ def noon(day=DAY):
     return datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def on_day(monkeypatch):
+    """Every test counts a day slot's age (B1-S9) to DAY, whose slots and markers these tests write,
+    never to the day the suite runs."""
+    monkeypatch.setattr(w, "today", lambda: DAY)
+
+
 def test_a_publish_moves_audited_the_days_slot_and_its_marker_in_one_commit(monkeypatch):
     reads = at_day(monkeypatch, noon())
     fake = Fake()
@@ -2236,10 +2243,27 @@ def test_the_reconcile_makes_a_missing_slot_view_and_puts_a_narrowed_one_back_ov
     assert len(fake.statements) == n  # nothing left to do
 
 
+@pytest.mark.parametrize(("today", "made"), [(DAY, False), (DAY - timedelta(days=1), True)], ids=["nine days", "eight days"])
+def test_the_reconcile_makes_no_view_for_a_slot_past_its_life(monkeypatch, today, made):
+    """B1-S9: a slot whose marker is more than eight UTC days old is maintain's to drop; the reconcile
+    makes no view for it, and the drift check calls it pending, never a missing view."""
+    monkeypatch.setattr(w, "today", lambda: today)
+    fake = Catalogued()
+    s0 = fake.seed()
+    fake.slotted = True
+    old = DAY - timedelta(days=9)
+    i = k2.slot_of(old)
+    fake.tables[OUT]["asof"] = {k2.slot_tag(i): s0, k2.slot_marker(i, old): s0}
+    w.reconcile(ctx(slots=True), fake)
+    assert (slot_view(i).relation in fake.views) is made
+    found = fake.drift()
+    assert found["differences"] == [] and any(f"{slot_view(i).relation}: its day {old}" in p for p in found["pending"]) is not made
+
+
 def test_the_reconciles_drift_holds_each_slot_tag_to_the_audited_records_when_the_release_can(monkeypatch):
     seen = {}
 
-    def drift(uri, want, newest_audited=None, only=None, audited_snapshots=None):
+    def drift(uri, want, newest_audited=None, only=None, audited_snapshots=None, today=None):
         seen.update(snapshots=None if audited_snapshots is None else audited_snapshots(OUT))
         return {"differences": [], "pending": [], "skipped": []}
     monkeypatch.setattr(w.catalog_drift, "expected", lambda path: "the release")

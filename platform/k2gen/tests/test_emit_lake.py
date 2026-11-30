@@ -202,6 +202,18 @@ def test_the_day_slot_names() -> None:
     assert model.slot_view_relation("d.p.t", 7) == "d.p.t__asof_7" and model.ASOF_SLOTS == 8
 
 
+def test_a_slot_lives_until_its_marker_is_more_than_eight_utc_days_old() -> None:
+    """B1-S9 and I-5: one definition. A marker of exactly today - 8 still stands; one day older is past."""
+    today = date(2026, 11, 30)
+    assert model.ASOF_MAX_AGE_DAYS == 8
+    assert not model.slot_stale(today - timedelta(days=8), today) and model.slot_stale(today - timedelta(days=9), today)
+    assert not model.slot_stale(today, today) and not model.slot_stale(today + timedelta(days=1), today)
+    assert model.slot_stale(date(2026, 2, 20), date(2026, 3, 1)) and not model.slot_stale(date(2026, 2, 21), date(2026, 3, 1))  # across February
+    assert model.marker_day("asof_3_20261130") == (3, today) and model.marker_day(model.slot_marker(5, date(2026, 12, 2))) == (5, date(2026, 12, 2))
+    for bad in ("asof_4_20261130", "asof_3_20261131", "asof_8_20261208", "asof_3", "asof_03_20261130", "asof_3_2026113"):
+        assert model.marker_day(bad) is None, bad
+
+
 def test_a_table_name_too_long_for_its_day_slot_views_is_refused() -> None:
     def named(n: int) -> Model:
         return with_names(load(good()), "view table", ["s" * n])

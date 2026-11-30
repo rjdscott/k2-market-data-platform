@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +78,7 @@ else:
     LK2 = "quay.io/lakekeeper/catalog@sha256:" + "e" * 64
     TOOLS = "tools:0123456789ab"
     VIEW = "sensor_net.station_readings.silver_readings"
+    TODAY = date(2026, 11, 30)  # slot 3
     SILVER = "contracts/sensor-net/station-readings/silver_readings.odcs.yaml"
     GOOD = ROOT / "platform/k2gen/tests/fixtures/v2/good"
     # The good set without ops-insight's daily-load (nothing reads it): the release after it ADDS a product,
@@ -307,6 +308,7 @@ sys.exit(f"fake docker: no answer for {A}")
             self.lakekeeper = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Lakekeeper)
             threading.Thread(target=self.lakekeeper.serve_forever, daemon=True).start()
             monkeypatch.setattr(deploy, "CATALOG_URI", f"http://127.0.0.1:{self.lakekeeper.server_address[1]}/catalog")
+            monkeypatch.setattr(deploy, "today", lambda: TODAY)  # the day slots' markers below are this day's and older
             monkeypatch.setenv("K2_VERIFY", str(ROOT / "scripts/verify"))
             port = {"host_ip": "127.0.0.1", "target": 8095, "published": str(self.api.server_address[1]), "protocol": "tcp"}
             self.write({"containers": [], "images": images, "tables": {}, "oneshots": ["lake-init"],
@@ -2151,3 +2153,21 @@ sys.exit(f"fake docker: no answer for {A}")
         said: list[str] = []
         world.ctx.say = said.append
         assert world.deploy(retired) == 0 and any(x.startswith(f"  retirement of {DAILY_ID}: no counted query") for x in said)
+
+    @pytest.mark.parametrize(("today", "kept"), [(date(2026, 11, 30), False), (date(2026, 11, 29), True)], ids=["nine days", "eight days"])
+    def test_a_slot_past_its_life_gets_no_view_and_one_standing_is_dropped(world: World, monkeypatch: pytest.MonkeyPatch,
+                                                                          today: date, kept: bool) -> None:
+        """B1-S9: slot 2's marker, 2026-11-21, on an audited snapshot: nine days before the deploy's day the slot
+        is past its life (maintain drops its refs), so views-widen drops its view and makes none; at eight it stands."""
+        g = world.release(slots=False)
+        world.live(g)
+        s = world.release()
+        tagged_base(world)
+        slot2 = f"{VIEW}__asof_2"
+        world.refs[BASE] |= {"asof_2": ("TAG", 11), "asof_2_20261121": ("TAG", 11)}
+        world.slots[slot2] = list(world.tag)
+        world.slot_sql[slot2] = deploy.view_body(create_view(deploy.slots_of(s)[slot2], list(world.tag)))
+        monkeypatch.setattr(deploy, "today", lambda: today)
+        assert world.deploy(s) == 0
+        assert (slot2 in world.slots) is kept and SLOT3 in world.slots
+        assert (["drop", slot2] in world.timeline()) is not kept

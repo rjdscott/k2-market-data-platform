@@ -38,14 +38,19 @@
 #   9 (c) and (d) the rollback a failed deploy of the release makes (to R0, its plan's source the
 #     attempt) drops every slot view, each step run a second time changes nothing, and forward again,
 #     twice, makes I and J once more
+#  10 (B1-S9) a slot past its life, planted as a publish of nine days ago left it (its marker
+#     today - 9): run6's build passes and its reconcile makes no view for it; its view put back as it
+#     stood the day it crossed the bound is pending to the drift check, never drift; the canary's own
+#     maintain.py drops the view, then the tag and marker; a read of it fails closed; the reader view,
+#     slots I and J and their refs untouched; the drift check clean; a second maintain ages nothing
 #
-# Exit 0 only when every claim passed: the last line `as-of-slots: 9 PASS, 0 FAIL in <n> s`. One
+# Exit 0 only when every claim passed: the last line `as-of-slots: 10 PASS, 0 FAIL in <n> s`. One
 # container job (rp_start's guard); the lake, the image and the scratch directory go in the trap.
 # Until B1-S2's rules name each slot view, claims 2, 5, 8 and 9 fail on a refused slot view.
 set -uo pipefail
 # shellcheck source=scripts/lib/run-path-lib.sh
 . "$(dirname "$0")/../lib/run-path-lib.sh"
-rp_start as-of-slots "${1:-}" 9
+rp_start as-of-slots "${1:-}" 10
 OLD_TAG=${OLD_TAG:-v3.0.0-alpha.7-rc.3}
 CANARY=governance.access-canary
 
@@ -262,11 +267,13 @@ def swap(rid):
 def steps(label, target, *sources, phases=("narrow", "swap", "widen")):
     """deploy's views steps toward `target` from `sources`, as converge runs them (views-narrow, the swap,
     rules-loaded's wait, views-widen), deploy.py's own sync_views; the lines and the state after."""
-    deploy, ctx = load_deploy()
-    t, srcs = deploy.open_release(ctx, target), [deploy.open_release(ctx, s) for s in sources]
-    p = deploy.Plan(t, srcs, [], [], False, [], [deploy.views_of(t)[r] for r in sorted(deploy.views_of(t))], [])
     lines, error = [], None
-    try:
+    try:  # any failure, the setup's included, is the claim's to name: the state is saved whatever happens
+        deploy, ctx = load_deploy()
+        # Each release read and checked against its manifest (k2gen.release.read), not deploy.open_release, which
+        # also asks every file of the live root to be unwritable: a copy under the lake's state is writable here.
+        t, srcs = deploy.k2release.read(Path("/work/releases") / target), [deploy.k2release.read(Path("/work/releases") / s) for s in sources]
+        p = deploy.Plan(t, srcs, [], [], False, [], [deploy.views_of(t)[r] for r in sorted(deploy.views_of(t))], [])
         for phase in phases:
             if phase == "swap":
                 swap(target)
@@ -344,6 +351,23 @@ elif cmd == "policy":  # slot view J under its reader view's policy, evaluated n
 elif cmd == "versioned":  # FOR VERSION AS OF on a slot view, and on the reader view, as the full reader
     save("versioned", {v: av.unsupported(trino.run(FULL, f"SELECT * FROM {quote_relation(f'{WH}.{NS}.{v}')} FOR VERSION AS OF 1"))[0]
                        for v in (T, sv(I), sv(J))})
+elif cmd == "plant-stale":  # a slot of nine days ago, as its publish left it: on run1's audited snapshot
+    day = TODAY - timedelta(days=9)
+    k, sid = model.slot_of(day), run_audited("run1")
+    assert k not in (I, J) and not any(n.startswith(f"asof_{k}") for n in refs()), refs()
+    set_tags(sid, model.slot_tag(k), model.slot_marker(k, day))
+    save("stale-planted", {"k": k, "sid": sid})
+elif cmd == "stand-stale":  # its view, as it stood the day the slot crossed the bound
+    k, sid = load("stale-planted")["k"], load("stale-planted")["sid"]
+    entry = next(s for s in json.loads((Path("/work/releases") / args[0] / model.VIEWS).read_text())["slots"]
+                 if s["slotOf"] == VIEW and s["slot"] == k)
+    v = model.View(entry["relation"], entry["base"], tuple(entry["columns"]), entry["owner"], k, VIEW)
+    trino.ok(PUB, lake.create_view(v, cd.columns_at(meta(), sid)))
+    save("stale-before", {"k": k, "refs": refs(), "views": views(), "drift": drift(args[0])})
+elif cmd == "aged":  # aged <release> <label>: after a maintain
+    k = load("stale-before")["k"]
+    a = trino.run(FULL, f"SELECT * FROM {quote_relation(f'{WH}.{NS}.{sv(k)}')}")
+    save(f"aged-{args[1]}", {"refs": refs(), "views": views(), "drift": drift(args[0]), "read": f"{a.error}: {a.message[:120]}"})
 elif cmd == "claim":
     name = args[0]
     tag_i, mark_i = model.slot_tag(I), model.slot_marker(I, TODAY)
@@ -414,6 +438,24 @@ elif cmd == "claim":
         say(dep["error"] is None and slot_views(dep) == sorted([sv(I), sv(J)]) and named and gone["removed"]["differences"] == [],
             f"forward: deploy's views steps back to the release made slot views {slot_views(dep)} (the audited tags {I} and {J}), "
             f"none for slot {K} on an untested snapshot, which drift names ({named[:1]}); removed, clean")
+    elif name == "aged":
+        pre, first, again = load("stale-before"), load("aged-first"), load("aged-again")
+        k = pre["k"]
+        out = [json.loads(((RP / f).read_text().strip().splitlines() or ["{}"])[-1]) for f in ("run5.maintain.out", "run5.maintain.2.out")]
+        keep = lambda doc: ({n: r for n, r in doc["refs"].items() if not n.startswith(f"asof_{k}")},
+                            {v: d for v, d in doc["views"].items() if v != sv(k)})
+        ok = (rc("run6") == "0" and sv(k) not in load("run6")["views"]
+              and pre["drift"]["differences"] == [] and any(f"__asof_{k}: its day" in x for x in pre["drift"]["pending"])
+              and sv(k) in pre["views"] and sv(k) not in first["views"] and not first["read"].startswith("None")
+              and not any(n.startswith(f"asof_{k}") for n in first["refs"]) and keep(pre) == keep(first)
+              and first["drift"]["differences"] == [] and out[0].get("exit") == 0
+              and f"{WH}.{NS}.{sv(k)}" in out[0].get("slotsAged", {}).get("views", [])
+              and out[1].get("exit") == 0 and out[1].get("slotsAged") == {"views": [], "refs": [], "moved": []}
+              and (again["refs"], again["views"]) == (first["refs"], first["views"]))
+        say(ok, f"aged: slot {k}, nine days old: run6 exit {rc('run6')}, its reconcile made no view; pending to the drift check "
+            f"({len(pre['drift']['differences'])} difference(s)); "
+            f"maintain dropped its view and refs ({out[0].get('slotsAged')}), its read fails ({first['read'][:60]}), the reader view "
+            f"and slots {I} and {J} untouched, drift {first['drift']['differences'][:2] or 'clean'}; a second maintain: {out[1].get('slotsAged')}")
     elif name == "rollback":
         back, again, fwd, fwd2 = load("rollback"), load("rollback-again"), load("forward2"), load("forward2-again")
         ok = (all(d["error"] is None for d in (back, again, fwd, fwd2)) and slot_views(back) == slot_views(again) == []
@@ -475,4 +517,12 @@ c forward
 aos twice rollback "$ID0" "$ID"
 aos twice forward2 "$ID" "$ID0"
 c rollback
+aos plant-stale "$ID"
+build "$ID" "$CANARY" run6; aos state run6
+aos stand-stale "$ID"
+TP=$CANARY task "$ID" run5 maintain
+aos aged "$ID" first
+TRY=2 TP=$CANARY task "$ID" run5 maintain
+aos aged "$ID" again
+c aged
 finish

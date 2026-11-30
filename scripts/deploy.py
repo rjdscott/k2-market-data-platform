@@ -114,7 +114,7 @@ import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -225,6 +225,11 @@ def ctx_from_env(tmp: Path) -> Ctx:
 
 def now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def today() -> date:
+    """The UTC day a day slot's age is counted to (model.slot_stale)."""
+    return datetime.now(timezone.utc).date()
 
 
 def run(*argv: str, check: bool = True, env: dict[str, str] | None = None, input: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -1509,8 +1514,9 @@ def _narrow_slot(ctx: Ctx, p: Plan, v: View, source: Release, unsure: bool) -> s
 def _widen_slot(ctx: Ctx, p: Plan, v: View, refs: dict[str, dict[str, tuple[str, int]]], audited: dict[str, set[int]]) -> str:
     """Created or widened to the target's columns its tag holds, under the target's rules: only over a tag
     on a snapshot an audited run record of the base names (read as svc.platform, which the rules let read
-    the run record through `governance_build`); one on any other snapshot, or holding no column of the
-    contract, is dropped. No tag: the view, if one stands, fails closed at its guard and is left."""
+    the run record through `governance_build`); one on any other snapshot, holding no column of the
+    contract, or past its life (its marker more than model.ASOF_MAX_AGE_DAYS UTC days old: maintain drops
+    its refs, B1-S9), is dropped. No tag: the view, if one stands, fails closed at its guard and is left."""
     if v.base not in refs:
         try:
             rows = sql(ctx, v.owner, f"SELECT name, type, snapshot_id FROM {model.quote_relation(v.base + '$refs')}")["rows"]
@@ -1522,6 +1528,9 @@ def _widen_slot(ctx: Ctx, p: Plan, v: View, refs: dict[str, dict[str, tuple[str,
     ref = refs[v.base].get(model.slot_tag(v.slot)) if v.slot is not None else None
     if ref is None or ref[0] != "TAG":
         return "left (no tag)"
+    days = [d for n, (_, sid) in refs[v.base].items() if (d := model.marker_day(n)) and d[0] == v.slot and sid == ref[1]]
+    if days and model.slot_stale(max(days)[1], today()):
+        return "drop"
     if v.base not in audited:
         catalog, ns, table = v.base.split(".")
         audited[v.base] = k2runs.audited_snapshots(_HoldsConn(ctx), f"{model.build_catalog(catalog)}.{ns}.{table}")

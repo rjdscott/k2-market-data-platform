@@ -543,6 +543,17 @@ def drift(uri: str, want: dict[str, Any], newest_audited: Callable[[str], int | 
                     found["pending"].append(f"PENDING view {view.relation}: its base {w}.{base_ns}.{base_t} holds no "
                                             f"{spec['tag']} tag, so the view fails closed at its guard")
                     continue
+                # reached only for a release with slots, whose k2gen has I-9's names
+                from k2gen import model
+
+                days = [d for r, ref in meta["refs"].items() if (d := model.marker_day(r)) and d[0] == view.slot
+                        and ref["snapshot-id"] == tag["snapshot-id"]]
+                if days and model.slot_stale(max(days)[1], today):
+                    # B1-S9: past its life, maintain drops the view then the refs, and nothing makes the view again
+                    found["pending"].append(f"PENDING view {view.relation}: its day {max(days)[1]} is more than "
+                                            f"{model.ASOF_MAX_AGE_DAYS} days before {today}; maintain drops the slot")
+                    if name not in listed:
+                        continue
                 if not any(c in columns_at(meta, tag["snapshot-id"]) for c in view.columns):
                     # No view of the contract can read this snapshot (create_view refuses one of no column), and a
                     # view standing here selects only columns the release's rules no longer name.
