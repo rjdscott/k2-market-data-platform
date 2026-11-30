@@ -55,6 +55,25 @@ def client(releases: Path, keys_file: Path) -> TestClient:
     return TestClient(api.app)
 
 
+@pytest.fixture
+def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "k2-site"
+    root.mkdir()
+    monkeypatch.setattr(api, "SITE", root)
+    return root
+
+
+def generate(site: Path, name: str, tree: str, files: dict[str, str]) -> Path:
+    """A tree as the generators publish it: the files, then `current` renamed onto the tree."""
+    for rel, text in files.items():
+        (site / name / tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        (site / name / tree / rel).write_text(text)
+    staged = site / name / ".current.new"
+    staged.symlink_to(tree)
+    staged.rename(site / name / "current")
+    return site / name / tree
+
+
 class FakeTrino:
     """Trino at the one seam, db.run, enforcing the release's own compiled rules: a user other
     than svc.api runs only if an impersonation rule lets svc.api become it, and reads a relation

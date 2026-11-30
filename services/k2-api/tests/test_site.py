@@ -8,30 +8,12 @@ Each generator writes <site>/<name>/tree-XXXX/ and renames a relative symlink <n
 from pathlib import Path
 
 import pytest
+from conftest import generate
 from fastapi.testclient import TestClient
 
 from k2api import app as api
 
 SITES = {"/catalog/": "catalog", "/dbt-docs/": "dbt-docs"}
-
-
-@pytest.fixture
-def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    root = tmp_path / "k2-site"
-    root.mkdir()
-    monkeypatch.setattr(api, "SITE", root)
-    return root
-
-
-def generate(site: Path, name: str, tree: str, files: dict[str, str]) -> Path:
-    """A tree as the generators publish it: the files, then `current` renamed onto the tree."""
-    for rel, text in files.items():
-        (site / name / tree / rel).parent.mkdir(parents=True, exist_ok=True)
-        (site / name / tree / rel).write_text(text)
-    staged = site / name / ".current.new"
-    staged.symlink_to(tree)
-    staged.rename(site / name / "current")
-    return site / name / tree
 
 
 @pytest.mark.parametrize("prefix", SITES)

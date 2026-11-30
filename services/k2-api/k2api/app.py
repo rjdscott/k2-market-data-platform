@@ -43,6 +43,7 @@ TABLE = re.compile(r"[a-z][a-z0-9_]*")  # openapi.yaml Table
 NAME = re.compile(r"[a-z][a-z0-9_]*")  # a relation part or a column (catalog-product.schema.json)
 SITE = Path("/srv/k2-site")  # the k2-site volume, read-only: <name>/current/ of each generated site
 CURRENT = "current"  # the link each generator renames onto its newest tree (k2site.CURRENT)
+RUN_FACTS = "run-facts.json"  # the catalog site's run facts, in each of its trees (I-4)
 # The catalog site is static HTML with one inline <style> and no script, image or font.
 CATALOG_CSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 # dbt's docs app: one index.html of inline script and style (AngularJS, which falls back to its
@@ -105,7 +106,8 @@ class Site(StaticFiles):
         return response
 
 
-app.mount("/catalog", Site("catalog", CATALOG_CSP))  # platform/catalog-site/k2site.py --out /site/catalog
+CATALOG = Site("catalog", CATALOG_CSP)
+app.mount("/catalog", CATALOG)  # platform/catalog-site/k2site.py --out /site/catalog
 app.mount("/dbt-docs", Site("dbt-docs", DBT_DOCS_CSP))  # k2-dbt docs --out /site/dbt-docs
 
 
@@ -282,6 +284,48 @@ def get_contract(domain: str, product: str, table: str) -> Response:
     if not path.is_relative_to(rel / "documents" / "contracts") or not path.is_file():
         raise Refused(404, "not_found", "the release holds no such contract")
     return Response(path.read_bytes(), media_type="application/yaml")
+
+
+def run_facts(products: set[str]) -> dict[str, Any] | None:
+    """The catalog site's run-facts file (I-4) narrowed to `products`, with the release and time it
+    was made at; None when it is absent, unreadable, not of its shape or says it is not available.
+    Found as a page of the site is, so a link out of the tree is never followed."""
+    path, stat = CATALOG.lookup_path(RUN_FACTS)
+    try:
+        facts = json.loads(Path(path).read_text()) if stat else None
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(facts, dict) and facts.get("schema") == 1 and facts.get("available") is True
+            and isinstance(facts.get("release"), str) and isinstance(facts.get("generatedAt"), str)
+            and isinstance(facts.get("products"), dict)):
+        return None
+    held = facts["products"]
+    return {"release": facts["release"], "generatedAt": facts["generatedAt"],
+            "products": {p: held[p] for p in sorted(products) if p in held}}
+
+
+@app.get("/v1/lineage/{product}")
+def get_lineage(product: str, request: Request) -> dict[str, Any]:
+    """The product's lineage closure as its catalog document holds it, found by the product's
+    name alone (names are unique platform-wide), with the run facts the catalog site last read."""
+    rel = release()
+    items = request.query_params.multi_items()
+    if unknown := [name for name, _ in items if name != "direction"]:
+        raise Refused(400, "unknown_parameter", f"{unknown[0][:64]!r} is not a parameter of this route")
+    if len(items) != 1 or items[0][1] not in ("up", "down"):
+        raise Refused(400, "bad_direction", "direction is up or down, given once")
+    direction = items[0][1]
+    entry = next((e for e in read(rel, INDEX)["products"] if e["name"] == product), None)
+    if entry is None:
+        raise Refused(404, "not_found", "no such product in the release")
+    doc = product_doc(rel, entry["domain"], entry["name"])
+    lineage = doc.get("lineage", {})
+    if direction not in lineage:
+        raise Refused(404, "not_found", f"the release compiled no lineage closure for {doc['id']}")
+    closure = lineage[direction]
+    return {"release": rel.name, "product": doc["id"], "direction": direction, "modelEdges": lineage["modelEdges"],
+            "nodes": closure["nodes"], "edges": closure["edges"],
+            "facts": run_facts({node["product"] for node in closure["nodes"]})}
 
 
 def typed(value: str, type_: str) -> Any:

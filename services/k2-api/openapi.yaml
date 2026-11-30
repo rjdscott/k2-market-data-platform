@@ -200,7 +200,6 @@ paths:
         release's catalog document's `lineage.up` or `lineage.down`; `facts` are the catalog
         site's run-facts file, read as it is, with the time and release it was made at, or null
         when there is none. Reader names only. No key is needed and none changes the answer.
-      x-k2-unbuilt: W2-1
       parameters:
         - name: direction
           in: query
