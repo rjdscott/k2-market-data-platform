@@ -134,7 +134,7 @@ def live_rules(change: Any) -> None:
 
 
 def reader_rule(rules: dict, group: str) -> dict:
-    (rule,) = [r for r in rules["tables"] if r.get("group") == group]
+    (rule,) = [r for r in rules["tables"] if r.get("group") == group and "__asof_" not in r.get("table", "")]  # the view's own rule, not its day slots' copies
     return rule
 
 

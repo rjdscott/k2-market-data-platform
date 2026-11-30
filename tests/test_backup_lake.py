@@ -504,3 +504,16 @@ def test_a_gzip_metadata_file_is_read_as_json():
     import gzip
     doc = b'{"current-snapshot-id": 7}'
     assert bl.plain(gzip.compress(doc)) == doc and bl.plain(doc) == doc
+
+
+@pytest.mark.parametrize("env, minio, pg", [
+    ({}, "k2-minio", "k2-prefect-db"),
+    ({"K2_MINIO_CONTAINER": "k2-rehearsal-minio-1", "K2_PG_CONTAINER": "k2-rehearsal-prefect-db-1"},
+     "k2-rehearsal-minio-1", "k2-rehearsal-prefect-db-1"),
+])
+def test_the_stack_is_the_one_whose_containers_it_is_given(stack, env, minio, pg):
+    # make demo-reset PROJECT=k2-rehearsal names the rehearsal's: its dumps and its network, never the live stack's.
+    out = run(stack, **env)
+    assert out.returncode == 0, out.stderr
+    assert [c["argv"][-1] for c in calls(stack) if c["argv"][0] == "inspect"] == [minio]
+    assert {c["argv"][1] for c in calls(stack) if c["argv"][0] == "exec"} == {pg}

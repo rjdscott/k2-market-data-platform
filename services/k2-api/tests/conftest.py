@@ -55,6 +55,39 @@ def client(releases: Path, keys_file: Path) -> TestClient:
     return TestClient(api.app)
 
 
+def set_state(releases: Path, product: str, status: str, change: dict[str, str] | None = None) -> None:
+    """The product's lifecycle state in the release copy, in its catalog document and the index, as
+    k2gen writes them (status; lifecycleChange for every state but active)."""
+    path = releases / RELEASE_ID / f"compiled/catalog/products/{product}.json"
+    doc = json.loads(path.read_text()) | {"status": status}
+    doc.pop("lifecycleChange", None)
+    path.write_text(json.dumps(doc | ({"lifecycleChange": change} if change else {})))
+    index = releases / RELEASE_ID / "compiled/catalog/index.json"
+    entries = json.loads(index.read_text())
+    for entry in entries["products"]:
+        entry["status"] = status if entry["id"] == product else entry["status"]
+    index.write_text(json.dumps(entries))
+
+
+@pytest.fixture
+def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "k2-site"
+    root.mkdir()
+    monkeypatch.setattr(api, "SITE", root)
+    return root
+
+
+def generate(site: Path, name: str, tree: str, files: dict[str, str]) -> Path:
+    """A tree as the generators publish it: the files, then `current` renamed onto the tree."""
+    for rel, text in files.items():
+        (site / name / tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        (site / name / tree / rel).write_text(text)
+    staged = site / name / ".current.new"
+    staged.symlink_to(tree)
+    staged.rename(site / name / "current")
+    return site / name / tree
+
+
 class FakeTrino:
     """Trino at the one seam, db.run, enforcing the release's own compiled rules: a user other
     than svc.api runs only if an impersonation rule lets svc.api become it, and reads a relation
@@ -71,6 +104,7 @@ class FakeTrino:
         self.calls: list[tuple[str, str, list[Any]]] = []
         self.rows: dict[str, list[dict[str, Any]]] = {}  # relation -> rows
         self.snapshots: dict[str, list[int]] = {}  # base relation -> the id of each read in turn; the last repeats
+        self.tags: dict[str, list[dict[str, int]]] = {}  # base relation -> every tag (name: id) at each read in turn; the last repeats
         self.views = {v["relation"]: v["base"] for v in json.loads((rel / "compiled/trino/views.json").read_text())["views"]}
         # What a reader view does, for a user allowed it, while its base has no tested snapshot
         # (`FOR VERSION AS OF 'audited'` names no tag): None reads zero rows, else fails with this
@@ -103,6 +137,9 @@ class FakeTrino:
         catalog, schema, table = re.search(r' FROM "([a-z0-9_]+)"\."([a-z0-9_]+)"\."([a-z0-9_$]+)"', sql).groups()
         if not self.may_select(user, catalog, schema, table):
             raise db.Denied()
+        if table.endswith("$refs") and sql.startswith('SELECT "name", "snapshot_id" '):  # every tag: as_of's day slots
+            states = self.tags.get(f"{catalog}.{schema}.{table.removesuffix('$refs')}", [{}])
+            return [[name, snapshot] for name, snapshot in (states.pop(0) if len(states) > 1 else states[0]).items()]
         if table.endswith("$refs"):
             ids = self.snapshots.get(f"{catalog}.{schema}.{table.removesuffix('$refs')}", [])
             return [[ids.pop(0) if len(ids) > 1 else ids[0]]] if ids else []
@@ -114,9 +151,27 @@ class FakeTrino:
         columns = re.findall(r'"([a-z0-9_]+)"', sql.split(" FROM ")[0])
         order = re.search(r" ORDER BY (.+) LIMIT", sql)
         key = re.findall(r'"([a-z0-9_]+)"', order.group(1)) if order else []
-        rows = sorted(self.rows.get(f"{catalog}.{schema}.{table}", []), key=lambda row: [row[k] for k in key])
+        where = re.search(r" WHERE (.+?)(?: ORDER BY | LIMIT )", sql)
+        rows = [row for row in self.rows.get(f"{catalog}.{schema}.{table}", []) if not where or holds(where.group(1), row, params)]
+        rows = sorted(rows, key=lambda row: [row[k] for k in key])
         limit = int(re.search(r" LIMIT ([0-9]+)$", sql).group(1))
         return [[row[c] for c in columns] for row in rows][:limit]
+
+
+def holds(where: str, row: dict[str, Any], params: list[Any]) -> bool:
+    """The WHERE k2-api writes, over one row: `"c" = ?` filters ANDed, then at most one
+    `(("k1" > ?) OR ("k1" = ? AND "k2" > ?) ...)`, the cursor's; each ? the next value in order."""
+    values = iter(params)
+
+    def compare(term: str) -> bool:
+        column, op = re.fullmatch(r'"([a-z0-9_]+)" ([=>]) \?', term).groups()
+        value = next(values)
+        return row[column] == value if op == "=" else row[column] > value
+
+    filters, _, walk = where.partition("((")
+    ok = all([compare(term) for term in filters.removesuffix(" AND ").split(" AND ") if term])
+    disjuncts = walk.removesuffix("))").split(") OR (") if walk else []
+    return ok and (not disjuncts or any([all([compare(t) for t in d.split(" AND ")]) for d in disjuncts]))
 
 
 @pytest.fixture(autouse=True)

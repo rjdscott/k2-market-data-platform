@@ -1787,6 +1787,7 @@ sys.exit(f"fake docker: no answer for {A}")
         published daily). The live rows read only the canary's newest standing slot, so slot lines wait only
         while no slot of a canary view stands; any other pending line waits as before."""
         from k2gen.model import View
+        monkeypatch.syspath_prepend(str(ROOT / "scripts"))  # deploy.py's own directory, as `python3 scripts/deploy.py` has it
         canary, other = "governance.access_canary.events", "sensor_net.station_readings.readings"
         slots = {f"{v}__asof_{i}": View(f"{v}__asof_{i}", "b", ("c",), "o", i, v) for v in (canary, other) for i in range(8)}
         monkeypatch.setattr(deploy, "slots_of", lambda rel: slots)
@@ -1811,8 +1812,8 @@ sys.exit(f"fake docker: no answer for {A}")
 
     def tagged_base(w: World) -> dict[str, tuple[str, int]]:
         """silver's base as a release with slots left it: audited and slot 3 on 11, which a publish tested;
-        slot 5 on 12, which none did; slot 6 on 13, tested but holding no column of the contract; and a
-        branch named asof_2."""
+        slot 5 on 12, which no run record names (the drift check's to call, with run records, never deploy's);
+        slot 6 on 13, tested but holding no column of the contract; and a branch named asof_2."""
         w.snaps = {11: dict(w.tag), 12: dict(w.tag), 13: {"renamed": "varchar"}}
         w.audited = {11, 13}
         w.refs = {BASE: {"audited": ("TAG", 11), "asof_3": ("TAG", 11), "asof_3_20261130": ("TAG", 11),
@@ -1846,18 +1847,17 @@ sys.exit(f"fake docker: no answer for {A}")
         under_new = subprocess.run([sys.executable, "-c", deploy.STATEMENTS, sent[1]], capture_output=True, text=True)
         assert under_new.returncode == 0 and "'asof_3'" in json.loads(under_new.stdout)[1], under_new.stderr
 
-    def test_a_roll_forward_makes_each_slot_view_whose_tag_an_audited_publish_set_and_only_once_its_rules_load(world: World) -> None:
+    def test_a_roll_forward_makes_each_slot_view_whose_tag_stands_and_only_once_its_rules_load(world: World) -> None:
         g = world.release(slots=False)
         world.live(g)
         s = world.release()
         refs = tagged_base(world)
-        world.slots[SLOT5] = ["station_id"]  # left standing over snapshot 12, which no publish tested
+        world.slots[SLOT5] = ["station_id"]  # left standing over snapshot 12, narrower than the contract
         world.slot_sql[SLOT5] = deploy.view_body(create_view(deploy.slots_of(s)[SLOT5], ["station_id"]))
         assert world.deploy(s) == 0
-        assert world.slots == {SLOT3: list(world.tag)} and world.refs[BASE] == refs  # deploy moves no tag
+        assert world.slots == {SLOT3: list(world.tag), SLOT5: list(world.tag)} and world.refs[BASE] == refs  # deploy moves no tag
         tl = world.timeline()
-        assert at(tl, "tools", "swap") < at(tl, "slot-view", SLOT3) and ["runs", "svc.platform"] in tl
-        assert at(tl, "tools", "swap") < at(tl, "drop", SLOT5)
+        assert at(tl, "tools", "swap") < at(tl, "slot-view", SLOT3) and at(tl, "tools", "swap") < at(tl, "slot-view", SLOT5)
         assert ["tools-python", f"{ROOT}/scripts/verify/catalog_drift.py:/opt/k2/verify/catalog_drift.py:ro"] in tl
 
     @pytest.mark.parametrize("down", [False, True])
@@ -1927,7 +1927,7 @@ sys.exit(f"fake docker: no answer for {A}")
     def test_a_kill_after_any_step_of_a_roll_forward_or_back_then_a_rerun_converges(world: World, monkeypatch: pytest.MonkeyPatch,
                                                                                     step: str) -> None:
         """(d): killed right after the step's work, before its record, then run again: forward to a release with
-        slots, its slot views where their tags are audited; back to one without, none."""
+        slots, its slot views where their tags stand with a column of the contract; back to one without, none."""
         g = world.release(slots=False)
         world.live(g)
         s = world.release()
@@ -1939,7 +1939,7 @@ sys.exit(f"fake docker: no answer for {A}")
         monkeypatch.setattr(deploy.os, "kill", kill)
         with pytest.raises(Killed):
             world.deploy(s, f"kill:{step}")
-        assert world.deploy(s) == 0 and world.slots == {SLOT3: list(world.tag)}
+        assert world.deploy(s) == 0 and world.slots == {SLOT3: list(world.tag), SLOT5: list(world.tag)}
         world.ctx.faults = {f"kill:rollback-{step}"}
         with pytest.raises(Killed), deploy.lock(world.root):
             deploy.rollback(world.ctx)
@@ -1947,6 +1947,94 @@ sys.exit(f"fake docker: no answer for {A}")
         with deploy.lock(world.root):
             assert deploy.rollback(world.ctx) == 0
         assert world.slots == {} and world.refs[BASE] == refs and os.readlink(world.root / "pointers/trino") == f"../{g.id}"
+    # --- the rehearsal of 2026-11-30: slots the access suite's stage tagged, which no run record names -----
+
+    REHEARSAL_STEPS = ["preflight", "images", "plan", "drain", "ddl", *STEPS[:-2], "verify", "done"]
+
+    def stage_published(w: World, rel: Any) -> None:
+        """silver published as deploy_rehearsal.py publishes the canary (access_verify.py stage): audited and
+        today's slot 3 with its marker on one snapshot, the slot's view made, and no run record of it, since
+        the stage writes none. verify's drift check, here as catalog_drift's rule for a slot view: one
+        stands wherever its base holds its tag on a snapshot with a column of the contract."""
+        w.snaps, w.audited = {11: dict(w.tag)}, set()
+        w.refs = {BASE: {"audited": ("TAG", 11), "asof_3": ("TAG", 11), "asof_3_20261130": ("TAG", 11)}}
+        w.slots[SLOT3] = [c for c in deploy.slots_of(rel)[SLOT3].columns if c in w.tag]
+        w.slot_sql[SLOT3] = deploy.view_body(create_view(deploy.slots_of(rel)[SLOT3], w.slots[SLOT3]))
+
+        def s20(rel: Any) -> tuple[list[str], list[str]]:
+            missing = [f"DRIFT view {r}: missing; its base holds its slot's tag asof_{v.slot}"
+                       for r, v in sorted(deploy.slots_of(rel).items()) if r not in w.slots
+                       and (ref := w.refs.get(v.base, {}).get(model.slot_tag(v.slot or 0))) and ref[0] == "TAG"
+                       and set(v.columns) & set(w.snaps[ref[1]])]
+            return (["drift clean"], []) if not missing else ([], [f"catalog drift check exit 1: {missing[0]}"])
+        w.s20 = s20
+
+    FOUR = ["station_id", "read_at", "value", "region"]
+
+    def test_a_release_dropping_a_column_deploys_over_a_slot_no_run_record_names(world: World) -> None:
+        """Rehearsal claim "R5 deploys and the view no longer has note": views-widen dropped the slot view
+        its stage made, so verify failed, the deploy rolled back, and the reader view kept the column."""
+        s1 = world.release()
+        world.live(s1)
+        stage_published(world, s1)
+        s2 = world.release(over=dropped_note())
+        assert world.deploy(s2) == 0
+        assert world.views[VIEW] == FOUR and world.slots == {SLOT3: FOUR}
+        deploy.verify(world.ctx, s2, None)  # release-verify's checks (its identity.sh is not this test's): no Failed
+
+    @pytest.mark.parametrize("step", REHEARSAL_STEPS)
+    def test_a_kill_after_any_step_over_a_slot_no_run_record_names_then_a_rerun_converges_and_verifies(
+            world: World, monkeypatch: pytest.MonkeyPatch, step: str) -> None:
+        """Rehearsal claim "a kill after each of the 14 steps, then a rerun, converges and verifies"."""
+        s1 = world.release()
+        world.live(s1)
+        stage_published(world, s1)
+        s2 = world.release(over=dropped_note())
+
+        def kill(pid: int, sig: int) -> None:
+            raise Killed(f"kill after {step}")
+
+        monkeypatch.setattr(deploy.os, "kill", kill)
+        with pytest.raises(Killed):
+            world.deploy(s2, f"kill:{step}")
+        assert world.deploy(s2) == 0
+        deploy.verify(world.ctx, s2, None)
+        assert os.readlink(world.root / "pointers/trino") == f"../{s2.id}" and world.slots == {SLOT3: FOUR}
+
+    def test_a_kill_inside_the_automatic_rollback_over_a_slot_no_run_record_names_then_make_rollback_converges(
+            world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Rehearsal claim "a kill inside the automatic rollback, then make rollback, converges"."""
+        s1 = world.release()
+        world.live(s1)
+        stage_published(world, s1)
+        s2 = world.release(over=dropped_note())
+
+        def kill(pid: int, sig: int) -> None:
+            raise Killed("kill after rollback-swap")
+
+        monkeypatch.setattr(deploy.os, "kill", kill)
+        with pytest.raises(Killed):
+            world.deploy(s2, "verify-mismatch", "kill:rollback-swap")
+        world.ctx.faults = set()
+        with deploy.lock(world.root):
+            assert deploy.rollback(world.ctx) == 0
+        assert os.readlink(world.root / "pointers/trino") == f"../{s1.id}"
+        deploy.verify(world.ctx, s1, None)
+        assert world.views[VIEW] == list(world.tag) and world.slots == {SLOT3: list(world.tag)}
+
+    def test_a_release_adding_a_product_verify_forced_to_fail_over_a_slot_no_run_record_names_rolls_back_with_exit_1(
+            world: World) -> None:
+        """Rehearsal claim "a release adding a product, verify forced to fail, rolls back with exit 1 (not 3)":
+        rollback-verify failed on `DRIFT view ...__asof_3: missing; its base holds its slot's tag asof_3`."""
+        s1 = world.release(without_daily_load=True)
+        world.live(s1)
+        stage_published(world, s1)
+        s2 = world.release(over=dropped_note())  # adds daily-load, and changes silver's views
+        assert world.deploy(s2, "verify-mismatch") == 1
+        assert os.readlink(world.root / "pointers/trino") == f"../{s1.id}"
+        deploy.verify(world.ctx, s1, None)
+        assert world.slots == {SLOT3: list(world.tag)}
+
     # --- make release: the dbt manifest's model edges (B1-C3) -------------------------------
 
     DBT = "dbt-runner:" + "4" * 12

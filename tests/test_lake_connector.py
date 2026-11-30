@@ -981,3 +981,363 @@ def test_a_file_seen_again_after_another_stages_nothing_as_before(pipeline, spoo
         lake.refs_["main"] = lake.refs_["audit"]  # published
     assert len(store.objects) == 2 and len(lake.tables[LOG]) == 2
     assert [lake.batch[s] for s in sorted(lake.batch)] == ["station_readings/r0", "station_readings/r1"]
+
+
+# --- The `none` path, pinned (B1-P3) ---------------------------------------------------------
+# ECB, the calendars, the currency master (https-file) and kraken-instruments (public-api,
+# pagination none) run this every day on live. These pins were taken from connector.py before the
+# paged path was added and hold after it: each task's result and printed lines, and every call it
+# made to the store and the lake with its arguments (a long one as its length and digest).
+
+
+class Recorded:
+    """`inner` with every method call logged as `<label>.<name>(<args>) -> <result>`."""
+
+    def __init__(self, inner, label, log):
+        self._inner, self._label, self._log = inner, label, log
+
+    def __getattr__(self, attr):
+        value = getattr(self._inner, attr)
+        if not callable(value):
+            return value
+
+        def call(*args, **kwargs):
+            out = value(*args, **kwargs)
+            self._log.append(f"{self._label}.{attr}{_shown([*args, kwargs] if kwargs else list(args))} -> {_shown(out)}")
+            return out
+        return call
+
+
+def _shown(value) -> str:
+    text = json.dumps(value, sort_keys=True, default=lambda v: v.hex() if isinstance(v, bytes) else str(v))
+    return text if len(text) <= 160 else f"<{len(text)} chars, sha256 {hashlib.sha256(text.encode()).hexdigest()[:16]}>"
+
+
+def none_transcript(pipeline, spool, api, capsys, monkeypatch):
+    """https-file: a batch landed, staged and audited, its retry, the same bytes again once
+    published, a parse that failed; then public-api, pagination none: A, then B, each landed,
+    staged and audited. One line per task, its printed lines, then its calls."""
+    monkeypatch.setattr(C, "now", lambda: datetime.fromisoformat("2026-11-28T00:30:00+00:00"))
+    out = []
+    capsys.readouterr()
+
+    def task(label, f, run, store, lake):
+        log = []
+        code, result = f(run, Recorded(store, "store", log), Recorded(lake, "lake", log))
+        printed = capsys.readouterr()
+        out.extend([f"{label}: exit {code} {_shown(result)}", *(f"  out {x}" for x in printed.out.splitlines()),
+                    *(f"  err {x}" for x in printed.err.splitlines()), *(f"  {c}" for c in log)])
+
+    store, lake = Store(), FakeLake()
+    monkeypatch.setattr(C, "SPOOL", spool().parent.parent)  # the api fixture points it at fetch's spool
+    task("file load", C.load, ctx(pipeline), store, lake)
+    task("file audit", C.audit, ctx(pipeline), store, lake)
+    task("file load again", C.load, ctx(pipeline), store, lake)
+    lake.refs_["main"] = lake.refs_["audit"]
+    spool(run="station_readings/r2")
+    task("file same bytes", C.load, ctx(pipeline, "station_readings/r2"), store, lake)
+    spool(raw=RAW + b"s-2,2026-11-27T15:00:00Z,2.5\n", rows=None, run="station_readings/r3")
+    task("file parse failed", C.load, ctx(pipeline, "station_readings/r3"), store, lake)
+    task("file parse failed audit", C.audit, ctx(pipeline, "station_readings/r3"), store, lake)
+    store, lake = Store(), api_lake()
+    monkeypatch.setattr(C, "SPOOL", FETCH.SPOOL)
+    for hour, body in ((10, PAIRS_A), (11, PAIRS_B)):
+        assert api(body, hour) == FETCH.EXIT_OK
+        capsys.readouterr()
+        task(f"api load {hour}", C.load, actx(hour), store, lake)
+        task(f"api audit {hour}", C.audit, actx(hour), store, lake)
+        lake.refs_["main"] = lake.refs_["audit"]
+    return out
+
+
+NONE_PINNED = [  # none_transcript() on connector.py as it was before the paged path
+    'file load: exit 0 <260 chars, sha256 fcfc584d932d37a1>',
+    '  out load: landed s3://k2-landing/sensor-net/station-readings/2026-11-27/d99aff5b624c0017bad288e77622d0075a45ab08f4b9896ce08dfa98e8e31e3d.csv, 59 bytes, parsed True',
+    '  out load: 1 rows staged on audit of lake.station_readings.bronze_readings, snapshot 101',
+    '  store.put_if_absent<233 chars, sha256 aa3531788d3b3536> -> true',
+    '  lake.has_object<172 chars, sha256 4e267d581c8e5565> -> false',
+    '  lake.append<995 chars, sha256 210d7240c1f0aa9b> -> null',
+    '  lake.refs["lake.station_readings.bronze_readings"] -> {}',
+    '  lake.published_rows["lake.station_readings.bronze_readings", "d99aff5b624c0017bad288e77622d0075a45ab08f4b9896ce08dfa98e8e31e3d", null] -> 0',
+    '  lake.create_branch["lake.station_readings.bronze_readings"] -> null',
+    '  lake.append_rows<540 chars, sha256 2db80cb7ed0cdf5b> -> null',
+    '  lake.refs["lake.station_readings.bronze_readings"] -> {"audit": 101}',
+    'file audit: exit 3 {"failed": ["value_parses"], "snapshot": 101, "table": "lake.station_readings.bronze_readings"}',
+    '  out   pass  parses                   1 rows',
+    '  out   pass  non_empty                ',
+    '  out   pass  row_count                1 rows on audit, the parser wrote 1',
+    '  out   pass  keys_unique              ',
+    '  out   pass  in_domain:station_id     ',
+    '  out   pass  values_unchanged         ',
+    "  out   FAIL  value_parses             not run: no result for it in fetch's audits.json",
+    '  out audit: batch station_readings/scheduled__2026-11-27T15:15:00+00:00 at audit snapshot 101: FAILED value_parses; main not moved',
+    '  lake.refs["lake.station_readings.bronze_readings"] -> {"audit": 101}',
+    '  lake.published["lake.station_readings.bronze_readings", 101] -> false',
+    '  lake.batch_of["lake.station_readings.bronze_readings", 101] -> "station_readings/scheduled__2026-11-27T15:15:00+00:00"',
+    '  lake.columns["lake.station_readings.bronze_readings"] -> ["station_id", "read_at", "value_text", "region", "operator_note", "source_file_sha256"]',
+    '  lake.count<210 chars, sha256 f44d14a137bb0a3f> -> 1',
+    '  lake.count<303 chars, sha256 cc30c1ff6debf94f> -> 0',
+    '  lake.count<335 chars, sha256 24eb92abde049190> -> 0',
+    '  lake.count<514 chars, sha256 ca9ed0b1e66daf87> -> 0',
+    '  lake.append<2973 chars, sha256 978ddf1245dc9709> -> null',
+    'file load again: exit 0 <237 chars, sha256 442566f1a6ea1ab6>',
+    '  out load: already landed s3://k2-landing/sensor-net/station-readings/2026-11-27/d99aff5b624c0017bad288e77622d0075a45ab08f4b9896ce08dfa98e8e31e3d.csv, 59 bytes, parsed True',
+    '  out load: batch station_readings/scheduled__2026-11-27T15:15:00+00:00 is on audit already (snapshot 101); nothing staged',
+    '  store.put_if_absent<233 chars, sha256 aa3531788d3b3536> -> false',
+    '  store.get["sensor-net/station-readings/2026-11-27/d99aff5b624c0017bad288e77622d0075a45ab08f4b9896ce08dfa98e8e31e3d.csv"] -> "73746174696f6e5f69642c726561645f61742c76616c75655f746578740a732d312c323032362d31312d32375431353a30303a30305a2c312e350a"',
+    '  lake.has_object<172 chars, sha256 4e267d581c8e5565> -> true',
+    '  lake.refs["lake.station_readings.bronze_readings"] -> {"audit": 101}',
+    '  lake.published["lake.station_readings.bronze_readings", 101] -> false',
+    '  lake.batch_of["lake.station_readings.bronze_readings", 101] -> "station_readings/scheduled__2026-11-27T15:15:00+00:00"',
+    'file same bytes: exit 0 <237 chars, sha256 442566f1a6ea1ab6>',
+    '  out load: already landed s3://k2-landing/sensor-net/station-readings/2026-11-27/d99aff5b624c0017bad288e77622d0075a45ab08f4b9896ce08dfa98e8e31e3d.csv, 59 bytes, parsed True',
+    '  out load: d99aff5b624c0017bad288e77622d0075a45ab08f4b9896ce08dfa98e8e31e3d is published in lake.station_readings.bronze_readings already; nothing staged',
+    '  store.put_if_absent<233 chars, sha256 aa3531788d3b3536> -> false',
+    '  store.get["sensor-net/station-readings/2026-11-27/d99aff5b624c0017bad288e77622d0075a45ab08f4b9896ce08dfa98e8e31e3d.csv"] -> "73746174696f6e5f69642c726561645f61742c76616c75655f746578740a732d312c323032362d31312d32375431353a30303a30305a2c312e350a"',
+    '  lake.has_object<172 chars, sha256 4e267d581c8e5565> -> true',
+    '  lake.refs["lake.station_readings.bronze_readings"] -> {"audit": 101, "main": 101}',
+    '  lake.published["lake.station_readings.bronze_readings", 101] -> true',
+    '  lake.published_rows["lake.station_readings.bronze_readings", "d99aff5b624c0017bad288e77622d0075a45ab08f4b9896ce08dfa98e8e31e3d", null] -> 1',
+    'file parse failed: exit 0 <164 chars, sha256 5df121674a6dd906>',
+    '  out load: landed s3://k2-landing/sensor-net/station-readings/2026-11-27/702d9dd909e1e13d2d1cf59c99b95822013ca3b697595cffd987a6131b3d702d.csv, 88 bytes, parsed False',
+    '  out load: the parse failed, so nothing is staged; the audit fails the batch',
+    '  store.put_if_absent<291 chars, sha256 dcdcfdd1a72a32ab> -> true',
+    '  lake.has_object<172 chars, sha256 f1397e011284d33a> -> false',
+    '  lake.append<860 chars, sha256 2712b609ed1f6deb> -> null',
+    'file parse failed audit: exit 3 {"failed": ["parses"], "snapshot": 101, "table": "lake.station_readings.bronze_readings"}',
+    '  out   FAIL  parses                   fetch could not parse the file; its bytes are landed',
+    '  out audit: batch station_readings/r3 at audit snapshot 101: FAILED parses; main not moved',
+    '  lake.refs["lake.station_readings.bronze_readings"] -> {"audit": 101, "main": 101}',
+    '  lake.published["lake.station_readings.bronze_readings", 101] -> true',
+    '  lake.append<599 chars, sha256 5433657c15e6c7b4> -> null',
+    'api load 10: exit 0 <268 chars, sha256 22f2008f7eb2a585>',
+    '  out load: landed s3://k2-landing/market-capture/kraken-instruments/2026-11-28/3d9a0001f455adf6c3762131b45a714f7c104b086e9544a62d32c35c13e70a2a.json, 2728 bytes, parsed True',
+    '  out load: 4 rows staged on audit of lake.kraken_instruments.bronze_pairs, snapshot 101',
+    '  store.put_if_absent<5578 chars, sha256 c44713066f61db98> -> true',
+    '  lake.has_object<211 chars, sha256 0862bd13dfd7097f> -> false',
+    '  lake.append<1002 chars, sha256 a26c9a064a1ee92b> -> null',
+    '  lake.refs["lake.kraken_instruments.bronze_pairs"] -> {}',
+    '  lake.published_rows["lake.kraken_instruments.bronze_pairs", "3d9a0001f455adf6c3762131b45a714f7c104b086e9544a62d32c35c13e70a2a", "2026-11-28 10:17:00.000001+00:00"] -> 0',
+    '  lake.create_branch["lake.kraken_instruments.bronze_pairs"] -> null',
+    '  lake.append_rows<1324 chars, sha256 b79dd5e37d858bc7> -> null',
+    '  lake.refs["lake.kraken_instruments.bronze_pairs"] -> {"audit": 101}',
+    'api audit 10: exit 0 {"failed": [], "snapshot": 101, "table": "lake.kraken_instruments.bronze_pairs"}',
+    '  out   pass  parses                   4 rows',
+    '  out   pass  non_empty                ',
+    '  out   pass  row_count                4 rows on audit, the parser wrote 4',
+    '  out   pass  keys_unique              ',
+    '  out audit: batch kraken_instruments/scheduled__2026-11-28T10:17:00+00:00 at audit snapshot 101: passed',
+    '  lake.refs["lake.kraken_instruments.bronze_pairs"] -> {"audit": 101}',
+    '  lake.published["lake.kraken_instruments.bronze_pairs", 101] -> false',
+    '  lake.batch_of["lake.kraken_instruments.bronze_pairs", 101] -> "kraken_instruments/scheduled__2026-11-28T10:17:00+00:00"',
+    '  lake.columns["lake.kraken_instruments.bronze_pairs"] -> ["pair_code", "ws_name", "base", "quote", "tick_size", "pair_decimals", "lot_decimals", "order_min", "status", "fetched_at", "source_file_sha256"]',
+    '  lake.count<290 chars, sha256 9b83f0ac279f55dd> -> 4',
+    '  lake.count<482 chars, sha256 aa35952d66fb19c8> -> 0',
+    '  lake.append<1832 chars, sha256 f44a3fc5dc782199> -> null',
+    'api load 11: exit 0 <267 chars, sha256 dbf31e2e52fdf76d>',
+    '  out load: landed s3://k2-landing/market-capture/kraken-instruments/2026-11-28/1d896322826dbdcd877319a0b7f799b398391060bd3224facef866d36401cc0b.json, 2137 bytes, parsed True',
+    '  out load: 4 rows staged on audit of lake.kraken_instruments.bronze_pairs, snapshot 102',
+    '  store.put_if_absent<4396 chars, sha256 a9fe452fe2a01a2a> -> true',
+    '  lake.has_object<211 chars, sha256 2a0d22651ee1656d> -> false',
+    '  lake.append<1002 chars, sha256 2e48af3d4ae013a1> -> null',
+    '  lake.refs["lake.kraken_instruments.bronze_pairs"] -> {"audit": 101, "main": 101}',
+    '  lake.published["lake.kraken_instruments.bronze_pairs", 101] -> true',
+    '  lake.published_rows["lake.kraken_instruments.bronze_pairs", "1d896322826dbdcd877319a0b7f799b398391060bd3224facef866d36401cc0b", "2026-11-28 11:17:00.000001+00:00"] -> 0',
+    '  lake.append_rows<1324 chars, sha256 6ee4f260b835e136> -> null',
+    '  lake.refs["lake.kraken_instruments.bronze_pairs"] -> {"audit": 102, "main": 101}',
+    'api audit 11: exit 0 {"failed": [], "snapshot": 102, "table": "lake.kraken_instruments.bronze_pairs"}',
+    '  out   pass  parses                   4 rows',
+    '  out   pass  non_empty                ',
+    '  out   pass  row_count                4 rows on audit, the parser wrote 4',
+    '  out   pass  keys_unique              ',
+    '  out audit: batch kraken_instruments/scheduled__2026-11-28T11:17:00+00:00 at audit snapshot 102: passed',
+    '  lake.refs["lake.kraken_instruments.bronze_pairs"] -> {"audit": 102, "main": 101}',
+    '  lake.published["lake.kraken_instruments.bronze_pairs", 102] -> false',
+    '  lake.batch_of["lake.kraken_instruments.bronze_pairs", 102] -> "kraken_instruments/scheduled__2026-11-28T11:17:00+00:00"',
+    '  lake.columns["lake.kraken_instruments.bronze_pairs"] -> ["pair_code", "ws_name", "base", "quote", "tick_size", "pair_decimals", "lot_decimals", "order_min", "status", "fetched_at", "source_file_sha256"]',
+    '  lake.count<290 chars, sha256 aaf52e3b20cb8c7d> -> 4',
+    '  lake.count<482 chars, sha256 9b600eec524bb56f> -> 0',
+    '  lake.append<1832 chars, sha256 a79da365176397bd> -> null',
+]
+
+
+def test_the_none_path_is_pinned_call_for_call(pipeline, spool, api, capsys, monkeypatch):
+    assert none_transcript(pipeline, spool, api, capsys, monkeypatch) == NONE_PINNED
+
+
+# --- The public-api kind, pagination page: each page its own file (B1-P3, I-10's note) -------
+# A synthetic paged product (an array page, records at /1, as the World Bank's), spooled by
+# fetch.py's own main() over a faked download, then landed, staged and audited.
+
+PAGED = copy.deepcopy(KRAKEN)
+PAGED["connector"] = {"kind": "public-api", "url": "https://api.example.org/v2/indicator", "allowHosts": ["api.example.org"],
+                      "params": {"format": "json"}, "pagination": "page", "maxPages": 5, "minIntervalS": 0,
+                      "records": "/1", "parser": "pages"}
+PAGED["bronze"][0].update(key=["id", "fetched_at", model.LINEAGE_COLUMN], values=[], patterns={}, audits=[])
+PAGED_PARSER = ("import json\ndef parse(data):\n    page = json.loads(data)\n"
+                "    return [{'id': r} for r in (page[1] if len(page) > 1 and page[1] else [])]\n")
+
+
+def body(n, ids):
+    return json.dumps([{"page": n, "pages": 2}, ids]).encode()
+
+
+class PagedLake(FakeLake):
+    """FakeLake with append_pages, one commit of every page's rows, and a row_count that counts a
+    page batch's rows by its pages' (sha256, fetched_at) pairs, as pages_sql selects them."""
+
+    def __init__(self):
+        super().__init__()
+        self.cols = list(PAGED["bronze"][0]["key"])
+        self.commits = 0
+
+    def append_pages(self, table, pages, props):
+        rows = [{**json.loads(line), model.LINEAGE_COLUMN: sha, "fetched_at": at} for lines, sha, at in pages for line in lines]
+        audit = self.refs_.get("audit")
+        self.refs_["audit"] = self._commit(self.rows.get(audit, []), rows, props["k2.batch-id"], audit)
+        self.commits += 1
+
+    def append_rows(self, table, lines, sha, props, fetched_at=None):
+        super().append_rows(table, lines, sha, props, fetched_at)
+        self.commits += 1
+
+    def count(self, check, text, args):
+        if check == "row_count" and "sha0" in args:
+            self.sql.append((check, text, args))
+            pairs = {(args[f"sha{i}"], args[f"fetched_at{i}"]) for i in range(len(args) // 2)}
+            snapshot = int(re.search(r"VERSION AS OF (\d+) ", text)[1])
+            return sum((r[model.LINEAGE_COLUMN], r.get("fetched_at")) in pairs for r in self.rows[snapshot])
+        return super().count(check, text, args)
+
+
+@pytest.fixture
+def paged(tmp_path, monkeypatch):
+    """`fetch(pages, hour, parser)`: fetch.py's main() for a run of PAGED at that hour, `pages`
+    {n: body} served for page=n, each page's fetchedAt a second after the last; its exit code."""
+    release = tmp_path / "releases" / RELEASE
+    (release / "compiled/products" / API_PRODUCT).mkdir(parents=True)
+    (release / "compiled/products" / API_PRODUCT / "pipeline.json").write_text(json.dumps(PAGED))
+    parsers = release / "platform/domains/market-capture/parsers"
+    parsers.mkdir(parents=True)
+    for var in [n for n in os.environ if n.lower() in FETCH.PROXY_VARS]:
+        monkeypatch.delenv(var)
+    monkeypatch.setattr(FETCH, "RELEASES", tmp_path / "releases")
+    monkeypatch.setattr(FETCH, "SPOOL", tmp_path / "spool")
+    monkeypatch.setattr(C, "SPOOL", tmp_path / "spool")
+    monkeypatch.setattr(FETCH, "sleep", lambda s: None)
+
+    def fetch(pages, hour, parser=PAGED_PARSER):
+        (parsers / "pages.py").write_text(parser)
+        second = iter(range(60))
+
+        def download(url, allow, cap, out):
+            data = pages[int(url.rsplit("page=", 1)[1])]
+            out.write_bytes(data)
+            return {"url": url, "finalUrl": url, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
+                    "fetchedAt": f"2026-11-28T{hour:02d}:17:{next(second):02d}.000001+00:00", "httpStatus": 200,
+                    "address": "93.184.215.14"}
+        monkeypatch.setattr(FETCH, "download", download)
+        return FETCH.main(["--release", RELEASE, "--product", API_PRODUCT, "--run-id", api_run(hour), "--ds", "2026-11-28"])
+    return fetch
+
+
+def pctx(hour, pipeline=PAGED):
+    return C.Run(release=RELEASE, product=API_PRODUCT, run_id=api_run(hour), pipeline=pipeline)
+
+
+PAGES = {1: body(1, ["A", "B"]), 2: body(2, ["C"]), 3: body(3, [])}  # page 3 the stop page
+
+
+def test_each_data_page_lands_as_its_own_file_and_its_rows_stage_at_its_own_sha_and_time(paged, capsys):
+    assert paged(PAGES, 10) == FETCH.EXIT_OK
+    listed = json.loads((C.SPOOL / api_run(10) / "fetch.json").read_text())["pages"]
+    store, lake = Store(), PagedLake()
+    code, result = C.load(pctx(10), store, lake)
+    sha = {n: hashlib.sha256(PAGES[n]).hexdigest() for n in PAGES}
+    at = {p["page"]: datetime.fromisoformat(p["fetchedAt"]) for p in listed}
+    keys = {n: model.landing_key("market-capture", "kraken-instruments", "2026-11-28", sha[n], "json") for n in (1, 2)}
+    assert code == C.EXIT_OK and (result["pages"], result["stopPage"], result["rows"]) == ([1, 2], 3, 3)
+    assert store.objects == {k.removeprefix("s3://k2-landing/"): PAGES[n] for n, k in keys.items()}  # the stop page: not
+    assert [(r["object_key"], r["sha256"], r["fetched_at"], r["parsed"]) for r in lake.tables[API_LOG]] == [
+        (keys[1], sha[1], at[1], True), (keys[2], sha[2], at[2], True)]
+    assert sorted((r["id"], r[model.LINEAGE_COLUMN], r["fetched_at"]) for r in staged(lake)) == [
+        ("A", sha[1], at[1]), ("B", sha[1], at[1]), ("C", sha[2], at[2])]
+    assert lake.commits == 1  # one commit: a killed load stages all of the batch or none of it
+    assert "the walk ended at page 3, which holds no records and is not landed" in capsys.readouterr().out
+    assert C.audit(pctx(10), store, lake)[0] == C.EXIT_OK
+    [(_, text, args)] = [s for s in lake.sql if s[0] == "row_count"]
+    assert text.endswith("WHERE ((`source_file_sha256` = :sha0 AND `fetched_at` = :fetched_at0) OR "
+                         "(`source_file_sha256` = :sha1 AND `fetched_at` = :fetched_at1))")
+    assert args == {"sha0": sha[1], "fetched_at0": at[1], "sha1": sha[2], "fetched_at1": at[2]}
+    assert [r["check_name"] for r in lake.tables[API_CHECKS]] == C.check_names(PAGED["bronze"][0])
+
+
+def test_a_rerun_lands_only_the_pages_that_changed_and_an_unchanged_one_lands_nothing(paged):
+    store, lake = Store(), PagedLake()
+    assert paged(PAGES, 10) == FETCH.EXIT_OK
+    assert C.load(pctx(10), store, lake)[0] == C.EXIT_OK and C.audit(pctx(10), store, lake)[0] == C.EXIT_OK
+    lake.refs_["main"] = lake.refs_["audit"]  # published
+    assert paged(PAGES, 11) == FETCH.EXIT_UNCHANGED  # every page as before: fetch decides it, nothing spooled
+    assert not (C.SPOOL / api_run(11)).exists()
+    changed = {**PAGES, 2: body(2, ["C", "D"])}
+    assert paged(changed, 12) == FETCH.EXIT_OK
+    code, result = C.load(pctx(12), store, lake)
+    assert code == C.EXIT_OK and result["pages"] == [2] and len(store.objects) == 3 and len(lake.tables[API_LOG]) == 3
+    new = [r for r in staged(lake) if r["fetched_at"].hour == 12]
+    assert sorted(r["id"] for r in new) == ["C", "D"] and {r[model.LINEAGE_COLUMN] for r in new} == {
+        hashlib.sha256(changed[2]).hexdigest()}
+    assert C.audit(pctx(12), store, lake)[0] == C.EXIT_OK  # row_count: page 2's rows of this run alone
+
+
+def test_a_page_runs_retry_stages_nothing_twice_and_after_its_publish_nothing_again(paged, capsys):
+    store, lake = Store(), PagedLake()
+    assert paged(PAGES, 10) == FETCH.EXIT_OK
+    C.load(pctx(10), store, lake)
+    head = lake.refs_["audit"]
+    assert C.load(pctx(10), store, lake)[0] == C.EXIT_OK and lake.refs_["audit"] == head  # a retry
+    lake.refs_["main"] = head
+    assert C.load(pctx(10), store, lake)[0] == C.EXIT_OK and lake.refs_["audit"] == head and lake.commits == 1
+    assert "is published in" in capsys.readouterr().out
+    assert len(lake.tables[API_LOG]) == 2  # each page logged once
+
+
+def test_a_page_run_whose_parse_failed_lands_its_pages_and_stages_nothing(paged):
+    assert paged(PAGES, 10, parser="def parse(data):\n    raise ValueError('bad page')\n") == FETCH.EXIT_PARSE_FAILED
+    store, lake = Store(), PagedLake()
+    code, result = C.load(pctx(10), store, lake)
+    assert code == C.EXIT_OK and len(store.objects) == 2 and [r["parsed"] for r in lake.tables[API_LOG]] == [False, False]
+    assert lake.rows == {} and C.audit(pctx(10), store, lake)[0] == C.EXIT_FAILED
+
+
+def test_a_stop_page_that_holds_rows_is_refused_and_nothing_lands(paged, capsys):
+    parser = PAGED_PARSER + "_parse = parse\ndef parse(data):\n    return _parse(data) or [{'id': 'none here'}]\n"
+    assert paged(PAGES, 10, parser=parser) == FETCH.EXIT_OK
+    store, lake = Store(), PagedLake()
+    assert C.load(pctx(10), store, lake)[0] == C.EXIT_REFUSED
+    assert store.puts == [] and lake.tables[API_LOG] == [] and "the stop page, page 3, holds rows" in capsys.readouterr().err
+
+
+def test_a_page_run_with_no_fetched_at_in_its_key_lands_but_stages_nothing(paged, capsys):
+    assert paged(PAGES, 10) == FETCH.EXIT_OK
+    pipeline = copy.deepcopy(PAGED)
+    pipeline["bronze"][0]["key"].remove("fetched_at")
+    store, lake = Store(), PagedLake()
+    assert C.load(pctx(10, pipeline), store, lake)[0] == C.EXIT_REFUSED
+    assert len(store.objects) == 2 and lake.rows == {} and "no fetched_at in its key" in capsys.readouterr().err
+
+
+def test_a_page_batchs_checks_bind_every_page_and_values_unchanged_looks_outside_it():
+    at = datetime.fromisoformat("2026-11-28T10:17:00+00:00")
+    bronze = {**PAGED["bronze"][0], "values": ["value"], "patterns": {"id": "[A-Z]"}}
+    pages = [("a" * 64, at), ("b" * 64, at)]
+    found = {c: (sql, args) for c, sql, args, _ in C.check_sql(bronze, 7, "ignored", 3, at, pages)}
+    scope = ("((`source_file_sha256` = :sha0 AND `fetched_at` = :fetched_at0) OR "
+             "(`source_file_sha256` = :sha1 AND `fetched_at` = :fetched_at1))")
+    assert all(scope in sql for c, (sql, _) in found.items() if c != "values_unchanged")
+    assert set(found) == {"row_count", "keys_unique", "in_domain:id", "values_unchanged"}
+    assert not any("a" * 64 in sql for sql, _ in found.values())  # values bound, never spliced
+    sql, args = found["values_unchanged"]
+    assert "WHERE ((b.`source_file_sha256` = :sha0 AND b.`fetched_at` = :fetched_at0) OR" in sql
+    assert "AND NOT ((o.`source_file_sha256` = :sha0 AND o.`fetched_at` = :fetched_at0) OR" in sql
+    assert args == {"sha0": "a" * 64, "fetched_at0": at, "sha1": "b" * 64, "fetched_at1": at}
+    assert C.pages_sql([]) == ("false", {})  # a batch of no page selects nothing

@@ -8,30 +8,12 @@ Each generator writes <site>/<name>/tree-XXXX/ and renames a relative symlink <n
 from pathlib import Path
 
 import pytest
+from conftest import generate
 from fastapi.testclient import TestClient
 
 from k2api import app as api
 
 SITES = {"/catalog/": "catalog", "/dbt-docs/": "dbt-docs"}
-
-
-@pytest.fixture
-def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    root = tmp_path / "k2-site"
-    root.mkdir()
-    monkeypatch.setattr(api, "SITE", root)
-    return root
-
-
-def generate(site: Path, name: str, tree: str, files: dict[str, str]) -> Path:
-    """A tree as the generators publish it: the files, then `current` renamed onto the tree."""
-    for rel, text in files.items():
-        (site / name / tree / rel).parent.mkdir(parents=True, exist_ok=True)
-        (site / name / tree / rel).write_text(text)
-    staged = site / name / ".current.new"
-    staged.symlink_to(tree)
-    staged.rename(site / name / "current")
-    return site / name / tree
 
 
 @pytest.mark.parametrize("prefix", SITES)
@@ -74,12 +56,24 @@ def test_every_static_answer_carries_the_headers(client: TestClient, site: Path,
         assert r.headers["content-security-policy"] == csp
 
 
-def test_the_catalog_runs_no_script_and_the_dbt_docs_fetch_nothing_off_this_origin() -> None:
+def test_the_catalog_runs_only_its_own_files_and_the_dbt_docs_fetch_nothing_off_this_origin() -> None:
+    assert api.CATALOG_CSP == ("default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; "
+                               "base-uri 'none'; form-action 'none'")  # I-6, as frozen
     catalog = dict(d.split(" ", 1) for d in api.CATALOG_CSP.split("; "))
-    assert catalog["default-src"] == "'none'" and "script-src" not in catalog and catalog["frame-ancestors"] == "'none'"
+    # search.js from this origin: no inline script, no eval, nothing fetched (connect-src falls to 'none')
+    assert catalog["default-src"] == "'none'" and catalog["script-src"] == "'self'" and catalog["frame-ancestors"] == "'none'"
+    assert "connect-src" not in catalog and not [v for v in catalog.values() if "http" in v or "*" in v or "unsafe-eval" in v]
     docs = dict(d.split(" ", 1) for d in api.DBT_DOCS_CSP.split("; "))
     assert docs["default-src"] == "'self'" and docs["connect-src"] == "'self'" and docs["frame-ancestors"] == "'none'"
     assert not [v for v in docs.values() if "http" in v or "*" in v or "unsafe-eval" in v]
+
+
+def test_the_search_script_is_served_as_javascript_under_the_catalogs_policy(client: TestClient, site: Path) -> None:
+    generate(site, "catalog", "tree-a", {"search.html": '<script src="search.js" defer></script>', "search.js": "// filter"})
+    r = client.get("/catalog/search.js")
+    assert (r.status_code, r.text) == (200, "// filter")
+    assert r.headers["content-type"].split(";")[0] in ("text/javascript", "application/javascript")  # nosniff runs it only so
+    assert r.headers["content-security-policy"] == api.CATALOG_CSP
 
 
 @pytest.mark.parametrize("prefix", SITES)

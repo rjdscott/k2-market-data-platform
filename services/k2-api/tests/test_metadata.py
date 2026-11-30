@@ -1,11 +1,12 @@
 """W3-2: /v1/products, one product's catalog document plus the caller's access, and its tables'
-contracts, each resolved through the release's own index."""
+contracts, each resolved through the release's own index. W3-1 (phase 007): the state headers on
+every answer once the product is found, and 410 for a retired product (I-5)."""
 
 import json
 from pathlib import Path
 
 import pytest
-from conftest import DELAYED, FULL, RELEASE_ID, bearer
+from conftest import DELAYED, FULL, RELEASE_ID, bearer, set_state
 from fastapi.testclient import TestClient
 
 STATION = "sensor-net.station-readings"
@@ -106,3 +107,47 @@ def test_metadata_routes_need_no_key(client: TestClient) -> None:
                  "/v1/products/sensor-net/station-readings/contracts/bronze_readings.odcs.yaml", "/v1/release",
                  "/v1/openapi.json", "/healthz"):
         assert client.get(path).status_code == 200, path
+
+
+ROUTES = ["/v1/products/sensor-net/station-readings", "/v1/products/sensor-net/station-readings/contracts/silver_readings.odcs.yaml",
+          "/v1/lineage/station-readings?direction=up"]
+SINCE, SUNSET = "2026-06-01", "2027-08-01"  # @1780272000 is 2026-06-01T00:00:00Z
+
+
+@pytest.mark.parametrize("status, change, headers", [
+    ("active", None, {"k2-product-state": "active"}),
+    ("paused", {"since": SINCE, "reason": "The made-up feed is paused.", "decision": "ADR-001"}, {"k2-product-state": "paused"}),
+    ("deprecated", {"since": SINCE, "reason": "Replaced.", "decision": "ADR-001", "successor": "ops-insight.daily-load",
+                    "sunset": SUNSET},
+     {"k2-product-state": "deprecated", "deprecation": "@1780272000", "sunset": "Sun, 01 Aug 2027 00:00:00 GMT"}),
+    ("deprecated", {"since": SINCE, "reason": "Replaced.", "decision": "ADR-001"},
+     {"k2-product-state": "deprecated", "deprecation": "@1780272000"}),  # no sunset stated, none sent
+])
+def test_every_metadata_answer_carries_the_products_state(client: TestClient, releases: Path, status: str, change,
+                                                           headers: dict) -> None:
+    set_state(releases, STATION, status, change)
+    for path in ROUTES:
+        for key in ({}, bearer(FULL)):
+            r = client.get(path, headers=key)
+            assert r.status_code == 200, path
+            assert {k: v for k, v in r.headers.items() if k in ("k2-product-state", "deprecation", "sunset")} == headers, path
+
+
+def test_a_retired_product_is_410_with_its_state_on_every_route_and_asks_no_trino(client: TestClient, releases: Path,
+                                                                                  trino) -> None:
+    set_state(releases, STATION, "retired", {"since": SINCE, "reason": "No reader left.", "decision": "ADR-001"})
+    for path in [*ROUTES, "/v1/lineage/station-readings?direction=sideways"]:
+        for key in ({}, bearer(FULL)):
+            r = client.get(path, headers=key)
+            assert (r.status_code, r.json()) == (410, {"error": "retired", "message": f"{STATION} is retired since {SINCE}"}), path
+            assert r.headers["k2-product-state"] == "retired" and "deprecation" not in r.headers
+    assert trino.calls == []
+    assert client.get("/v1/products/ops-insight/daily-load").headers["k2-product-state"] == "active"  # its own state only
+
+
+def test_a_refusal_after_the_product_is_found_says_its_state_and_one_before_does_not(client: TestClient) -> None:
+    r = client.get("/v1/products/sensor-net/station-readings/contracts/nothing.odcs.yaml")
+    assert r.status_code == 404 and r.headers["k2-product-state"] == "active"
+    assert client.get("/v1/lineage/station-readings?direction=sideways").headers["k2-product-state"] == "active"
+    for path in ("/v1/products/sensor-net/nothing", "/v1/lineage/nothing?direction=up", "/v1/products"):
+        assert "k2-product-state" not in client.get(path).headers, path
