@@ -4,7 +4,8 @@ ${ENV:K2_TRINO_SHARED_SECRET}), jvm.config, node.properties, log.properties; cat
 reader per domain (iceberg.security=read_only, iceberg.table-statistics-enabled=false) and a _build
 writer per domain, keys only as ${ENV:...}; access-control.properties (rules.json through the
 pointer, 5 s refresh), group-provider.properties (groups.txt the same way) and the resource groups
-of A8. Filled by step S11.
+of A8. Filled by step S11. event-listener.properties and its Kafka client's file are usage's
+(I-2, B1-U2): Trino's Kafka event listener, one completed event per query to USAGE_TOPIC.
 
 Trino starts from `--etc-dir=/k2/releases/pointers/trino/compiled/trino/etc` and reads all of this
 once, at start (`model.NEEDS_BY_PREFIX`: a change needs `trinoRestart`). Only rules.json and
@@ -137,6 +138,53 @@ RESOURCE_GROUPS_JSON = json.dumps({
 }, indent=2) + "\n"
 
 
+# Usage (I-2, 2026-11-30). Property names from Trino 484's "Kafka event listener" page
+# (trino.io/docs/484/admin/event-listeners-kafka.html); the event's shape and the filter's
+# behaviour from the listener's source, which W0-1 (scripts/verify/usage-listener.sh) checks
+# against an event Trino 484 writes.
+USAGE_TOPIC = "k2.governance.query-usage"  # docker/redpanda/init.sh creates it (B1-U1)
+BROKERS = "redpanda:9092"  # Redpanda's name on k2-net, which Trino shares
+# I-2's list: property names, each dropped at every depth of the event, none a name I-2 keeps.
+EXCLUDED_FIELDS = (
+    "query", "preparedQuery", "plan", "jsonPlan", "payload", "tables", "routines", "uri", "remoteClientAddress",
+    "userAgent", "clientInfo", "clientTags", "traceToken", "sessionProperties", "serverAddress", "failureMessage",
+    "failuresJson", "failureHost", "failureTask", "warnings", "statistics", "selectColumnsLineageInfo", "output",
+    "connectorInfo", "connectorMetrics")
+KAFKA_CLIENT = "kafka-event-listener-client.properties"
+# The failure settings: a query must never wait on a down broker, so the client blocks at most
+# MAX_BLOCK_MS (Kafka's default 60000) for the topic's metadata or buffer space, and a request
+# gives up after REQUEST_TIMEOUT (the listener's default 10s); both are generous for a broker on
+# the same network. W0-1's bound: a query under 2 s with the broker down.
+MAX_BLOCK_MS, REQUEST_TIMEOUT = 1000, "2s"
+
+EVENT_LISTENER = f"""{HEADER}# Usage (I-2): one completed event per query, finished or failed, to the topic
+# {USAGE_TOPIC}, which governance.query-usage lands; no created event, and no
+# env-var-prefix, so eventMetadata is {{}}.
+event-listener.name=kafka
+kafka-event-listener.broker-endpoints={BROKERS}
+kafka-event-listener.publish-created-event=false
+kafka-event-listener.publish-completed-event=true
+kafka-event-listener.completed-event.topic={USAGE_TOPIC}
+# Dropped before the event leaves Trino: the query text (query, preparedQuery), the client's
+# address and agent (remoteClientAddress, userAgent), and every property that can carry query
+# text, a literal value, view or filter text, a client-supplied string or a host address.
+kafka-event-listener.excluded-fields={",".join(EXCLUDED_FIELDS)}
+# Trino starts and serves with no broker (every throwaway lake but the run stage's has none): a
+# publisher that cannot reach Redpanda at start leaves the listener off until the next start
+# (I-2), where the listener's default (true) fails the start.
+kafka-event-listener.terminate-on-initialization-failure=false
+kafka-event-listener.request-timeout={REQUEST_TIMEOUT}
+# The Kafka client's own settings, read once at start, relative to the etc directory the launcher
+# links into its data directory (as resource-groups.config-file).
+kafka-event-listener.config.resources=etc/{KAFKA_CLIENT}
+"""
+
+KAFKA_CLIENT_CONFIG = f"""{HEADER}# The listener's Kafka producer (kafka-event-listener.config.resources): how long a send blocks
+# when Redpanda cannot be reached for the topic's metadata or the buffer is full.
+max.block.ms={MAX_BLOCK_MS}
+"""
+
+
 def _iceberg(comment: str, warehouse: str, extra: str) -> str:
     """A catalog over one Lakekeeper warehouse, with Trino's static storage keys by name."""
     return f"""{HEADER}{comment}\
@@ -199,6 +247,8 @@ def emit(model: Model) -> dict[str, str]:
         "group-provider.properties": GROUP_PROVIDER,
         "resource-groups.properties": RESOURCE_GROUPS,
         "resource-groups.json": RESOURCE_GROUPS_JSON,
+        "event-listener.properties": EVENT_LISTENER,
+        KAFKA_CLIENT: KAFKA_CLIENT_CONFIG,
         f"catalog/{LAKE}.properties": LAKE_CATALOG,
     }
     for d in model.domains:
