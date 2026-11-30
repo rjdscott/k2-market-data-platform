@@ -105,6 +105,15 @@
 #   6 a value that is not UTF-8, a JSON array, a scalar and a null value: every one staged (payload
 #     null for the first and the last), parses failing each by partition and offset with no payload
 #     character; audit and publish exit 3, main not moved
+#   then on governance.lineage-events, whose connector sets a malformed record aside (B1-J4: its
+#   topic, k2.governance.openlineage, is quiet on this lake; usage's carries Trino's own events):
+#   7 a malformed record between two good ones: every record landed, the two good ones in bronze
+#     once, the malformed one in the landing only, counted as setAside and named in the passed
+#     parses row; the batch publishes, through-offsets past it
+#   8 a rerun changes nothing and sets nothing aside again
+#   9 killed after its landing commit: the next run stages that range and its own, each malformed
+#     record set aside once, every JSON object once
+#  10 killed before its landing commit: the landing unchanged; the next lands once
 #   the tasks' wall times (INFO): W0-2's Spark seconds per task of an hourly JSON product
 # Spark task wall times go to <rp>/times and are printed as INFO lines.
 #
@@ -114,7 +123,7 @@ set -uo pipefail
 # shellcheck source=scripts/lib/run-path-lib.sh
 . "$(dirname "$0")/../lib/run-path-lib.sh"
 GROUP=${2:-a}
-case $GROUP in a) N=12 ;; b) N=6 ;; c) N=6 ;; d) N=8 ;; j) N=6 ;; *) echo "kafka-path: no group $GROUP (a, b, c, d or j)" >&2; exit 2 ;; esac
+case $GROUP in a) N=12 ;; b) N=6 ;; c) N=6 ;; d) N=8 ;; j) N=10 ;; *) echo "kafka-path: no group $GROUP (a, b, c, d or j)" >&2; exit 2 ;; esac
 rp_start kafka-path "${1:-}" "$N"
 FX=platform/k2gen/tests/fixtures/kafka-fixture
 KF=market-capture.kafka-fixture DAG=kafka_fixture
@@ -244,6 +253,10 @@ for n, (lo, hi) in enumerate(((0, 40), (40, 55), (55, 70), (70, 85)), 1):
     open(f"{w}/json-{n}.jsonl", "w").write(lines((f"k{i % 7}", event(i)) for i in range(lo, hi)))
 bad = [b'\xff{"n": 1}', b'[{"n": 2}]', b'"scalar"', None]  # kafka_path_probe.JSON_BAD of them
 open(f"{w}/json-bad.jsonl", "w").write(lines((f"bad-{i}", v) for i, v in enumerate(bad)))
+# B1-J4's batches: a malformed record beside good ones, each file in turn (claims 7 to 10)
+for n, values in enumerate(([event(100), b'{"n": not json', event(101)], [b"[1, 2]", event(102)],
+                            [event(103), None], [event(104), b"\xfe\xff"]), 1):
+    open(f"{w}/aside-{n}.jsonl", "w").write(lines((f"s-{n}-{i}", v) for i, v in enumerate(values)))
 PYJ
   seed "$W/json-1.jsonl"; run j1; facts j1                      # 1, 2
   run j2; facts j2                                              # 3
@@ -252,7 +265,17 @@ PYJ
   seed "$W/json-4.jsonl"; kkill before j5; facts j5             # 5
   run j6; facts j6
   seed "$W/json-bad.jsonl"; run j7; facts j7                    # 6
-  timings; claims json-land json-publish json-idle json-kill-after json-kill-before json-bad
+  ATOPIC=$(sed -n 's/^ *topic: *//p' contracts/governance/lineage-events/product.odps.yaml)
+  aseed() { K2_THROWAWAY_TOPIC=$ATOPIC bash "$L" seed "$P" "$1" >> "$RP/seed.log" 2>&1 || die "seed failed: $(tail -3 "$RP/seed.log")"; tail -1 "$RP/seed.log"; }
+  KF=governance.lineage-events DAG=lineage_events               # its onMalformed: set-aside
+  aseed "$W/aside-1.jsonl"; run s1; facts s1                    # 7
+  run s2; facts s2                                              # 8
+  aseed "$W/aside-2.jsonl"; kkill after s3; facts s3            # 9
+  aseed "$W/aside-3.jsonl"; run s4; facts s4
+  aseed "$W/aside-4.jsonl"; kkill before s5; facts s5           # 10
+  run s6; facts s6
+  timings; claims json-land json-publish json-idle json-kill-after json-kill-before json-bad \
+    json-aside json-aside-idle json-aside-kill-after json-aside-kill-before
   finish
 fi
 
