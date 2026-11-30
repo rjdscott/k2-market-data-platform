@@ -1,11 +1,12 @@
-"""scripts/api_verify.py (W3-6a, W3-6b) against a k2-api faked over HTTP and a Trino faked in process.
+"""scripts/api_verify.py (W3-6a to W3-6c) against a k2-api faked over HTTP and a Trino faked in process.
 
 The plant puts a retired fixture in a scratch copy and leaves the release as it was; the route lines
 pass on an API that answers as the release says and fail on a retired product served 200, a wrong
 state header or a route that is not there; a cursor walk follows `next` to null and fails on a
-skipped row or a page short of its limit with a next. The checks need
+skipped row or a page short of its limit with a next; `as_of` reads the published day's slot view
+and fails on a row of a failing build, a missing asOf or rows SQL does not read. The checks need
 k2gen's model, so the module reruns itself in platform/k2gen's locked environment, as
-tests/test_deploy.py does.
+tests/test_deploy.py does. The run against a real k2-api is `make api-verify RELEASE=<dir>`.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -35,6 +37,8 @@ else:
     import http.server
     import threading
     import urllib.parse
+
+    from k2gen import model
 
     sys.path.insert(0, str(ROOT / "scripts"))
     import access_verify as av
@@ -221,3 +225,43 @@ else:
         api.answer = answer
         ok, why = apv.walk(FakeTrino(SEED), "p.canary-full", REL, PATH, ["id", "region"], KEY)
         assert not ok and says in why, why
+
+    # ---- as_of ------------------------------------------------------------------------------------
+
+    DAY = date(2026, 11, 29)
+    PUBLISHED = DAY.isoformat()
+
+    def dated(rows, published=PUBLISHED, status=200):
+        def answer(path, query, auth):
+            if status != 200:
+                return status, {}, {"error": "as_of_unavailable", "message": "m"}
+            return 200, {}, {"rows": [dict(zip([c for c, _ in COLS], r)) for r in rows], "next": None,
+                             "asOf": {"requested": query["as_of"], **({"published": published} if published else {})}}
+        return answer
+
+    def test_as_of_reads_the_published_days_slot_view_and_no_failed_row(api):
+        api.answer = dated(SEED)
+        trino = FakeTrino(SEED)
+        ok, why = apv.as_of(trino, "p.canary-full", REL, PATH, ["id", "region"], KEY, DAY, {(1001, "north")})
+        assert ok and "none of the 1 key(s)" in why, why
+        view = model.quote_relation(model.slot_view_relation(REL, model.slot_of(DAY)))
+        assert trino.seen == [("p.canary-full", f"SELECT * FROM {view}")]
+        assert api.seen[0][1] == {"as_of": "2026-11-29", "limit": str(av.REST_PAGE)}
+
+    @pytest.mark.parametrize("answer,failed,says", [
+        (dated(SEED + [[1001, "north", "zz"]]), {(1001, "north")}, "not the 5 SQL reads"),
+        (dated(SEED, published=None), None, "without asOf.published"),
+        (dated(SEED, published="2026-11-30"), None, "asOf"),
+        (dated(SEED[:4]), None, "not the 5 SQL reads"),
+        (dated([[1, "north", "changed"], *SEED[1:]]), None, "not the 5 SQL reads"),  # as many rows, one value other
+        (dated(SEED, status=422), None, "as_of_unavailable")])
+    def test_an_as_of_answer_otherwise_fails(api, answer, failed, says):
+        api.answer = answer
+        ok, why = apv.as_of(FakeTrino(SEED), "p.canary-full", REL, PATH, ["id", "region"], KEY, DAY, failed)
+        assert not ok and says in why, why
+
+    def test_a_failing_builds_row_fails_as_of_even_where_sql_reads_it_too(api):
+        leaked = SEED + [[1001, "north", "zz"]]  # the slot view would have to be wrong too: the key check still holds
+        api.answer = dated(leaked)
+        ok, why = apv.as_of(FakeTrino(leaked), "p.canary-full", REL, PATH, ["id", "region"], KEY, DAY, {(1001, "north")})
+        assert not ok and "a failing build's" in why, why

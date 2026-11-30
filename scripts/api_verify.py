@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""api-verify (plan 007, steps W3-6a and W3-6b): a RUNNING k2-api answers every route of its own
+"""api-verify (plan 007, steps W3-6a to W3-6c): a RUNNING k2-api answers every route of its own
 OpenAPI document, and its data route agrees with SQL, as I-5 (docs/development/phase-001-interfaces.md,
-"REST complete") freezes it.
+"REST complete") freezes it. make api-verify drives it (mk/api.mk).
 
     api_verify.py run   --release <dir> --scope release|live [--env <env.json>]
     api_verify.py plant <release dir> <scratch dir>
@@ -23,6 +23,11 @@ suite's (scripts/access_verify.py connect), whose REST leg this imports and neve
 - A cursor walk, for each `via: rest` read row asserting rows whose output declares a key with
   every column required: about three pages, each `next` taken until null, the rows in order equal
   to SQL's `ORDER BY` the key, as the same principal.
+- `as_of`: for each such row of a dbt or code output, `as_of=<yesterday>` answers 200, its rows
+  equal to SQL on the slot view of the day it says was published, as the same principal. In a
+  release run the day is planted first, as a publish yesterday would have left it (its slot tag,
+  marker and slot view on the `audited` snapshot), then a failing build (rows written past every
+  tag, no tag moved), so the answer must hold none of that build's rows. Live plants nothing.
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -233,6 +239,71 @@ def walk(trino: Any, principal: str, relation: str, path: str, pk: list[str], ke
     return True, f"{pages} page(s) of limit {limit}, next null on the last: {len(got)} row(s), SQL's in key order"
 
 
+# ---- as_of (W3-6c) --------------------------------------------------------------------------------
+
+def plant_day(trino: Any, env: dict[str, Any], m: Any, release: Path, t: Any, day: date, pk: list[str]) -> set[tuple[Any, ...]]:
+    """On a throwaway lake: `t`'s slot of `day` as a publish that day leaves it (slot tag and marker on
+    the `audited` snapshot in one catalog commit, the slot view as its publisher), then a failing build
+    (rows written past every tag, as its builder, no tag moved). The keys that build left past `audited`."""
+    from k2gen import model
+    from k2gen.emit import lake
+    p = next(p for p in m.products if t in p.tables)
+    cat = av.catalog_drift.Catalog(f"{env['lakekeeper']}/catalog", model.warehouse(p.domain))
+    ns, i = model.base_namespace(p.name), model.slot_of(day)
+    audited = cat.table(ns, t.name)["refs"][model.AUDITED_TAG]["snapshot-id"]
+    change = {"identifier": {"namespace": [ns], "name": t.name},
+              "requirements": [{"type": "assert-ref-snapshot-id", "ref": model.slot_tag(i), "snapshot-id": None}],
+              "updates": [{"action": "set-snapshot-ref", "ref-name": n, "type": "tag", "snapshot-id": audited}
+                          for n in (model.slot_tag(i), model.slot_marker(i, day))]}
+    st, doc = av.catalog_drift.call("POST", f"{cat.base}/transactions/commit", {"table-changes": [change]})
+    if st not in (200, 204):
+        raise RuntimeError(f"the slot commit of {ns}.{t.name}: HTTP {st} {doc}")
+    s = next(s for s in json.loads((release / model.VIEWS).read_text())["slots"]
+             if s["base"] == model.input_relation(t) and s["slot"] == i)
+    trino.ok(s["owner"], lake.create_view(model.View(s["relation"], s["base"], tuple(s["columns"]), s["owner"], s["slot"], s["slotOf"])))
+    build = model.quote_relation(model.build_relation(p.domain, p.name, t.name))
+    trino.ok(model.builder(p.name), f"INSERT INTO {build} {av.untested(t, f'{build} FOR VERSION AS OF {model.sql_literal(model.AUDITED_TAG)}', 2000)}")
+    keys = ", ".join(model.quote_ident(k) for k in pk)
+    left = trino.run(model.builder(p.name), f"SELECT {keys} FROM {build} EXCEPT SELECT {keys} FROM {build} FOR VERSION AS OF "
+                     f"{model.sql_literal(model.AUDITED_TAG)}", zone="UTC")
+    if left.error or not left.rows:
+        raise RuntimeError(f"the failing build of {build}: {left.says()}")
+    return set(rows_of(left)[1])
+
+
+def as_of(trino: Any, principal: str, relation: str, path: str, pk: list[str], key: str, day: date,
+          failed: set[tuple[Any, ...]] | None) -> tuple[bool, str]:
+    """`as_of=day`: 200, `asOf` the day asked and a published day at or before it, the rows SQL reads
+    on that day's slot view as the same principal; with `failed`, none of those keys among them."""
+    from k2gen import model
+    st, _, raw = get(path, key, {"as_of": day.isoformat(), "limit": str(av.REST_PAGE)})
+    if st != 200:
+        return False, f"as_of={day}: expected 200, {said(st, raw)}"
+    doc = body(raw)
+    asked = doc.get("asOf") or {}
+    try:
+        published = date.fromisoformat(asked["published"])
+    except (KeyError, TypeError, ValueError):
+        return False, f"as_of={day}: 200 without asOf.published: {asked}"
+    if asked.get("requested") != day.isoformat() or published > day:
+        return False, f"as_of={day}: asOf {asked}"
+    view = model.slot_view_relation(relation, model.slot_of(published))
+    sql = trino.run(principal, f"SELECT * FROM {model.quote_relation(view)}", zone="UTC")
+    if sql.error:
+        return False, f"the SQL read of {view}: {sql.says()}"
+    types, want = rows_of(sql)
+    got = rest_rows(types, doc.get("rows", []))
+    if Counter(got) != Counter(want):
+        return False, f"as_of={day}: {len(got)} row(s), not the {len(want)} SQL reads on {view}"
+    why = f"as_of={day}, published {published}: {len(got)} row(s), SQL's on {view}"
+    if failed is not None:
+        at = [list(types).index(k) for k in pk]
+        if leaked := [r for r in got if tuple(r[i] for i in at) in failed]:
+            return False, f"{why}, but {len(leaked)} of them a failing build's, written past every tag"
+        why += f"; none of the {len(failed)} key(s) a planted failing build wrote past the tags"
+    return True, why
+
+
 # ---- the run --------------------------------------------------------------------------------------
 
 def run(release: Path, scope: str, env_file: Path | None) -> int:
@@ -286,10 +357,30 @@ def run(release: Path, scope: str, env_file: Path | None) -> int:
     if not walks:
         say("a cursor walk", "FAIL" if scope == "release" else "SKIP",
             "no `via: rest` read row asserting rows over an output with a declared key ran")
+    tables = av.relations(m)
     for n, e, path, pk, key in walks:
         ok, why = walk(trino, e.principal, e.table, path, pk, key)
         say(f"row {n:02d} {e.principal} walks {e.table} by cursor", "PASS" if ok else "FAIL", why)
 
+    day = datetime.now(UTC).date() - timedelta(days=1)  # the newest day as_of takes (I-5)
+    dated = [(n, e, path, pk, key) for n, e, path, pk, key in walks if model.tested_ref(tables[e.table]) == model.AUDITED_TAG]
+    failed: dict[str, set[tuple[Any, ...]]] = {}
+    if scope == "live":
+        say("a failing build is never read by as_of", "SKIP", "it plants a build, which would write the live lake; "
+            "the release run plants one on its throwaway lake")
+    for n, e, path, pk, key in dated:
+        t = tables[e.table]
+        base = model.input_relation(t)
+        try:
+            if scope == "release" and base not in failed:
+                failed[base] = plant_day(trino, env, m, release, t, day, pk)
+        except (RuntimeError, KeyError, StopIteration, av.catalog_drift.Unreachable) as x:
+            say(f"row {n:02d} {e.principal} reads {e.table} as_of={day}", "FAIL", f"planting the day: {x}")
+            continue
+        ok, why = as_of(trino, e.principal, e.table, path, pk, key, day, failed.get(base))
+        say(f"row {n:02d} {e.principal} reads {e.table} as_of={day}", "PASS" if ok else "FAIL", why)
+    if not dated:
+        say("as_of", "FAIL" if scope == "release" else "SKIP", "no walked row is of a dbt or code output")
     missing = [s for s in served if s not in asked]
     say("every path of the served document asked", "FAIL" if missing or not served else "PASS",
         f"never asked: {', '.join(missing)}" if missing else f"{len(served)} path(s)")
