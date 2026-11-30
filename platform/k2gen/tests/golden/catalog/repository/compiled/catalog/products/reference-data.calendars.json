@@ -85,6 +85,30 @@
     "down": {
       "nodes": [
         {
+          "id": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "product": "fx-reference.ecb-fx-rates",
+          "domain": "fx-reference",
+          "relation": "fx_reference.ecb_fx_rates.gold_eur_rates_daily",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "fx-reference.fx-crosses.fx_rates_daily",
+          "product": "fx-reference.fx-crosses",
+          "domain": "fx-reference",
+          "relation": "fx_reference.fx_crosses.fx_rates_daily",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
+          "id": "market-analytics.candles-eur.ohlcv_1d_eur",
+          "product": "market-analytics.candles-eur",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles_eur.ohlcv_1d_eur",
+          "layer": "gold",
+          "build": "dbt"
+        },
+        {
           "id": "reference-data.calendars.target_days",
           "product": "reference-data.calendars",
           "domain": "reference-data",
@@ -93,7 +117,38 @@
           "build": "dbt"
         }
       ],
-      "edges": []
+      "edges": [
+        {
+          "from": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "to": "fx-reference.fx-crosses.fx_rates_daily",
+          "kind": "declared"
+        },
+        {
+          "from": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "to": "fx-reference.fx-crosses.fx_rates_daily",
+          "kind": "read"
+        },
+        {
+          "from": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "to": "market-analytics.candles-eur.ohlcv_1d_eur",
+          "kind": "declared"
+        },
+        {
+          "from": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "to": "market-analytics.candles-eur.ohlcv_1d_eur",
+          "kind": "read"
+        },
+        {
+          "from": "reference-data.calendars.target_days",
+          "to": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "kind": "declared"
+        },
+        {
+          "from": "reference-data.calendars.target_days",
+          "to": "fx-reference.ecb-fx-rates.gold_eur_rates_daily",
+          "kind": "read"
+        }
+      ]
     }
   },
   "tag": "v3.0.0-alpha.3-rc.1"

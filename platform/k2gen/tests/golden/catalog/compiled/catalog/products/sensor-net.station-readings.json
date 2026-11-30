@@ -276,10 +276,24 @@
           "build": "dbt"
         }
       ],
-      "edges": []
+      "edges": [
+        {
+          "from": "sensor-net.station-readings.bronze_readings",
+          "to": "sensor-net.station-readings.silver_readings",
+          "kind": "declared"
+        }
+      ]
     },
     "down": {
       "nodes": [
+        {
+          "id": "ops-insight.daily-load.gold_daily_load",
+          "product": "ops-insight.daily-load",
+          "domain": "ops-insight",
+          "relation": "ops_insight.daily_load.gold_daily_load",
+          "layer": "gold",
+          "build": "dbt"
+        },
         {
           "id": "sensor-net.station-readings.bronze_readings",
           "product": "sensor-net.station-readings",
@@ -297,7 +311,23 @@
           "build": "dbt"
         }
       ],
-      "edges": []
+      "edges": [
+        {
+          "from": "sensor-net.station-readings.bronze_readings",
+          "to": "sensor-net.station-readings.silver_readings",
+          "kind": "declared"
+        },
+        {
+          "from": "sensor-net.station-readings.silver_readings",
+          "to": "ops-insight.daily-load.gold_daily_load",
+          "kind": "declared"
+        },
+        {
+          "from": "sensor-net.station-readings.silver_readings",
+          "to": "ops-insight.daily-load.gold_daily_load",
+          "kind": "read"
+        }
+      ]
     }
   },
   "tag": "v3.0.0-alpha.3-rc.1"

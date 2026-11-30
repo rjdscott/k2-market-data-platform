@@ -307,6 +307,75 @@ def test_a_manifest_of_another_tree_is_refused(change: Callable[[Any], object], 
         catalog.with_manifest(m, other)
 
 
+# --- The closures over every product (I-4, B1-C2) ---------------------------------------------
+
+BRONZE_ID = "sensor-net.station-readings.bronze_readings"
+
+
+def closure(doc: Any, side: str) -> tuple[list[str], list[tuple[str, str, str]]]:
+    c = doc["lineage"][side]
+    return [n["id"] for n in c["nodes"]], [(e["from"], e["to"], e["kind"]) for e in c["edges"]]
+
+
+def test_the_closures_of_the_good_set() -> None:
+    docs = catalog.emit(loaded(good()))
+    daily, station = (json.loads(docs[model.catalog_path(p)]) for p in ("ops-insight.daily-load", "sensor-net.station-readings"))
+    sibling = (BRONZE_ID, SILVER_ID, "declared")  # silver reads its bronze through a source, so declared alone
+    into_gold = [(SILVER_ID, GOLD_ID, "declared"), (SILVER_ID, GOLD_ID, "read")]  # the port, and the model's k2_input: once per kind
+    assert closure(daily, "up") == ([GOLD_ID, BRONZE_ID, SILVER_ID], [sibling, *into_gold])  # two hops up: bronze too
+    assert closure(daily, "down") == ([GOLD_ID], [])  # nothing reads it: its own table alone
+    assert closure(station, "up") == ([BRONZE_ID, SILVER_ID], [sibling])
+    assert closure(station, "down") == ([GOLD_ID, BRONZE_ID, SILVER_ID], [sibling, *into_gold])
+    assert daily["lineage"]["up"]["nodes"] == [
+        {"id": GOLD_ID, "product": "ops-insight.daily-load", "domain": "ops-insight",
+         "relation": "ops_insight.daily_load.gold_daily_load", "layer": "gold", "build": "dbt"},
+        {"id": BRONZE_ID, "product": "sensor-net.station-readings", "domain": "sensor-net",
+         "relation": "lake.station_readings.bronze_readings", "layer": "bronze", "build": "connector"},
+        {"id": SILVER_ID, "product": "sensor-net.station-readings", "domain": "sensor-net",
+         "relation": "sensor_net.station_readings.silver_readings", "layer": "silver", "build": "dbt"}]
+
+
+def test_candles_eur_up_crosses_three_domains_through_its_inputs_inputs() -> None:
+    doc = json.loads(catalog.emit(loaded(repository()))[model.catalog_path("market-analytics.candles-eur")])
+    nodes, edges = closure(doc, "up")
+    assert {n["domain"] for n in doc["lineage"]["up"]["nodes"]} >= {"market-analytics", "reference-data", "fx-reference"}
+    # three products upstream: candles reads canonical-trades, which reads kraken-trades
+    assert ("market-capture.kraken-trades.silver_trade", "market-analytics.canonical-trades.trades", "read") in edges
+    assert nodes == sorted(nodes) and edges == sorted(set(edges))
+
+
+def test_every_closure_is_its_endpoints_and_own_tables_each_edge_once_sorted_none_astray() -> None:
+    m = loaded(repository())
+    docs = catalog.emit(m)
+    for p in m.products:
+        doc = json.loads(docs[model.catalog_path(p.id)])
+        own = {t.contract_id for t in p.tables}
+        for side in ("up", "down"):
+            nodes, edges = closure(doc, side)
+            assert nodes == sorted(own | {a for a, _, _ in edges} | {b for _, b, _ in edges}), (p.id, side)
+            assert edges == sorted(set(edges)) and all(e[2] in ("declared", "read") for e in edges), (p.id, side)
+            reached, grew = set(own), True  # every edge leads to (up) or from (down) the product along the closure's own edges
+            while grew:
+                more = {a if side == "up" else b for a, b, _ in edges if (b if side == "up" else a) in reached}
+                grew, reached = not more <= reached, reached | more
+            assert all((b if side == "up" else a) in reached for a, b, _ in edges), (p.id, side)
+
+
+def test_an_expression_k2gen_cannot_read_reads_every_input_port() -> None:
+    gold_sql = f"{DAILY}/models/gold_daily_load.sql"
+
+    def reads(sql: bytes) -> list[tuple[str, str, str]]:
+        doc = json.loads(catalog.emit(loaded(good() | {gold_sql: sql}))[model.catalog_path("ops-insight.daily-load")])
+        return [e for e in closure(doc, "up")[1] if e[2] == "read"]
+
+    text = (GOOD / gold_sql).read_bytes()
+    assert reads(text.replace(b"{{ k2_input('station_readings', 'silver_readings') }}", b"{{ var('relation') }}")) == [
+        (SILVER_ID, GOLD_ID, "read")]
+    assert reads(text.replace(b"{{ k2_input('station_readings', 'silver_readings') }}", b"station_readings.silver_readings")) == []
+    with pytest.raises(ValueError, match="names nowhere/silver_readings, which no contract of the set declares"):
+        reads(text.replace(b"k2_input('station_readings',", b"k2_input('nowhere',"))
+
+
 def regenerate(root: Path) -> None:
     for out, documents in ((GOLDEN, good()), (REPOSITORY, repository(root))):
         if out == REPOSITORY and not any(model.document_kind(p) == "product" for p in documents):

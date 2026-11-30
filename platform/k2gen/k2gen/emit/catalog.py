@@ -14,7 +14,8 @@ reader relation at run time, at its testedRef. Files are linked by their path in
 issued from the set's taggedAt and periodicity from the schedule.
 
 lineage.up and lineage.down (I-4, docs/development/phase-001-interfaces.md, "Lineage") are closures
-over the release's graph of model edges: the dbt manifest's parent_map between two models of
+over the release's graph, every product's edges of three kinds (_graph): declared, from the ports;
+read, from each model's k2_input calls; model, the dbt manifest's parent_map between two models of
 contract tables (model_edges), when `k2gen release --dbt-manifest` gives one (modelEdges compiled),
 none without it (notCompiled: CI, the spine's release stage). Only the edges are kept, never the
 manifest.
@@ -25,6 +26,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from k2gen.checks.sql import model_reads
 from k2gen.model import (
     BASE_SUFFIX,
     CATALOG_INDEX,
@@ -37,8 +39,10 @@ from k2gen.model import (
     RolePolicy,
     Table,
     catalog_path,
+    contract_id,
     dbt_docs,
     dbt_model,
+    fence,
     reader_relation,
     tested_ref,
 )
@@ -126,6 +130,27 @@ def model_edges(model: Model, manifest: Mapping[str, Any]) -> list[tuple[str, st
                          "parse the tree `k2gen dbt-tree` writes from this set")
     return sorted({(models[parent][0], models[child][0]) for child, of in parents.items() if child in models
                    for parent in of if parent in models})
+
+
+def _graph(model: Model, by_id: dict[str, Table], modelled: list[tuple[str, str]]) -> list[tuple[str, str, str]]:
+    """The release's lineage graph, (from, to, kind) by contract id, sorted, each triple once (I-4):
+    declared, each output port's inputContracts entry to the port's table; read, each k2_input
+    target a dbt table's model reads (checks.sql.model_reads), and every input port of its product
+    when the model holds an expression k2gen cannot read, as checks/access.py reads it; model,
+    `modelled` (model_edges)."""
+    fences = {fence(p.name): p for p in model.products}
+    edges = {(a, b, "model") for a, b in modelled}
+    for p in model.products:
+        edges |= {(ref.id, port.contract_id, "declared") for port in p.output_ports for ref in port.input_contracts}
+        for t in p.tables:
+            sql = p.models.get(f"{t.name}.sql") if t.build.kind == "dbt" else None
+            if sql is None:  # a code build has no model to read: its declared edges stand for its reads
+                continue
+            inputs, _, opaque = model_reads(sql)
+            read = [contract_id(fences[f].domain, fences[f].name, table) if f in fences else f"{f}/{table}" for f, table in inputs]
+            read += [port.contract_id for port in p.input_ports] if opaque else []
+            edges |= {(_find(by_id, cid, t.path).contract_id, t.contract_id, "read") for cid in read}
+    return sorted(edges)
 
 
 def _node(t: Table) -> dict[str, Any]:
@@ -254,7 +279,7 @@ def with_manifest(model: Model, manifest: Mapping[str, Any] | None) -> dict[str,
     by_id, by_path = {t.contract_id: t for t in tables}, {t.path: t for t in tables}
     tag = model.provenance.tag
     issued = model.provenance.tagged_at
-    graph = [(a, b, "model") for a, b in model_edges(model, manifest)] if manifest is not None else []
+    graph = _graph(model, by_id, model_edges(model, manifest) if manifest is not None else [])
     files = {catalog_path(p.id): _text(p.id, _product(p, by_id, by_path, tag, issued, graph, manifest is not None))
              for p in model.products}
     if len(files) != len(model.products):

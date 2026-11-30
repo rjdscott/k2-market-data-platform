@@ -174,10 +174,24 @@
           "build": "dbt"
         }
       ],
-      "edges": []
+      "edges": [
+        {
+          "from": "reference-data.currency-master.bronze_currencies",
+          "to": "reference-data.currency-master.currency",
+          "kind": "declared"
+        }
+      ]
     },
     "down": {
       "nodes": [
+        {
+          "id": "market-analytics.candles-eur.ohlcv_1d_eur",
+          "product": "market-analytics.candles-eur",
+          "domain": "market-analytics",
+          "relation": "market_analytics.candles_eur.ohlcv_1d_eur",
+          "layer": "gold",
+          "build": "dbt"
+        },
         {
           "id": "reference-data.currency-master.bronze_currencies",
           "product": "reference-data.currency-master",
@@ -193,9 +207,43 @@
           "relation": "reference_data.currency_master.currency",
           "layer": "silver",
           "build": "dbt"
+        },
+        {
+          "id": "reference-data.security-master.asset",
+          "product": "reference-data.security-master",
+          "domain": "reference-data",
+          "relation": "reference_data.security_master.asset",
+          "layer": "gold",
+          "build": "dbt"
         }
       ],
-      "edges": []
+      "edges": [
+        {
+          "from": "reference-data.currency-master.bronze_currencies",
+          "to": "reference-data.currency-master.currency",
+          "kind": "declared"
+        },
+        {
+          "from": "reference-data.currency-master.currency",
+          "to": "reference-data.security-master.asset",
+          "kind": "declared"
+        },
+        {
+          "from": "reference-data.currency-master.currency",
+          "to": "reference-data.security-master.asset",
+          "kind": "read"
+        },
+        {
+          "from": "reference-data.security-master.asset",
+          "to": "market-analytics.candles-eur.ohlcv_1d_eur",
+          "kind": "declared"
+        },
+        {
+          "from": "reference-data.security-master.asset",
+          "to": "market-analytics.candles-eur.ohlcv_1d_eur",
+          "kind": "read"
+        }
+      ]
     }
   },
   "tag": "v3.0.0-alpha.3-rc.1"
