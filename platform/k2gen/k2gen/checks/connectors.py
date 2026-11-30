@@ -135,10 +135,10 @@ def _kafka(d: Any, c: dict[str, Any], at: str, path: str, contracts: set[str], h
         typed = [(col["name"], col["physicalType"]) for col in columns]
         key = [col["name"] for col in sorted((col for col in columns if col.get("primaryKey")), key=lambda col: col.get("primaryKeyPosition") or 0)]
         if c["envelope"]["format"] == "json":
-            want = (*KAFKA_LEAD[:3], JSON_PAYLOAD, *KAFKA_LINEAGE)
+            shape = (*KAFKA_LEAD[:3], JSON_PAYLOAD, *KAFKA_LINEAGE)
             required = [col["name"] for col in columns if col["name"] == JSON_PAYLOAD[0] and col.get("required")]
-            if tuple(typed) != want or tuple(key) != KAFKA_KEY or required:
-                yield _finding("connectors.kafka-bronze-shape", d.at(f"{t}.odcs.yaml"), f"$.schema[0].properties: a json kafka product's bronze table holds exactly {', '.join(f'{n} {ty}' for n, ty in want)}, payload not required (a value that is not UTF-8 is staged null and fails parses); primaryKey kafka_partition then kafka_offset; as kafka.py stages them; it has {', '.join(f'{n} {ty}' for n, ty in typed)} keyed by {', '.join(key) or 'nothing'}{', required ' + ', '.join(required) if required else ''}")
+            if tuple(typed) != shape or tuple(key) != KAFKA_KEY or required:
+                yield _finding("connectors.kafka-bronze-shape", d.at(f"{t}.odcs.yaml"), f"$.schema[0].properties: a json kafka product's bronze table holds exactly {', '.join(f'{n} {ty}' for n, ty in shape)}, payload not required (a value that is not UTF-8 is staged null and fails parses); primaryKey kafka_partition then kafka_offset; as kafka.py stages them; it has {', '.join(f'{n} {ty}' for n, ty in typed)} keyed by {', '.join(key) or 'nothing'}{', required ' + ', '.join(required) if required else ''}")
             continue
         lead, envelope, lineage = typed[:len(KAFKA_LEAD)], typed[len(KAFKA_LEAD):len(typed) - len(KAFKA_LINEAGE)], typed[len(typed) - len(KAFKA_LINEAGE):]
         reserved = {n for n, _ in (*KAFKA_LEAD, *KAFKA_LINEAGE)} | set(_LANDING)
