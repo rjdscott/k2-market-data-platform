@@ -603,7 +603,7 @@ def _coverage(principals: list[str], products: dict[str, _Product], rows: list[d
             build, relation, policies = _build(t), model.reader_relation(_table(t)), _policies(t)
             reader_catalogs |= build in _READER_CATALOG_BUILDS
             granted = sorted({r for r in holders.values() if r in _offered(t)})
-            slots = {model.slot_view_relation(relation, i) for i in range(model.ASOF_SLOTS)} if build in _VIEW_BUILDS else set()
+            slots = {model.slot_view_relation(relation, i) for i in (*range(model.ASOF_SLOTS), model.SLOT_NEWEST)} if build in _VIEW_BUILDS else set()
             for role in granted:
                 reads = [r for r in rows if "visible" in r and r["table"] == relation and holders.get(r["principal"]) == role]
                 if not reads:
@@ -665,7 +665,7 @@ def _gate_rows(products: dict[str, _Product], rows: list[dict[str, Any]]) -> lis
     # The names a product's reader namespace holds by right: its tables' and each view's day slots (I-9),
     # so a denial on a slot view is never the planted view h1.31 asks for.
     namespaces = {f"{model.reader_catalog(p.domain)}.{model.reader_namespace(p.name)}": {
-        n for t in p.tables.values() for n in (t["name"], *(model.slot_view_relation(t["name"], i) for i in range(model.ASOF_SLOTS)
+        n for t in p.tables.values() for n in (t["name"], *(model.slot_view_relation(t["name"], i) for i in (*range(model.ASOF_SLOTS), model.SLOT_NEWEST)
                                                            if _build(t) in _VIEW_BUILDS))}
         for p in products.values() if views[p.name]}
 

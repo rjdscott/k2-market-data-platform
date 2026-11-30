@@ -1778,6 +1778,16 @@ k2gen, copies both and `tests/test_lake_maintain.py` holds the copy equal.
 - **Until it is dropped:** a slot crosses the bound at 00:00 UTC; its view stands until the host's
   next hourly maintain, at most an hour, or a product's own daily one while the host is paused.
 
+**The access suite's slots, added 2026-11-30 (B1-S8).** The stage now commits, beside `audited`,
+today's slot tag and marker, and each slot a row names by number on that slot's newest day. This
+is the wrapper's `tag_change` for a first publish, and `docker/dbt-runner/test_k2_dbt.py` holds the
+two equal. It then makes those slots' views. A row may name `<view>__asof_newest`, or
+`'asof_newest'` as a version of the base (`model.SLOT_NEWEST`). `access-verify` resolves it at
+each run to the newest marker within the slot's life, read from `<base>$refs` as `svc.platform`.
+The canary's slot rows then hold on any day, live included. The coverage check treats the
+stand-in as a slot view's name. The deploy's live suite no longer waits for slots not yet
+published (`deploy.live_waits`). It waits only while no slot of a canary view stands.
+
 ## The paged public API, 2026-11-30 (phases 006 and 007, step I-10)
 
 Frozen for B1-P1, B1-P2, W0-5b and W4-1a, from D2 and contradictions 20 and 21 of the breakdown.

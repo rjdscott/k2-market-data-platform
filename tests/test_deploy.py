@@ -1780,6 +1780,27 @@ sys.exit(f"fake docker: no answer for {A}")
         _, wrong = deploy.s20_checks(None, None)  # type: ignore[arg-type]
         assert len(wrong) == 1 and plant in wrong[0], wrong
 
+    def test_the_live_suite_waits_for_a_product_not_yet_published_and_a_canary_with_no_slot_standing(
+            monkeypatch: pytest.MonkeyPatch) -> None:
+        """B1-S8: an untagged or aged-out day slot is pending in the drift check, and each slot but the publish
+        day's is untagged for a week after a release with slots (for ever, one in eight, for a product not
+        published daily). The live rows read only the canary's newest standing slot, so slot lines wait only
+        while no slot of a canary view stands; any other pending line waits as before."""
+        from k2gen.model import View
+        canary, other = "governance.access_canary.events", "sensor_net.station_readings.readings"
+        slots = {f"{v}__asof_{i}": View(f"{v}__asof_{i}", "b", ("c",), "o", i, v) for v in (canary, other) for i in range(8)}
+        monkeypatch.setattr(deploy, "slots_of", lambda rel: slots)
+
+        def line(r: str) -> str:
+            return f"PENDING view {r}: its base w.ns.t holds no asof_{r[-1]} tag, so the view fails closed at its guard"
+        unpublished = "PENDING view sensor_net.x.y: its product has not published yet"
+        week = [line(f"{v}__asof_{i}") for v in (canary, other) for i in range(1, 8)]  # slot 0 published today
+        assert deploy.live_waits(None, week + ["PENDING tag w.ns.t asof_3: no marker names the day it holds"]) == []  # type: ignore[arg-type]
+        assert deploy.live_waits(None, [*week, unpublished]) == [unpublished]  # type: ignore[arg-type]
+        none = [line(f"{canary}__asof_{i}") for i in range(8)] + [line(f"{other}__asof_{i}") for i in range(8)]
+        assert deploy.live_waits(None, none) == [  # type: ignore[arg-type]
+            f"no day slot of {canary} stands yet, and the canary's live rows read its newest"]  # another product's: none waits
+
     # --- the day slots' views (I-9, B1-S5): roll forward, back, and the rollback a failed deploy makes ----------
 
     BASE = "sensor_net.station_readings__base.silver_readings"

@@ -96,9 +96,27 @@ the model to the contract's shape (`make test-dbt` does). A read row with `maske
 `minRowAgeMinutes`, `mustNotAppear` or `mustAppear` needs the model's real rows, so stage refuses
 it on a placeholder.
 
+## A row on a day slot
+
+Each dbt or code output has eight day slots (I-9): the view `<view>__asof_<i>` over its base's
+tag `asof_<i>`, kept for eight UTC days. A row may name slot `<i>` by number, but that slot
+exists only after a publish on one of its days. Write `<view>__asof_newest`, or
+`<base> FOR VERSION AS OF 'asof_newest'`, instead. `access-verify` resolves it at each run to the
+slot of the newest marker the base holds within eight days. It reads the base's `$refs` as
+`svc.platform` to find it, so the row holds on any day.
+
+At release time `stage` sets the slots a publish today sets. It puts today's slot tag and its
+marker in the same commit as `audited`, which is the wrapper's commit for a first publish
+(`test_k2_dbt.py` holds the two equal). It also sets any slot a row names by number, on that
+slot's newest day. Then it makes those slots' views. On the live system a stand-in fails until
+the view's first publish under a release with slots. For the canary that is within its
+10-minute schedule. A deploy's live suite waits until then (`deploy.live_waits`). Any other slot
+not yet published is no live row's to wait for.
+
 ## The proof behind the suite
 
 `make test-access RELEASE=<release dir>` runs `prove.sh` on a throwaway lake. It shows that the
-suite passes. It shows that one loosened rule fails exactly the right row. It shows that the
-drift and marker checks name each plant. `test_access_verify.py` (in `make test-python`) holds the
+suite passes. It shows that one loosened rule fails exactly the right rows: the reader view's,
+and then, with its main view's rule left as it is, a day slot's. It shows that the drift and
+marker checks name each plant. `test_access_verify.py` (in `make test-python`) holds the
 verdicts and the drift comparison without a lake.

@@ -2322,3 +2322,16 @@ def test_a_full_refresh_of_a_standing_table_keeps_the_older_slots_on_its_own_tes
     assert t["asof"] == {k2.slot_tag(prev): s0, k2.slot_marker(prev, DAY - timedelta(days=1)): s0, TAG_I: t["tag"], MARK_I: t["tag"]}
     assert s0 in t["snaps"] and t["snaps"][s0][1]  # dbt's create-or-replace keeps the table and its history: yesterday is yesterday's
     assert fake.views[slot_view(prev).relation] == V1 and fake.drift()["differences"] == [] and fake.violations == []
+
+
+def test_the_access_suites_stage_commits_a_first_publish_as_the_wrapper_does():
+    """B1-S8: scripts/access_verify.py's stage tags a throwaway's output with the wrapper's own change for a
+    table that holds no tag and no slot yet, so its rows read a slot view as a real publish leaves one."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import access_verify as av
+    (o,) = ctx(slots=True).outputs
+    _, ns, table = o.relation.split(".")
+    assert av.first_publish(ns, table, 41, [(SLOT, DAY)]) == w.tag_change(o, 41, None, w.day_slot({}, DAY))
+    assert av.first_publish(ns, table, 41, []) == w.tag_change(o, 41, None)  # a release before I-9
+    slot = o.slots[SLOT]  # and its view as the wrapper makes a slot's that held none, every contract column in the snapshot
+    assert lake.create_view(slot) == w.view_steps(slot, None, {c: "varchar" for c in slot.columns}, [])[1]

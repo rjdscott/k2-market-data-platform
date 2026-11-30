@@ -252,6 +252,10 @@ ASOF_SLOTS = 8  # day slots per dbt or code output (I-9): the publish day and th
 # A slot's life (I-5's refusal, B1-S9's ageing): a marker dated before today - ASOF_MAX_AGE_DAYS (UTC
 # days) is never read and is dropped. docker/lake/maintain.py, whose image holds no k2gen, copies it.
 ASOF_MAX_AGE_DAYS = 8
+# An access row's stand-in for a day slot (tests/access/expectations.yaml): `<view>__asof_newest`, and
+# `'asof_newest'` as a version of its base, which access-verify resolves at each run to the slot of the
+# newest marker within ASOF_MAX_AGE_DAYS (scripts/access_verify.py), so a row holds on any day.
+SLOT_NEWEST = "newest"
 BASE_SUFFIX = "__base"  # <fence>__base: the namespace a build writes into (ADR-061)
 SNAPSHOT_SUMMARY_KEYS = ("k2.run-id", "k2.release", "k2.batch-id", "k2.source-sha256")  # a file connector's every commit, in connector.summary's order
 # A kafka connector's commits (I-1, 2026-11-28; docker/lake/kafka.py, which writes exactly these:
@@ -999,8 +1003,8 @@ def slot_of(day: date) -> int:
     return (day - date(1970, 1, 1)).days % ASOF_SLOTS
 
 
-def slot_tag(i: int) -> str:
-    """`asof_<i>`: the tag on the base holding slot i's snapshot."""
+def slot_tag(i: int | str) -> str:
+    """`asof_<i>`: the tag on the base holding slot i's snapshot (`asof_newest`: an access row's stand-in, SLOT_NEWEST)."""
     return f"asof_{i}"
 
 
@@ -1009,7 +1013,7 @@ def slot_marker(i: int, day: date) -> str:
     return f"{slot_tag(i)}_{day:%Y%m%d}"
 
 
-def slot_view_relation(relation: str, i: int) -> str:
+def slot_view_relation(relation: str, i: int | str) -> str:
     """`<reader relation>__asof_<i>`: slot i's view, beside the reader view; never a table's name,
     since a table name holds no `__` (TABLE_NAME)."""
     return f"{relation}__{slot_tag(i)}"

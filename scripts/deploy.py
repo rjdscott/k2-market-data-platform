@@ -1847,6 +1847,24 @@ def access_live(ctx: Ctx, rel: Release, out: Path) -> subprocess.CompletedProces
     return done
 
 
+def live_waits(target: Release, pending: list[str]) -> list[str]:
+    """The drift check's pending lines the live suite waits for. A day slot not yet published, or aged
+    out (I-9), is no live row's: the live rows read only the canary's newest standing slot
+    (access_verify.resolve), so slot lines wait only while no slot of a canary view stands (the first
+    deploy of a release with slots, until the canary's first publish under it). Every other line waits."""
+    import access_verify  # by name, not _load, as preflight imports it
+    slots = slots_of(target)
+    down = {r for r in slots if any(x.startswith(f"PENDING view {r}:") for x in pending)}
+    out = [x for x in pending if not any(x.startswith(f"PENDING view {r}:") for r in down)
+           and not re.match(r"PENDING tag \S+ asof_[0-9]: ", x)]
+    domain, name = access_verify.CANARY_PRODUCT.split(".", 1)
+    canary = f"{model.reader_catalog(domain)}.{model.reader_namespace(name)}"
+    for view in sorted({v.slot_of for v in slots.values() if v.slot_of and v.slot_of.rsplit(".", 1)[0] == canary}):
+        if all(r in down for r, v in slots.items() if v.slot_of == view):
+            out.append(f"no day slot of {view} stands yet, and the canary's live rows read its newest")
+    return out
+
+
 def s20_checks(ctx: Ctx, target: Release) -> tuple[list[str], list[str]]:
     """(lines, what is wrong): the drift check, then the access suite on the live system
     (`make access-verify LIVE=1`), its rows for every product the drift check finds published."""
@@ -1868,8 +1886,8 @@ def s20_checks(ctx: Ctx, target: Release) -> tuple[list[str], list[str]]:
     else:  # its DRIFT lines, not the output's tail: a SKIP line per tag can push every one out of it
         found = d["doc"].get("differences") or []
         wrong.append(f"catalog drift check exit {d['exit']}: {' | '.join(map(str, found)) if found else d['text']}")
-    if pending:
-        lines.append(f"SKIP access-verify LIVE=1: not yet published, so no live row can read it: {', '.join(pending)}; "
+    if waits := live_waits(target, pending):
+        lines.append(f"SKIP access-verify LIVE=1: not yet published, so no live row can read it: {', '.join(waits)}; "
                      "every row ran on a throwaway lake at release time (preflight); phase 002 publishes them")
         return lines, wrong
     result = verify_dir(ctx) / f"{target.id}.access-live.json"
