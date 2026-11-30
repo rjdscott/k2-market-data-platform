@@ -1797,3 +1797,36 @@ World Bank's metadata for it), and fails the batch at bronze on a shortfall (W4-
 **Unchanged:** `next-link` stays refused; `authHeaderEnv` stays refused; every request is
 `download()`'s under the guard, all pages sharing the 64 MiB cap; exit codes 0, 10, 20, 30 and 1 keep
 their meaning; ECB's https-file path is untouched (B1-P2's tests hold it).
+
+## I-1, aligned with soak_diff.py, 2026-11-30 (phases 006 and 007, steps B1-T1a, B1-T1b, B1-N1)
+
+"The data path as code" above stands; `scripts/verify/soak_diff.py` implements its six layers, tables,
+normalisations, lines and exits as written. Where the code goes further or reads a line one way, these
+sentences are the interface, in the order of that section:
+
+- The tables are data at the top of `scripts/verify/soak_diff.py` (`REPO_PATHS`, `RELEASE_PATHS`,
+  `NORMALISE`, `SERVICES`, `NETWORKS`, `VOLUMES`, `ONESHOT_KEYS`, `CANARY`), one row per row above; a
+  change to a table here is a change to those, in one pull request, and `tests/test_soak_diff.py` holds
+  every row.
+- A release is checked as `k2gen.release.read` checks its files: every file on disk and no other,
+  each at its manifest's sha256. soak-diff does not import k2gen, so it needs only PyYAML; `make
+  soak-diff` runs it in `platform/k2gen`'s locked environment, whose PyYAML is pinned.
+- The `compose` layer reads both `compose/docker-compose.yml` and `documents/docker-compose.yml`; a
+  difference in both prints once.
+- The `repo` layer runs `git diff --name-status --no-renames -z <FROM commit> <RELEASE commit>`, so
+  each path prints added, removed or changed, and a rename is a removal and an addition. A
+  `docker-compose.yml` path prints nothing there: it is the `compose` layer's, from each release's own
+  copy.
+- Every tracked path of the repository is classified by the repository-path table
+  (`test_every_tracked_path_of_this_repository_is_classified`): a new kind of path fails that test in
+  its own pull request, before any tag carries it to a soak-diff.
+- B1-N1's files are data path by the rows that already hold them: `docker/lake/init-lake.sh` under
+  `docker/lake/**` (so `platform/docker/lake/init-lake.sh` in a release), and the `lake-init` service's
+  `K2_LAKE_INIT_SCOPE` through `compose` `service:lake-init`.
+- `make soak-diff RELEASE=<id> [FROM=<id>]` and `make soak-from RELEASE=<id>` are in `mk/soak.mk`. Each
+  id must be a release id, never a path: an empty one, one starting with `.` or one holding `/` prints
+  `<target>: ERROR <RELEASE|FROM> is not a release id: '<id>'` and exits 2, as does no FROM (`soak-diff:
+  ERROR no FROM: ...`). `make soak-from` refuses an id with no release under the root, then writes
+  `soak-from` by a rename inside a `tools` one-shot of the live release, as `make product-verify` runs
+  one.
+- `soak-diff: from <FROM id> to <RELEASE id>` names each directory after its pointer resolves.
