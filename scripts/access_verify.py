@@ -68,6 +68,7 @@ from __future__ import annotations
 import argparse
 import base64
 import csv
+import dataclasses
 import hashlib
 import hmac
 import http.client
@@ -85,7 +86,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, is_dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -517,11 +518,27 @@ def relations(m: Any) -> dict[str, Any]:
             if t.build.kind in ("dbt", "code"):
                 out[model.build_relation(p.domain, p.name, t.name)] = t
                 out[model.view_build_relation(p.domain, p.name, t.name)] = t
+                for name in slot_names(model.reader_relation(t)):  # its day slots' views (I-9), read under the view's policy
+                    out[name] = t
         if any(t.build.kind in ("dbt", "code") for t in p.tables):
             for path in p.seeds:
                 stem = path.removesuffix(".csv")
                 out[model.base_relation(p.domain, p.name, stem)] = out[model.build_relation(p.domain, p.name, stem)] = None
     return out
+
+
+# model.SLOT_NEWEST, copied: deploy and the live suite run this file with a release's own k2gen
+# (its tools image), which may predate it (tests/access/test_slot_rows.py holds the two equal).
+NEWEST = "newest"
+
+
+def slot_names(name: str, newest: bool = False) -> list[str]:
+    """A reader view's (or a view name's) day slot views (I-9), with `newest` its stand-in too; none
+    under a release's own k2gen from before I-9."""
+    from k2gen import model
+    if not hasattr(model, "ASOF_SLOTS"):
+        return []
+    return [model.slot_view_relation(name, i) for i in (*range(model.ASOF_SLOTS), *([NEWEST] if newest else []))]
 
 
 def planted(e: Any, m: Any) -> Any:
@@ -533,8 +550,9 @@ def planted(e: Any, m: Any) -> Any:
     catalog, ns, name = e.table.split("$")[0].split(".")
     for p in m.products:
         built = [t for t in p.tables if t.build.kind in ("dbt", "code")]
+        slots = {name for t in built for name in slot_names(t.name, newest=True)}
         if built and catalog == model.reader_catalog(p.domain) and ns == model.reader_namespace(p.name) \
-                and name not in {t.name for t in p.tables}:
+                and name not in {t.name for t in p.tables} | slots:  # a day slot's view is the release's, never planted
             return p
     return None
 
@@ -714,9 +732,19 @@ def legs(e: Any, m: Any, scope: str, env: dict[str, Any]) -> list[tuple[str, str
     return [(v, None if v == "sql" else rest_skip(e, scope, env)) for v in via] if via else [("row", None)]
 
 
-def verdict(trino: Trino, env: dict[str, Any], m: Any, release: Path, scope: str, e: Any) -> tuple[str, str]:
+def verdict(trino: Trino, env: dict[str, Any], m: Any, release: Path, scope: str, e: Any,
+            slots: tuple[Callable[[str], int | None], Mapping[str, str]] | None = None) -> tuple[str, str]:
     """The row's verdict: FAIL when a leg fails, else SKIP when one is skipped, else PASS; a row of
-    two legs says each one's."""
+    two legs says each one's. With `slots` (resolver()), a day slot's stand-in is read as the slot it
+    stands for, and a row whose stand-in stands for none fails, unless the live run skips it anyway."""
+    if slots and (written := e):
+        e, unresolved = resolve(written, *slots)
+        if unresolved:
+            skip = scope == "live" and live_skip(e, m)
+            return ("SKIP", skip) if skip else ("FAIL", f"its day slot stand-in: {unresolved}")
+        if e is not written:
+            v, why = verdict(trino, env, m, release, scope, e)
+            return v, f"{why} (read as {getattr(e, 'table', None) or e.sql})"
     if why := unknown(e, m):
         return "FAIL", f"names something that does not exist: {why}"
     plan = legs(e, m, scope, env)
@@ -770,6 +798,73 @@ def check(trino: Trino, env: dict[str, Any], m: Any, release: Path, e: Any) -> t
     return ("PASS" if passed else "FAIL"), why
 
 
+# ---- a day slot's stand-in (model.SLOT_NEWEST) -------------------------------------------------------
+#
+# A row naming `<view>__asof_newest`, or `<base> FOR VERSION AS OF 'asof_newest'`, reads the slot of the
+# newest marker its base holds, read again at each run, so the row holds on any day: on the stack from the
+# view's first publish after a deploy, on a throwaway from the stage's (I-9, B1-S8). A row naming slot <i>
+# itself holds only once that slot was published and until maintain ages it (B1-S9).
+_NEWEST = re.compile(rf"\b([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)(?:__asof_{NEWEST}\b|( FOR VERSION AS OF )'asof_{NEWEST}')")
+REFS_READER = "svc.platform"  # model.REFS_READERS: reads `<base>$refs` and no row of the base; its password is the platform's
+
+
+def newest_slot(refs: Mapping[str, int], today: date) -> int | None:
+    """The slot of the newest marker that stands on its slot tag's snapshot and within
+    model.ASOF_MAX_AGE_DAYS of `today` (UTC): a slot some publish made and maintain keeps; None for none."""
+    from k2gen import model
+    found = [(m[1], m[0]) for n, sid in refs.items() if (m := model.marker_day(n)) is not None
+             and refs.get(model.slot_tag(m[0])) == sid and not model.slot_stale(m[1], today)]
+    return max(found)[1] if found else None
+
+
+def resolve(e: Any, newest: Callable[[str], int | None], base_of: Mapping[str, str]) -> tuple[Any, str | None]:
+    """The row with each stand-in replaced by the slot it stands for, and None; or the row as written and
+    why it cannot be (no base of that view, or no standing slot)."""
+    from k2gen import model
+    fields = [f for f in ("table", "sql") if isinstance(getattr(e, f, None), str) and f"asof_{NEWEST}" in getattr(e, f)]
+    if not fields:
+        return e, None
+    missing: list[str] = []
+
+    def one(m: re.Match[str]) -> str:
+        base = m[1] if m[2] else base_of.get(m[1])
+        try:
+            i = newest(base) if base else None
+        except LookupError as x:  # its refs could not be read
+            missing.append(str(x))
+            return m[0]
+        if i is None:
+            missing.append(f"no day slot of {base or m[1]} holds a marker of the last {model.ASOF_MAX_AGE_DAYS} UTC days on its "
+                           "tag's snapshot, so no slot view stands to read (on the stack: no publish of it since the deploy, "
+                           "or none for that long)")
+            return m[0]
+        return f"{m[1]}{m[2]}{model.sql_literal(model.slot_tag(i))}" if m[2] else model.slot_view_relation(m[1], i)
+
+    done = dataclasses.replace(e, **{f: _NEWEST.sub(one, getattr(e, f)) for f in fields})
+    return (e, missing[0]) if missing else (done, None)
+
+
+def resolver(trino: Trino, release: Path) -> tuple[Callable[[str], int | None], dict[str, str]]:
+    """newest(base) over the base's `$refs` as REFS_READER, once per base (LookupError when they cannot be
+    read), and each view's base (views.json)."""
+    from k2gen import model
+    today, seen = datetime.now(UTC).date(), {}  # ponytail: one day per run; a run across midnight reads the slot of its start
+
+    def newest(base: str) -> int | None:
+        if base not in seen:
+            try:
+                a = trino.run(REFS_READER, f"SELECT name, snapshot_id FROM {model.quote_relation(base + '$refs')} WHERE type = 'TAG'")
+            except NoPassword as x:
+                raise LookupError(f"no password for {REFS_READER}, which reads {base}$refs: {x}") from x
+            if a.error:
+                raise LookupError(f"{REFS_READER} could not read {base}$refs: {a.says()}")
+            seen[base] = newest_slot({r[0]: int(r[1]) for r in a.rows}, today)
+        return seen[base]
+
+    views = json.loads((release / model.VIEWS).read_text()) if (release / model.VIEWS).is_file() else {}
+    return newest, {v["relation"]: v["base"] for v in views.get("views", [])}
+
+
 def what(n: int, e: Any) -> str:
     from k2gen import model
     if isinstance(e, model.TableExpectation):
@@ -801,8 +896,9 @@ def run(release: Path, scope: str, env_file: Path | None, out: Path | None) -> i
         if f.code.startswith("access.expectation-"):
             rows.append({"n": None, "row": None, "verdict": "FAIL", "reason": f"coverage ({f.code}): {f.message}"})
             print(f"FAIL coverage {f.code}: {f.message}", flush=True)
+    slots = resolver(trino, release)
     for n, e in enumerate(m.expectations, 1):
-        v, why = verdict(trino, env, m, release, scope, e)
+        v, why = verdict(trino, env, m, release, scope, e, slots)
         rows.append({"n": n, "row": {k: v_ for k, v_ in asdict(e).items() if v_ not in (None, (), {})} if is_dataclass(e) else None,
                      "verdict": v, "reason": why})
         print(f"{v} {what(n, e)}: {why}", flush=True)
@@ -837,11 +933,56 @@ def ref_order(tables: list[Any], sql: dict[str, str], names: dict[str, str]) -> 
     return out
 
 
+_SLOT_NAMED = re.compile(r"\b([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)(?:__asof_([0-9])\b|( FOR VERSION AS OF )'asof_([0-9])')")
+
+
+def named_slots(rows: list[Any], base_of: Mapping[str, str]) -> dict[str, set[int]]:
+    """The slots rows name by number, `<view>__asof_<i>` or `<base> FOR VERSION AS OF 'asof_<i>'`, by base."""
+    out: dict[str, set[int]] = {}
+    for e in rows:
+        for text in (getattr(e, f, None) for f in ("table", "sql")):
+            for m in _SLOT_NAMED.finditer(text if isinstance(text, str) else ""):
+                if (base := m[1] if m[3] else base_of.get(m[1])) is not None:
+                    out.setdefault(base, set()).add(int(m[2] or m[4]))
+    return out
+
+
+def day_slots(today: date, named: set[int]) -> list[tuple[int, date]]:
+    """(slot, day) a publish on `today` sets, then each slot a row names by number, on that slot's newest
+    day at or before today: inside model.ASOF_MAX_AGE_DAYS, so maintain keeps it and the row reads it."""
+    from k2gen import model
+    i = model.slot_of(today)
+    return [(i, today), *((k, today - timedelta(days=(i - k) % model.ASOF_SLOTS)) for k in sorted(named - {i}))]
+
+
+def first_publish(ns: str, table: str, tested: int, slots: list[tuple[int, date]]) -> dict[str, Any]:
+    """An output's first tag commit, as the wrapper's (k2_dbt.tag_change) for a table that holds no tag
+    and no slot yet: `audited` onto the tested snapshot while main is it, and each day slot's tag asserted
+    absent, then it and its marker set beside `audited` (docker/dbt-runner/test_k2_dbt.py holds the two equal)."""
+    from k2gen import model
+    change: dict[str, Any] = {
+        "identifier": {"namespace": [ns], "name": table},
+        "requirements": [{"type": "assert-ref-snapshot-id", "ref": "main", "snapshot-id": tested},
+                         {"type": "assert-ref-snapshot-id", "ref": model.AUDITED_TAG, "snapshot-id": None}],
+        "updates": [{"action": "set-snapshot-ref", "ref-name": model.AUDITED_TAG, "type": "tag", "snapshot-id": tested}]}
+    for i, day in slots:
+        change["requirements"].append({"type": "assert-ref-snapshot-id", "ref": model.slot_tag(i), "snapshot-id": None})
+        change["updates"] += [{"action": "set-snapshot-ref", "ref-name": n, "type": "tag", "snapshot-id": tested}
+                              for n in (model.slot_tag(i), model.slot_marker(i, day))]
+    return change
+
+
 def stage(release: Path, env_file: Path) -> int:
     from k2gen import model
     from k2gen.emit import lake
     m = load(release)
     trino, env = connect(env_file)
+    # The day slots (I-9): each output's, as views.json lists them (none before I-9), set as a publish today
+    # sets them, in the tag commit beside `audited`, and each slot a row names by number with it.
+    listed = json.loads((release / model.VIEWS).read_text())
+    slot_views = {(s["base"], s["slot"]): s for s in listed.get("slots", [])}
+    named = named_slots(m.expectations, {v["relation"]: v["base"] for v in listed["views"]})
+    today, made = datetime.now(UTC).date(), []  # the clock read once, as the wrapper's publish reads it
     uri = f"{env['lakekeeper']}/catalog"
     # Spark's tables (warehouse k2) are made by Spark when the lake comes up (throwaway-lake.sh spark_ddl), as deploy's ddl step makes them.
     spark = [f.stem.split(".") for f in sorted((release / "compiled/lake/ddl/spark").glob("*.sql"))]
@@ -881,7 +1022,8 @@ def stage(release: Path, env_file: Path) -> int:
                 # its key a literal and the rest null, enough for the rows that deny it, the drift check, the
                 # marker and a read row that names columns alone. A read row asserting rows needs the
                 # model's own rows, so one is refused.
-                if {model.reader_relation(t), model.input_relation(t)} & reads:
+                if {model.reader_relation(t), model.input_relation(t)} & reads or \
+                        any(r.startswith(f"{model.reader_relation(t)}__asof_") for r in reads):  # or a day slot's view of it
                     raise SystemExit(f"stage: {p.id} {t.name}: a read row asserts its rows, and only dbt renders its model")
                 sql = placeholder_row(t)
             rel = model.build_relation(p.domain, p.name, t.name)
@@ -895,18 +1037,20 @@ def stage(release: Path, env_file: Path) -> int:
                       "under the release's rules, never the model's rows (make test-dbt builds the model)")
             meta = cat.table(model.base_namespace(p.name), t.name)
             tested = meta["refs"]["main"]["snapshot-id"]
-            commits.setdefault(model.warehouse(p.domain), []).append({
-                "identifier": {"namespace": [model.base_namespace(p.name)], "name": t.name},
-                "requirements": [{"type": "assert-ref-snapshot-id", "ref": "main", "snapshot-id": tested},
-                                 {"type": "assert-ref-snapshot-id", "ref": model.AUDITED_TAG, "snapshot-id": None}],
-                "updates": [{"action": "set-snapshot-ref", "ref-name": model.AUDITED_TAG, "type": "tag", "snapshot-id": tested}]})
+            base = model.input_relation(t)
+            slots = day_slots(today, named.get(base, set())) if (base, model.slot_of(today)) in slot_views else []
+            commits.setdefault(model.warehouse(p.domain), []).append(first_publish(model.base_namespace(p.name), t.name, tested, slots))
+            made += [slot_views[base, i] for i, _ in slots]
             built.append((p, t))
     for w, changes in commits.items():
         cat = catalog_drift.Catalog(uri, w)
         st, doc = catalog_drift.call("POST", f"{cat.base}/transactions/commit", {"table-changes": changes})
         assert st in (200, 204), f"tag commit {w}: HTTP {st} {doc}"
-    for v in json.loads((release / model.VIEWS).read_text())["views"]:
+    for v in listed["views"]:
         view = model.View(v["relation"], v["base"], tuple(v["columns"]), v["owner"])
+        trino.ok(view.owner, lake.create_view(view))
+    for s in made:  # each slot's view after the commit, as the wrapper makes a slot's that held none (lake.view_update)
+        view = model.View(s["relation"], s["base"], tuple(s["columns"]), s["owner"], s["slot"], s["slotOf"])
         trino.ok(view.owner, lake.create_view(view))
     for p, t in built:
         rel = model.quote_relation(model.build_relation(p.domain, p.name, t.name))
@@ -914,7 +1058,8 @@ def stage(release: Path, env_file: Path) -> int:
     for ddl in sorted((release / "compiled/lake/ddl/trino").glob("*.sql")):
         text = "\n".join(line for line in ddl.read_text().splitlines() if not line.startswith("--")).strip().rstrip(";")
         trino.ok("svc.platform", text)
-    print(f"stage: {release.name}: {len(built)} output(s) built, tagged and viewed, each with one untested write after its tag; "
+    print(f"stage: {release.name}: {len(built)} output(s) built, tagged and viewed, {len(made)} day slot(s) with them, "
+          "each output with one untested write after its tag; "
           f"{len(list((release / 'compiled/lake/ddl/trino').glob('*.sql')))} platform table(s)")
     return 0
 

@@ -3,8 +3,9 @@ tests/access/prove.sh runs each subcommand inside a staged throwaway lake's tool
 (scripts/lib/throwaway-lake.sh py); each changes the lake one way, undoes a change, or runs a
 control and asserts how it ends, exiting 1 when the control did not behave.
 
-    prove.py negative        one reader rule loosened in the running copy of the rules: access-verify
-                             must fail exactly the read rows of that role's members; then restored
+    prove.py negative [slot] one reader rule loosened in the running copy of the rules, the reader view's
+                             or (slot) alone its day slot's: access-verify must fail exactly the read rows
+                             of that role's members on what was loosened; then restored
     prove.py release         access-verify's release scope: no row fails, and exactly the probe rows skip,
                              each for the probe reason (catalog-fence.sh runs them on the stack)
     prove.py live            access-verify's live scope against this lake (K2_SECRETS laid out from the
@@ -86,29 +87,42 @@ def run_access_verify(scope: str, out: str) -> tuple[int, dict[int, tuple[str, s
     return code, {r["n"]: (r["verdict"], r["reason"]) for r in json.loads(Path(out).read_text())["rows"] if r["n"]}
 
 
-def negative() -> int:
+def negative(target: str = "view") -> int:
+    """One reader rule loosened, its filter and masks gone: the reader view's (target `view`), and then
+    alone the rule of the day slot its members' slot rows read (target `slot`, B1-S8), the other left as
+    it is. access-verify must fail exactly the read rows of that role's members on what was loosened."""
     role, column = MASKED
     members = {g.principal for g in P.grants if g.role == role}
+    newest, base_of = av.resolver(TRINO, RELEASE)  # the slot a row's stand-in reads now, as the run resolves it
+    reads = {n: av.resolve(e, newest, base_of)[0] for n, e in enumerate(M.expectations, 1)
+             if isinstance(e, model.TableExpectation) and e.principal in members}
+    on_slots = {n for n, e in reads.items() if "__asof_" in e.table}
+    want = on_slots if target == "slot" else set(reads) - on_slots
+    loosened = sorted({reads[n].table for n in want})
+    if not want or (target == "view" and loosened != [VIEW.relation]):
+        raise SystemExit(f"prove: FAIL: no {role} read row on {'a day slot' if target == 'slot' else VIEW.relation} to prove with")
     path = RELEASE / trino_rules.RULES
     original = path.read_bytes()
     rules = json.loads(original)
-    (rule,) = [r for r in rules["tables"] if r.get("group") == trino_rules.exact([model.group(P.name, role)])]
-    rule.pop("filter", None)
-    rule.pop("columns", None)
+    for relation in loosened:
+        (rule,) = [r for r in rules["tables"] if r.get("group") == trino_rules.exact([model.group(P.name, role)])
+                   and r.get("table") == trino_rules.exact([relation.split(".")[2]])]
+        rule.pop("filter", None)
+        rule.pop("columns", None)
     member = sorted(members)[0]
-    shown = f"SELECT count(*) FROM {quote_relation(VIEW.relation)} WHERE {quote_ident(column)} IS NOT NULL"
+    shown = f"SELECT count(*) FROM {quote_relation(loosened[0])} WHERE {quote_ident(column)} IS NOT NULL"
     write_in_place(path, (json.dumps(rules, indent=2) + "\n").encode())
     try:
-        say(f"loosened: the {role} rule on {VIEW.relation} without its filter and masks, live after "
+        say(f"loosened: the {role} rule on {', '.join(loosened)} without its filter and masks, live after "
             f"{wait(lambda: TRINO.ok(member, shown)[0][0] > 0, 'the loosened rule'):.1f} s")
-        code, rows = run_access_verify("release", "/work/negative.json")
+        code, rows = run_access_verify("release", f"/work/negative-{target}.json")
     finally:
         write_in_place(path, original)
         say(f"restored, live after {wait(lambda: TRINO.ok(member, shown)[0][0] == 0, 'the restored rule'):.1f} s")
     failed = {n for n, (v, _) in rows.items() if v == "FAIL"}
-    want = {n for n, e in enumerate(M.expectations, 1) if isinstance(e, model.TableExpectation) and e.principal in members}
-    say(f"negative control: access-verify exit {code}; failed rows {sorted(failed)}; the {role} read rows are {sorted(want)}")
-    return 0 if code == 1 and failed == want and want else 1
+    what = "a day slot" if target == "slot" else "the view"
+    say(f"negative control, {what}: access-verify exit {code}; failed rows {sorted(failed)}; the {role} read rows on it are {sorted(want)}")
+    return 0 if code == 1 and failed == want else 1
 
 
 def probes() -> set[int]:

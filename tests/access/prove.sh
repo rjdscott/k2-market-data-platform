@@ -11,7 +11,8 @@
 # 2b. Each `via: rest` row's REST leg through the lake's k2-api, what Trino saw of it, a refused
 #    impersonation, and every leg failing on a key k2-api does not know (prove.py rest).
 # 3. Negative control: one reader rule loosened in the running copy of the rules; access-verify
-#    fails exactly that role's read rows, and passes again once the rule is restored.
+#    fails exactly that role's read rows, and passes again once the rule is restored; then the rule
+#    of the day slot those readers' slot rows read, loosened alone, fails exactly the slot rows.
 # 4. The live scope on this lake: exactly the rows the runner's own rule (av.legs) skips on live skip; a missing canary
 #    password fails that reader's rows.
 # 5. The drift check is clean, then names each plant and is clean once it is undone: a view with a
@@ -57,7 +58,8 @@ py scripts/access_verify.py stage --release "/work/releases/$ID" --env /work/env
 expect 0 'release scope: exit 0' py tests/access/prove.py release
 expect 0 'rest: PASS' py tests/access/prove.py rest
 chmod u+w "$(bash "$L" state "$P")/releases/$ID/compiled/trino/rules.json"  # the lake's running copy, from the host
-expect 0 'negative control: access-verify exit 1' py tests/access/prove.py negative
+expect 0 'negative control, the view: access-verify exit 1' py tests/access/prove.py negative
+expect 0 'negative control, a day slot: access-verify exit 1' py tests/access/prove.py negative slot
 expect 0 '0 FAIL' av
 expect 0 'live scope without' py tests/access/prove.py live
 
