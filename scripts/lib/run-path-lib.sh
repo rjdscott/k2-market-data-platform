@@ -283,6 +283,17 @@ rp_chain() {  # the chain's first cycle, each product ending in its claim (run-p
   build "$ID" "$CT" ct-1; build "$ID" "$CA" ca-1; probe chain-state ca-1
   claim trades "$ID"
 }
+# The governance product (run-path.sh claim 23, usage-tick.sh), on a lake with a Redpanda
+# (K2_THROWAWAY_REDPANDA=1: its HTTP proxy and the two governance topics, docker/redpanda/init.sh's,
+# made before Trino starts, so the event listener starts with the broker up). Each runs the product's
+# DAG once, the release's own tasks in its order: load, audit, publish, then the build.
+QU=governance.query-usage
+rp_usage() {  # rp_usage <run>: claim 23: the canary's full reader reads its view once, query-usage runs once, its claim
+  probe usage-query "$1" > "$RP/$1.query.log" 2>&1 || die "the test principal's query did not run: $(tail -3 "$RP/$1.query.log")"
+  for t in load audit publish; do TP=$QU task "$ID" "$1" "$t"; done
+  build "$ID" "$QU" "$1"
+  claim usage "$ID" "$1"
+}
 # rp_fail_release's plants: an input paused (run-path.sh claims 16 and 21, pause-input.sh), and a
 # venue test failed (claim 17, venue-test-fails.sh)
 plant_paused() {  # plant_paused <domain>/<product>: the patch giving that product status paused and its lifecycleChange

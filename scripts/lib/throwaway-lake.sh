@@ -10,7 +10,10 @@
 #   scripts/lib/throwaway-lake.sh init  <prefix>
 #   scripts/lib/throwaway-lake.sh seed  <prefix> [fixture.jsonl]
 #
-# K2_THROWAWAY_REDPANDA=1 on up adds one Redpanda (redpanda_up below); without it, up is as before.
+# K2_THROWAWAY_REDPANDA=1 on up adds one Redpanda (redpanda_up below), started before Trino so Trino's event
+#   listener starts with the broker up (it stays off until the next start otherwise, emit/trino_etc.py);
+#   its HTTP proxy, and the two governance topics as docker/redpanda/init.sh makes them. Without it, up
+#   is as before.
 # seed: scripts/lib/kafka_seed.py in compose's Spark image on this lake's network, the fixture's
 #   frames (default services/capture-rust/tests/fixtures/synthetic-kraken-20s.jsonl) produced to
 #   Kraken's raw topic as capture frames them; its one count line.
@@ -170,14 +173,16 @@ PY
 
 # docker/redpanda/init.sh's name for Kraken's raw frames, which kraken-trades reads, unless overridden
 RAW_TOPIC=${K2_THROWAWAY_TOPIC:-market.crypto.v3.raw.kraken}
-redpanda_up() {  # K2_THROWAWAY_REDPANDA=1: one broker and its schema registry, Kraken's raw topic, RawMessage's subject
+redpanda_up() {  # K2_THROWAWAY_REDPANDA=1: one broker, its schema registry and HTTP proxy, Kraken's raw topic, RawMessage's subject, the governance topics
   [ "${K2_THROWAWAY_REDPANDA:-}" = 1 ] || return 0
-  local rp=$P-redpanda t0=$SECONDS
+  local rp=$P-redpanda t0=$SECONDS topic
   # docker-compose.yml's service redpanda: its image, dev-container mode, one shard, one listener each
-  # (redpanda:9092, :8081, spark_conf.py's defaults) and no host port; 512M for Seastar under a 1g cap.
+  # (redpanda:9092, :8081, spark_conf.py's defaults; the proxy redpanda:8082, factory.PROXY's) and no
+  # host port; 512M for Seastar under a 1g cap.
   docker run -d --label "$LABEL" --network "$NET" --network-alias redpanda --name "$rp" --memory 1g --cpus 1 \
     -v "$REPO/schemas/avro:/schemas:ro" "$(image 'docker.redpanda.com/redpandadata/redpanda:')" \
     redpanda start --kafka-addr internal://0.0.0.0:9092 --advertise-kafka-addr internal://redpanda:9092 \
+    --pandaproxy-addr internal://0.0.0.0:8082 --advertise-pandaproxy-addr internal://redpanda:8082 \
     --schema-registry-addr internal://0.0.0.0:8081 --rpc-addr redpanda:33145 --advertise-rpc-addr redpanda:33145 \
     --mode dev-container --smp 1 --memory 512M >/dev/null
   until docker exec "$rp" curl -sf http://localhost:8081/subjects >/dev/null 2>&1; do
@@ -189,7 +194,15 @@ redpanda_up() {  # K2_THROWAWAY_REDPANDA=1: one broker and its schema registry, 
   done
   docker exec "$rp" rpk topic create "$RAW_TOPIC" --partitions 3 >/dev/null
   docker exec "$rp" rpk registry schema create "$RAW_TOPIC-value" --schema /schemas/raw-message.avsc >/dev/null
-  say "redpanda: $RAW_TOPIC (3 partitions), subject $RAW_TOPIC-value schema id $(docker exec "$rp" curl -sf \
+  local init=$REPO/docker/redpanda/init.sh topics
+  read -ra topics <<< "$(sed -n 's/^GOVERNANCE_TOPICS="\(.*\)"$/\1/p' "$init")"
+  [ "${#topics[@]}" -gt 0 ] || die "redpanda: no GOVERNANCE_TOPICS in $init"
+  for topic in "${topics[@]}"; do  # as init.sh makes them: one partition, then its retention
+    docker exec "$rp" rpk topic create "$topic" --partitions 1 >/dev/null
+    docker exec "$rp" rpk topic alter-config "$topic" --set "retention.ms=$(sed -n 's/^GOVERNANCE_RETENTION_MS=//p' "$init")" \
+      --set "retention.bytes=$(sed -n 's/^GOVERNANCE_RETENTION_BYTES=//p' "$init")" >/dev/null
+  done
+  say "redpanda: $RAW_TOPIC (3 partitions), ${topics[*]} (1 each), subject $RAW_TOPIC-value schema id $(docker exec "$rp" curl -sf \
     "http://localhost:8081/subjects/$RAW_TOPIC-value/versions/latest" | grep -oE '"id":[0-9]+' | cut -d: -f2), in $((SECONDS - t0)) s"
 }
 
@@ -389,6 +402,7 @@ print(f"throwaway-lake: warehouses {', '.join(sorted(warehouses))}; {len(users)}
       f"{len(rest)} API key(s), for the REST rows")
 PY
 
+  redpanda_up  # before Trino: its event listener starts with the broker up
   say "Trino from $POINTER_ETC ($id)"
   # --no-healthcheck: the image's check reads /etc/trino/config.properties, not --etc-dir's (S11).
   # The key file alone, never tls/ (ca.key is there), and password.db by its directory, which
@@ -401,7 +415,6 @@ PY
     "$trino_image" /usr/lib/trino/bin/launcher run --etc-dir "$POINTER_ETC" >/dev/null
   local t0=$SECONDS
   spark_ddl  # while Trino starts: the two JVMs' starts overlap
-  redpanda_up
   until docker exec "${TOOLS_ENV[@]}" "$TOOLS" python3 -c "
 import json, ssl, urllib.request
 ctx = ssl.create_default_context(cafile='/work/secrets/k2/tls/ca.pem')

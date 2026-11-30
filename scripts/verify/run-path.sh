@@ -99,6 +99,13 @@
 #     back: every row equal to the probe's own arithmetic, each row the pause turned rate_missing
 #     valued again as before it, the 2026-03-06 one now before the build's seven days (read again
 #     only because it is rate_missing with a currency); gold pinned at its audited snapshot; complete
+# Phase 006's usage product (B1-T4a), on the same lake, whose Redpanda has the HTTP proxy
+# and the two governance topics and came up before Trino, so its event listener started with it:
+#  23 usage (I-2; scripts/verify/usage-tick.sh's one claim): p.canary-full reads the canary's view once
+#     (claim 9 published it), its query text carrying a marker; its completed event is in
+#     k2.governance.query-usage within 60 s; one run of governance.query-usage (load, audit, publish,
+#     build) lands it, and query_usage holds that query id: p.canary-full, FINISHED, reading
+#     access_canary.events as product access-canary; no landed record holds the marker
 # Each chain task's wall time goes to <rp>/times and is printed as an INFO line, with the sum of
 # one five-minute cycle (kraken-trades' four tasks, canonical-trades and candles).
 #
@@ -107,7 +114,7 @@
 set -uo pipefail
 # shellcheck source=scripts/lib/run-path-lib.sh
 . "$(dirname "$0")/../lib/run-path-lib.sh"
-rp_start run-path "${1:-}" 22
+rp_start run-path "${1:-}" 23
 # claim 16's release: this tree with kraken-trades paused (run-path-lib.sh's PLANT_PAUSED)
 rp_fail_release "$PLANT_PAUSED" paused
 IDP=$IDF IDF=
@@ -199,5 +206,7 @@ claim eur-paused "$ID" "$IDE"      # 21
 kseed "$RP/eur-resumed.jsonl"; trades kt-10; build "$ID" "$CT" ct-9; build "$ID" "$CA" ca-9
 build "$ID" "$CE" ce-4; probe chain-state ce-4 enriched
 claim eur-resumed "$ID"            # 22
+# 23: phase 006's usage product
+rp_usage rp-usage                  # 23
 rp_times
 finish

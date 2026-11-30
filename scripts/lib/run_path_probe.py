@@ -9,6 +9,7 @@ throwaway lake's tools container: /work is the lake's state, /work/rp the run's 
     run_path_probe.py poll <label>                  a reader on gold every 50 ms until stop-<label>
     run_path_probe.py wait-started <run id>         until the wrapper's started row of the run is in
     run_path_probe.py wait-trino                    until Trino answers again
+    run_path_probe.py usage-query <run>             the canary's reader queries its view; its event waited for in the usage topic
     run_path_probe.py claim <name> [args]           one PASS or FAIL line; exit 1 on a FAIL
 
 `seed` and `seed-api` write the spool; nothing else here writes the lake."""
@@ -19,14 +20,16 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from pathlib import Path
 
-sys.path[:0] = ["/src/scripts", "/src/scripts/verify"]
+sys.path[:0] = ["/src/scripts", "/src/scripts/verify", "/src/scripts/lib"]
 import access_verify as av  # noqa: E402
 import catalog_drift as cd  # noqa: E402
+import governance_probe as gp  # noqa: E402  claim 23's pure parts
 from k2gen import model  # noqa: E402
 from k2gen.model import sql_literal  # noqa: E402
 
@@ -63,6 +66,12 @@ ENRICHED = {"gold": (BUILDER, GOLD),
             "asset": ("dbt_security_master", "reference_data_build.security_master__base.asset"),
             "eur": ("dbt_candles_eur", "market_analytics_build.candles_eur__base.ohlcv_1d_eur")}
 CE, GOLD_ID = "market-analytics.candles-eur", f"{ECB}.gold_eur_rates_daily"
+# The governance product (run-path.sh claim 23, usage-tick.sh): the test principal and the view it
+# reads (the canary's: a read row of tests/access/expectations.yaml), each product's tables read as its builder
+CANARY_READER, CANARY_VIEW, CANARY_PRODUCT = "p.canary-full", "governance.access_canary.events", "access-canary"
+USAGE_BUILDER, USAGE_BRONZE = "dbt_query_usage", "lake.query_usage.bronze_query_event"
+QUERY_USAGE = "governance_build.query_usage__base.query_usage"
+USAGE_WAIT_S = 60  # the listener's request timeout is 10 s (emit/trino_etc.py); six times that, then the claim fails
 trino, env = av.connect(Path("/work/env.json"))
 LK = f"{env['lakekeeper']}/catalog"
 cmd, args = sys.argv[1], sys.argv[2:]
@@ -79,6 +88,7 @@ def pipeline(rid, product=ECB):
 def count(user, sql):
     a = trino.run(user, sql)
     return None if a.error else a.rows[0][0]
+
 
 
 if cmd == "setup":  # what deploy makes before a product's first run, as dbt-wrapper.sh's setup: namespaces, the run-record table
@@ -198,6 +208,22 @@ elif cmd == "wait-trino":  # wait-trino: Trino answers a query again, 300 s at m
         if time.monotonic() - t0 > 300:
             sys.exit("Trino did not answer in 300 s")
         time.sleep(2)
+elif cmd == "usage-query":  # usage-query <run>: the canary's full reader reads its view once; its event waited for in the topic
+    q = {"marker": f"usage-tick-{uuid.uuid4().hex[:12]}", "waited": USAGE_WAIT_S, "seen": None}
+    try:  # the marker is in the query's text alone, which the listener drops (I-2)
+        q["queryId"], q["rows"] = gp.query_id(trino, CANARY_READER, f"SELECT count(*) FROM {CANARY_VIEW} WHERE region <> {sql_literal(q['marker'])}")
+    except (OSError, RuntimeError, ValueError) as e:
+        q["error"] = f"{type(e).__name__}: {e}"
+    t0 = time.monotonic()
+    while q.get("queryId") and time.monotonic() - t0 < USAGE_WAIT_S:
+        try:
+            if any(gp.query_of(v) == q["queryId"] for v in gp.consume(gp.USAGE_TOPIC)):
+                q["seen"] = round(time.monotonic() - t0, 1)
+                break
+        except (OSError, ValueError) as e:  # the proxy refused or answered nonsense: said in the claim
+            q["proxy"] = f"{type(e).__name__}: {e}"
+        time.sleep(1)
+    (RP / f"{args[0]}.query.json").write_text(json.dumps(q))
 elif cmd == "claim":  # claim <name> [release ids]: one PASS or FAIL line; exit 1 on a FAIL
     name = args[0]
 
@@ -1073,6 +1099,22 @@ elif cmd == "claim":  # claim <name> [release ids]: one PASS or FAIL line; exit 
                 f"landed ({f['landing']['records']} -> {w['landing']['records']} records) and its stage was refused (exit 2), bronze "
                 f"unmoved; the schema registered as id {reg.get('id')}, audit cleared to main; kt-4 restaged both, passed, published, "
                 f"and silver_trade took trades {vt['trade_id']} and {later['trade_id']} once")
+    elif name == "usage":  # claim <usage> <release id> <run>: claim 23, usage-tick.sh's
+        run = args[2]
+        q = json.loads((RP / f"{run}.query.json").read_text())
+        qid, marker = sql_literal(q.get("queryId") or ""), sql_literal(q.get("marker") or "")
+        got = trino.run(USAGE_BUILDER, f"SELECT session_user, query_state, schema_name, table_name, product FROM {QUERY_USAGE} WHERE query_id = {qid}")
+        found = [dict(zip(("session_user", "query_state", "schema_name", "table_name", "product"), r)) for r in got.rows]
+        landed = trino.run(USAGE_BUILDER, f"SELECT count(*), count_if(strpos(payload, {qid}) > 0), count_if(strpos(payload, {marker}) > 0) "
+                                          f"FROM {USAGE_BRONZE}")
+        n, with_q, with_m = landed.rows[0] if not landed.error and q.get("marker") else (None, 0, None)
+        verdict("a test principal's query lands in query_usage after one run of governance.query-usage, its text dropped", [
+            task(run, "load"), task(run, "audit"), task(run, "publish"),
+            (rc(f"{run}.build") == 0 and result(f"{run}.build").get("exit") == 0, f"{run} build exit {rc(f'{run}.build')}: {why(f'{run}.build')}"),
+            (not got.error and not landed.error, f"query_usage {got.says()}, bronze {landed.says()}"),
+            *gp.usage_checks(q, found, {"records": n, "with_query": with_q, "with_marker": with_m}, CANARY_VIEW, CANARY_READER, CANARY_PRODUCT)],
+            f"{CANARY_READER}'s query {q.get('queryId')} in the topic {q.get('seen')} s after it ran, in {with_q} of {n} landed records, "
+            f"{len(found)} query_usage row(s) reading {CANARY_VIEW} as {CANARY_PRODUCT}; its marker in none")
     else:
         sys.exit(f"no claim {name}")
 else:
