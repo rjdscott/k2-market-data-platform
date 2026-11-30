@@ -7,8 +7,8 @@
 --openlineage-parent (the build task's own OpenLineage run, I-4 of
 docs/development/phase-001-interfaces.md) adds step 4's lineage: after dbt returns, openlineage-dbt's
 artifact processor reads what dbt wrote (processed()), in a forked child the wrapper kills at
-OPENLINEAGE_S (lineage()); its events go to no file and no network. Without the option nothing of
-it runs, and every output, row and line is what it was before it.
+OPENLINEAGE_S (lineage()), and the events reach the result line, never a file or the network. Without
+the option nothing of it runs, and every output, row and line is what it was before it.
 
 --full-refresh (make rebuild, scripts/rebuild.py) adds dbt's own --full-refresh to step 4's one
 invocation, and lets reconcile build a lost output again (no tag, and its newest audited snapshot
@@ -54,7 +54,9 @@ after the tests (pages); 4 a required input was never tested. The last stdout li
 path, is the XCom {"exit": n, "expire": [{"table": <relation>, "ids": [...]}]}: the failed build's
 snapshots, which the Spark `expire` task removes by id; a degraded publish adds "degraded": true
 and "warned", a compaction "compacted": [{"table", "files", "deleteFiles"}] or
-"compactionSkipped": [{"table", "why"}]. dbt's own output goes to stderr.
+"compactionSkipped": [{"table", "why"}]; with --openlineage-parent, a run that reached step 4 adds
+"openlineage": its events, or {"dropped", "bytes"} over OPENLINEAGE_BYTES, or [] (lineage()), and its
+rows after step 4 carry the dbt command's run as openlineage_run_id. dbt's own output goes to stderr.
 
 Trust: identifiers come from the compiled release only, each part held to k2gen's IDENTIFIER and
 quoted by k2gen's quote_relation; snapshot ids pass snap() (an int, never a string spliced in);
@@ -241,6 +243,7 @@ class Ctx:
     started_at: datetime
     full_refresh: bool = False  # k2-dbt build --full-refresh: dbt_argv's one difference
     openlineage_parent: str | None = None  # --openlineage-parent, held to parent_of()
+    openlineage_run_id: str | None = None  # the dbt command's OpenLineage run, once step 4's events name it
 
 
 def ctx_from(release: str, release_path: Path, product: str, run_id: str, pipeline: dict[str, Any],
@@ -331,8 +334,9 @@ def heads(io: Any, rel: str) -> tuple[int | None, int | None]:
 
 
 def record(ctx: Ctx, io: Any, **row: Any) -> None:
+    lineage = {"openlineage_run_id": ctx.openlineage_run_id} if ctx.openlineage_run_id else {}
     io.record(**{"run_id": ctx.run_id, "product_id": ctx.product, "release_id": ctx.release, "task": "build",
-                 "started_at": ctx.started_at, **row})
+                 "started_at": ctx.started_at, **lineage, **row})
 
 
 def restore_statement(rel: str, target: int | None, tagged: bool, at_target: dict[str, str] | None,
@@ -631,15 +635,42 @@ def processed(ctx: Ctx, window: tuple[datetime, datetime], code: int) -> list[di
     return [json.loads(Serde.to_json(e)) for e in (start, *nodes, end)]
 
 
-def lineage(io: Any, window: tuple[datetime, datetime], code: int) -> list[dict[str, Any]]:
-    """io.lineage() (processed(), on Live) in a child forked for it, so nothing the processor does
-    reaches the build: not its exception, a hang or a native call that never returns (a thread could
-    not be stopped, and one in a call that holds the GIL, as openlineage-sql's Rust parser's do, would
-    hold the publish with it), its memory, or anything it prints (the child's stdout is the
-    wrapper's stderr: the result line is the parent's alone). The child is killed at OPENLINEAGE_S,
-    so a build waits at most that long, and whatever fails is logged and gives no events. Called
-    after dbt returned and before anything else is decided; it changes no exit, row or statement,
-    and it never raises."""
+def capped(events: list[dict[str, Any]]) -> list[dict[str, Any]] | dict[str, int]:
+    """The result line's `openlineage` (I-4): the events, when their compact JSON is at most
+    OPENLINEAGE_BYTES; otherwise how many there were and that JSON's size, and none of them."""
+    size = len(json.dumps(events, separators=(",", ":")))  # ASCII, as the result line is: one byte a character
+    return events if size <= OPENLINEAGE_BYTES else {"dropped": len(events), "bytes": size}
+
+
+def at(value: Any, *keys: str) -> Any:
+    """value[k1][k2]..., or None where one is missing or not an object."""
+    for key in keys:
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
+def dbt_run(handed: list[dict[str, Any]] | dict[str, int], parent: str) -> str | None:
+    """The rows' openlineage_run_id (I-4): the run of the events whose parent is the build task's
+    own run, the dbt command's, when they reached the result line and name exactly one; None when
+    they did not (none, or dropped over the cap: no lineage of the run was handed on)."""
+    if not isinstance(handed, list):
+        return None
+    task = parent.rsplit("/", 1)[1]
+    runs = {at(e, "run", "runId") for e in handed if at(e, "run", "facets", "parent", "run", "runId") == task}
+    run = runs.pop() if len(runs) == 1 else None
+    return run if isinstance(run, str) and INVOCATION.fullmatch(run) else None
+
+
+def lineage(io: Any, window: tuple[datetime, datetime], code: int) -> list[dict[str, Any]] | dict[str, int]:
+    """io.lineage() (processed(), on Live), capped(), in a child forked for it, so nothing the
+    processor does reaches the build: not its exception, a hang or a native call that never returns
+    (a thread could not be stopped, and one in a call that holds the GIL, as openlineage-sql's Rust
+    parser's do, would hold the publish with it), its memory, or anything it prints (the child's
+    stdout is the wrapper's stderr: the result line is the parent's alone). The child is killed at
+    OPENLINEAGE_S, so a build waits at most that long, and whatever fails is logged and gives [].
+    Called after dbt returned and before anything else is decided; what it returns goes to the
+    result line and dbt_run() alone, so it changes no exit, statement or decision, and it never
+    raises."""
     try:
         read, write = os.pipe()
         try:
@@ -654,7 +685,7 @@ def lineage(io: Any, window: tuple[datetime, datetime], code: int) -> list[dict[
                 os.close(read)
                 os.dup2(2, 1)
                 sys.stdout = sys.stderr
-                payload = json.dumps(io.lineage(window, code), separators=(",", ":")).encode()
+                payload = json.dumps(capped(io.lineage(window, code)), separators=(",", ":")).encode()
                 with os.fdopen(write, "wb") as out:  # the pipe stays open until then: a failure is logged before the parent reads its end
                     out.write(payload)
                 status = 0
@@ -679,10 +710,12 @@ def lineage(io: Any, window: tuple[datetime, datetime], code: int) -> list[dict[
             os.waitpid(pid, 0)
         if not data:
             raise RuntimeError("the processor gave no events")  # the child's own line says why
-        events = json.loads(data)
-        if not isinstance(events, list) or not all(isinstance(e, dict) for e in events):
+        handed = json.loads(data)
+        if isinstance(handed, dict) and sorted(handed) == ["bytes", "dropped"]:
+            return handed
+        if not isinstance(handed, list) or not all(isinstance(e, dict) for e in handed):
             raise ValueError("the processor gave no list of events")
-        return events
+        return handed
     except Exception as e:
         log(f"openlineage: {type(e).__name__}: {e}; the build goes on without its events")
         return []
@@ -966,8 +999,14 @@ def run(ctx: Ctx, io: Any, xcom: dict[str, Any] | None = None) -> tuple[int, lis
     invocation = ((results or {}).get("metadata") or {}).get("invocation_id")
     invocation = invocation if isinstance(invocation, str) and INVOCATION.fullmatch(invocation) else None
     outcome = verdict(code, results)
-    if ctx.openlineage_parent:
-        log(f"openlineage: {len(lineage(io, window, code))} event(s) of the dbt build")
+    if ctx.openlineage_parent:  # before the rollback or publish, so their rows carry the dbt command's run
+        handed = lineage(io, window, code)
+        if xcom is not None:
+            xcom["openlineage"] = handed
+        ctx = replace(ctx, openlineage_run_id=dbt_run(handed, ctx.openlineage_parent))
+        said = (f"{len(handed)} event(s)" if isinstance(handed, list) else
+                f"{handed['dropped']} event(s) of {handed['bytes']} bytes, over {OPENLINEAGE_BYTES}: dropped from the result line")
+        log(f"openlineage: {said}; the dbt command's run {ctx.openlineage_run_id}")
     try:
         if outcome:
             log(f"dbt build {'failed its tests' if outcome == 1 else 'failed'} (exit {code}); restoring the outputs")

@@ -1759,8 +1759,9 @@ def test_a_processor_that_fails_in_any_way_changes_nothing_of_the_build(monkeypa
     monkeypatch.setattr(w, "OPENLINEAGE_S", 0.5)
     _, before, _ = built(setup)
     started = time.monotonic()
-    fake, after, _ = built(setup, PARENT, PROCESSORS[processor][0])
+    fake, after, xcom = built(setup, PARENT, PROCESSORS[processor][0])
     assert after == before and fake.leaks() == []
+    assert xcom == {"openlineage": []} and not [r for r in fake.records if "openlineage_run_id" in r]
     assert time.monotonic() - started < 0.5 + 2  # the bound, and not the minute the hang asks for
     out, err = capfd.readouterr()
     assert out == "" and f"openlineage: {PROCESSORS[processor][1]}" in err and "openlineage: 0 event(s)" in err
@@ -1769,15 +1770,16 @@ def test_a_processor_that_fails_in_any_way_changes_nothing_of_the_build(monkeypa
 def test_a_missing_package_changes_nothing_of_the_build(monkeypatch, capfd):
     monkeypatch.setitem(sys.modules, "openlineage", None)  # import openlineage... raises ImportError, in the child too
     _, before, _ = built()
-    fake, after, _ = built(parent=PARENT, lineage=lambda window, code: w.processed(dataclasses.replace(ctx(), openlineage_parent=PARENT), window, code))
-    assert after == before
+    fake, after, xcom = built(parent=PARENT, lineage=lambda window, code: w.processed(dataclasses.replace(ctx(), openlineage_parent=PARENT), window, code))
+    assert after == before and xcom == {"openlineage": []}
     assert "openlineage: ModuleNotFoundError" in capfd.readouterr().err
 
 
 def test_without_the_option_nothing_of_it_runs(monkeypatch, capfd):
     monkeypatch.setattr(w, "lineage", lambda *a: pytest.fail("lineage() ran without --openlineage-parent"))
     for setup in (lambda f: None, failing):
-        built(setup)
+        fake, _, xcom = built(setup)
+        assert "openlineage" not in xcom and not [r for r in fake.records if "openlineage_run_id" in r]
     assert "openlineage" not in capfd.readouterr().err
 
 
@@ -1798,3 +1800,73 @@ def test_the_option_names_this_runs_own_build_task(monkeypatch, capsys):
     assert w.main([*base, "--openlineage-parent"]) == 3
     assert got == [None, PARENT]
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [{"exit": 0, "expire": []}] * 2 + [{"exit": 3, "expire": []}] * 3
+
+
+# ---- B1-L6b: the events in the result line, 512 KiB at most; the rows after step 4 name the command -
+
+def build_error(f):
+    f.dbt_code, f.dbt_status = 2, "error"
+
+
+@pytest.mark.parametrize("case,setup,exit_code,after_dbt", [("pass", lambda f: None, 0, "audited"), ("fail", failing, 1, "rolled_back"),
+                                                            ("fail", build_error, 2, "rolled_back")], ids=["pass", "failed test", "build error"])
+def test_the_events_reach_the_result_line_and_each_row_after_dbt_names_the_command(real, case, setup, exit_code, after_dbt):
+    events = real.events[case]
+    _, before, _ = built(setup)
+    fake, after, xcom = built(setup, PARENT, lambda window, code: events)
+    assert after == before and after[0] == exit_code  # every exit, row and statement as without the option
+    assert xcom == {"openlineage": events}
+    command = events[0]["run"]["runId"]
+    assert [(r["event"], r.get("openlineage_run_id")) for r in fake.records if r["run_id"] == "access_canary/r1"] == [
+        ("started", None), (after_dbt, command)]  # started precedes dbt: null, as I-4 says
+    assert all("openlineage_run_id" not in r for r in fake.records if r["event"] == "started")
+
+
+def test_the_result_line_carries_them_through_main(real, monkeypatch, capsys):
+    fake = Fake()
+    fake.seed()
+    fake.lineage = lambda window, code: real.events["pass"]
+    monkeypatch.setattr(w, "load", lambda *a: ctx())
+    monkeypatch.setattr(w, "Live", lambda c, env: fake)
+    base = ["build", "--release", RELEASE, "--product", "governance.access-canary", "--run-id", "access_canary/r1"]
+    assert w.main([*base, "--openlineage-parent", PARENT]) == 0
+    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {"exit": 0, "expire": [], "openlineage": real.events["pass"]}
+
+
+def test_events_over_the_cap_are_a_count_and_no_row_names_their_run(real):
+    pad = "x" * (w.OPENLINEAGE_BYTES + 1 - len(json.dumps(real.events["pass"], separators=(",", ":"))))
+    big = json.loads(json.dumps(real.events["pass"]))
+    big[1]["job"]["facets"]["sql"]["query"] += pad  # a model's compiled SQL, the facet that grows with a product
+    size = len(json.dumps(big, separators=(",", ":")))
+    assert size == w.OPENLINEAGE_BYTES + 1  # one byte over
+    _, before, _ = built()
+    fake, after, xcom = built(parent=PARENT, lineage=lambda window, code: big)
+    assert after == before and xcom == {"openlineage": {"dropped": len(big), "bytes": size}}
+    assert not [r for r in fake.records if "openlineage_run_id" in r]  # no lineage of the run was handed on
+    big[1]["job"]["facets"]["sql"]["query"] = big[1]["job"]["facets"]["sql"]["query"][:-1]  # at the cap: all of it, through the pipe
+    fake, after, xcom = built(parent=PARENT, lineage=lambda window, code: big)
+    assert after == before and xcom == {"openlineage": big} and audited_row(fake)["openlineage_run_id"] == big[0]["run"]["runId"]
+
+
+def test_the_cap_is_on_the_arrays_compact_json():
+    at_cap = [{"x": "a" * (w.OPENLINEAGE_BYTES - len('[{"x":""}]'))}]
+    assert len(json.dumps(at_cap, separators=(",", ":"))) == w.OPENLINEAGE_BYTES
+    assert w.capped(at_cap) == at_cap and w.capped([]) == []
+    over = [{"x": at_cap[0]["x"] + "a"}]
+    assert w.capped(over) == {"dropped": 1, "bytes": w.OPENLINEAGE_BYTES + 1}
+
+
+def test_the_rows_name_the_command_only_when_the_events_name_exactly_one(real):
+    events = real.events["pass"]
+    command = events[0]["run"]["runId"]
+    assert w.dbt_run(events, PARENT) == command
+    assert w.dbt_run(events, f"k2/access_canary.build/{UUID}") is None  # another task's run
+    assert w.dbt_run(events[1:-1], PARENT) is None  # the nodes alone hang from the command, not the task
+    other = json.loads(json.dumps(events[-1]))
+    other["run"]["runId"] = "01937a4e-0000-7000-8000-0000000000c2"
+    assert w.dbt_run([*events, other], PARENT) is None  # two commands under one task: neither
+    upper = json.loads(json.dumps(events))
+    upper[0]["run"]["runId"] = upper[-1]["run"]["runId"] = command.upper()
+    assert w.dbt_run(upper, PARENT) is None  # not the run-record schema's pattern
+    assert w.dbt_run([], PARENT) is None and w.dbt_run({"dropped": 9, "bytes": 1}, PARENT) is None
+    assert w.dbt_run([{"run": "x"}, {"run": {"facets": None}}], PARENT) is None
