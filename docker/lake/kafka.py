@@ -52,6 +52,13 @@ audit  checks the batch at `audit`'s head over the range it staged (main's throu
        keys_unique  (kafka_partition, kafka_offset) once within the batch, and none on main.
        A run whose batch staged nothing passes each, saying so.
 
+A connector whose envelope.format is `json` (I-3, 2026-11-30: no framing, no registry, no filter)
+plans, lands and accounts exactly as above. Its stage takes every landing row of the range, the
+value's bytes as text into bronze's `payload` (payload_sql: NULL unless valid UTF-8); its parses
+passes a staged row when its payload is not null, equals utf8() of the landing value read again at
+the snapshot the stage read, and parses as one RFC 8259 JSON object (json_failure). The registry
+is never asked. The envelope's format picks the branch; any other is the Avro one, as before.
+
 A paused product lands nothing. The first run after a resume is an accept-data-loss run: what the
 topic evicted during the pause is gone, and it resumes at the log start with the gap recorded.
 """
@@ -88,6 +95,8 @@ CHECKS = ("accounting", "parses", "keys_unique")  # a Kafka batch's audit_checks
 DETAIL_MAX = 1000  # model.PLATFORM_TABLES["audit_checks"]: detail, at most 1000 characters
 LISTED = 10  # frames a parses failure names
 ENVELOPE = "com.k2.market.v3.RawMessage"  # schemas/avro/raw-message.avsc, held equal by the tests
+JSON = "json"  # envelope.format of a JSON payload (I-3)
+PAYLOAD = "payload"  # a JSON product's one bronze column past the landing's offset key and timestamp
 
 
 # --- The pure core ---------------------------------------------------------------------------
@@ -404,13 +413,14 @@ def unparsed_reason(schema_id, registered: bool, decoded: bool, problem: str | N
     return f"bronze staged {staged} other than it decodes to" if staged else "the filter does not keep it"
 
 
-def parses(topic: str, frames: int, failing: int, listed: list) -> tuple[bool, str]:
-    """`listed` is the first `[(partition, offset, schema id, registered, decoded, problem, staged)]`
-    of the `failing` frames, by partition and offset."""
+def parses(topic: str, frames: int, failing: int, listed: list, reason=unparsed_reason) -> tuple[bool, str]:
+    """`listed` is the first `[(partition, offset, *facts)]` of the `failing` frames, by partition
+    and offset, `reason(*facts)` why each fails: unparsed_reason over the Avro facts (schema id,
+    registered, decoded, problem, staged), or `str` over json_failure's one string for JSON."""
     if not failing:
         return True, f"{frames} frames parse"
     shown = listed[:LISTED]
-    named = "; ".join(f"{topic}/{p} offset {o}: {unparsed_reason(*facts)}" for p, o, *facts in shown)
+    named = "; ".join(f"{topic}/{p} offset {o}: {reason(*facts)}" for p, o, *facts in shown)
     more = f"; {failing - len(shown)} more" if failing > len(shown) else ""
     return False, f"{failing} of {frames} frames do not parse: {named}{more}"
 
@@ -421,6 +431,58 @@ def keys_unique(staged: list, on_main: list) -> tuple[bool, str]:
     if repeats or published:
         return False, f"{repeats} rows repeat a key of the batch; {published} rows of its range are on main already"
     return True, f"{sum(n for _, n, *_ in staged)} keys, each once, none on main"
+
+
+def is_json(pipeline: dict) -> bool:
+    """Whether the product's records are JSON text (I-3): the branch every task takes."""
+    return (pipeline["connector"].get("envelope") or {}).get("format") == JSON
+
+
+def utf8(value) -> str | None:
+    """A landing value's bytes as text when they are valid UTF-8 (Python's strict decoder: no
+    overlong form, no surrogate, nothing past U+10FFFF); None when not, and for a null value."""
+    if value is None:
+        return None
+    try:
+        return bytes(value).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def payload_sql(value: str = "record_value") -> str:
+    """Bronze's `payload` as Spark SQL over the landing's value: its text when its bytes are valid
+    UTF-8, else NULL, as utf8(). Spark 3.5's decode replaces a malformed sequence with U+FFFD, so
+    the bytes are valid exactly when the text encodes back to them (Spark 4 raises instead, unless
+    spark.sql.legacy.codingErrorAction: the stage then fails, loudly). parses holds every staged row
+    to utf8() of the same value, so were this to disagree the batch fails, never publishes."""
+    v = C.name(value)
+    return f"CASE WHEN encode(decode({v}, 'UTF-8'), 'UTF-8') = {v} THEN decode({v}, 'UTF-8') END"
+
+
+def _no_constant(name: str):
+    raise ValueError(f"{name} is not RFC 8259 JSON")  # Python's json reads NaN and Infinity; JSON has none
+
+
+JSON_KINDS = {list: "an array", str: "a string", bool: "a boolean", int: "a number", float: "a number",
+              type(None): "JSON null"}
+
+
+def json_failure(value, payload: str | None) -> str | None:
+    """Why a staged row of a JSON product fails parses, from its landing value (`value`, read again
+    at the snapshot the stage read) and bronze's `payload`; None when it passes. Facts only, never a
+    byte or a character of either: a payload may carry what I-2 and I-4 drop elsewhere."""
+    if value is None:
+        return "its value is null"
+    text = utf8(value)
+    if text is None:
+        return "its value is not UTF-8"
+    if payload != text:
+        return "bronze staged a payload other than its value"
+    try:
+        doc = json.loads(text, parse_constant=_no_constant)
+    except (ValueError, RecursionError):
+        return "its value is not JSON"
+    return None if isinstance(doc, dict) else f"its value is {JSON_KINDS[type(doc)]}, not a JSON object"
 
 
 def is_envelope(schema: str) -> bool:
@@ -518,7 +580,8 @@ def stage(run: C.Run, lake) -> tuple[int, dict]:
         if not ranges:
             print(f"load: {table} is level with {landing}; nothing staged")
             return C.EXIT_OK, result
-        frames = lake.landed(landing, head, ranges, keep_sql(run.pipeline["connector"].get("filter")), table)
+        frames = (lake.landed_json(landing, head, ranges) if is_json(run.pipeline) else
+                  lake.landed(landing, head, ranges, keep_sql(run.pipeline["connector"].get("filter")), table))
         [topic] = ends
         skipped = stage_account(topic, ranges, lake.stage_counts(frames))
     except C.Refused as e:
@@ -561,12 +624,16 @@ def audit_results(run: C.Run, lake, refs: dict) -> list[tuple[str, bool, str]]:
     [topic] = after
     ranges = ranges_of(lake, landing, src, O.decode(before[O.KAFKA_OFFSETS]) if before else {}, after)
     staged = lake.offset_counts(table, head, ranges)
-    failing, listed = lake.unparsed(landing, src, table, head, ranges, keep_sql(run.pipeline["connector"].get("filter")))
+    if is_json(run.pipeline):
+        (failing, listed), reason = lake.unparsed_json(landing, src, table, head, ranges), str
+    else:
+        failing, listed = lake.unparsed(landing, src, table, head, ranges, keep_sql(run.pipeline["connector"].get("filter")))
+        reason = unparsed_reason
     return [
         ("accounting", *accounting(topic, ranges, accepted_losses(lake.history(landing)[1], topic),
                                    lake.offset_counts(landing, src, ranges), staged,
                                    O.decode(batch[KAFKA_SKIPPED]).get(topic, {}), int(batch.get("added-records") or 0))),
-        ("parses", *parses(topic, sum(n for _, n, *_ in staged), failing, listed)),
+        ("parses", *parses(topic, sum(n for _, n, *_ in staged), failing, listed, reason)),
         ("keys_unique", *keys_unique(staged, lake.offset_counts(table, refs.get("main"), ranges))),
     ]
 
@@ -705,6 +772,36 @@ class SparkLanding(C.SparkLake):
             out = out.unionByName(decoded.withColumn(KEPT, F.expr(keep))
                                   .selectExpr("*", *project_sql(fields, columns)).drop("envelope"))
         return out
+
+    def landed_json(self, landing: str, snapshot: int, ranges: dict):
+        """A JSON product's landed(): the landing's rows in `ranges` at `snapshot`, every one kept
+        (no filter), with bronze's `payload` (payload_sql). No registry, no decode."""
+        from pyspark.sql import functions as F
+
+        where, args = range_sql(ranges)
+        return self.spark.sql(f"SELECT *, {payload_sql()} AS {C.name(PAYLOAD)} FROM {C.rel(landing)} VERSION AS OF "
+                              f"{C.snapshot_id(snapshot)} WHERE {where}", args).withColumn(KEPT, F.lit(True))
+
+    def unparsed_json(self, landing: str, src: int, table: str, snapshot: int, ranges: dict) -> tuple[int, list]:
+        """A JSON product's unparsed(): how many rows of `ranges` in `table` at `snapshot` fail
+        json_failure against their landing value read again at `src`, and the first LISTED by
+        partition and offset as `(partition, offset, why)`. The check is Python's, in the driver,
+        over the joined rows streamed a Spark partition at a time: Spark's JSON functions are not
+        RFC 8259 strict (single quotes, NaN, raw control characters and trailing text all read).
+
+        ponytail: every payload crosses to the driver once; a batch is bounded by
+        maxOffsetsPerPartition, and a Python UDF would ship this module to the workers (books.py)."""
+        if not ranges:
+            return 0, []
+        where, args = range_sql(ranges)
+        staged = self.spark.sql(f"SELECT `kafka_partition`, `kafka_offset`, {C.name(PAYLOAD)} FROM {C.rel(table)} "
+                                f"VERSION AS OF {C.snapshot_id(snapshot)} WHERE {where}", args).distinct()
+        raw = self.spark.sql(f"SELECT `kafka_partition`, `kafka_offset`, `record_value` FROM {C.rel(landing)} "
+                             f"VERSION AS OF {C.snapshot_id(src)} WHERE {where}", args)
+        bad = sorted((p, o, why) for p, o, value, payload in raw.join(staged, ["kafka_partition", "kafka_offset"])
+                     .select("kafka_partition", "kafka_offset", "record_value", PAYLOAD).toLocalIterator()
+                     if (why := json_failure(value, payload)))
+        return len(bad), bad[:LISTED]
 
     @staticmethod
     def _decoded(raw, schema: str):
