@@ -1721,7 +1721,7 @@ services:
 # (`${K2_CAPTURE_CPUSET-12-14}`, .env.example). A cpuset is placement, not quota:
 # it does not change the limit sums below. See the ADR-010 Outcome addendum.
 # ----------------------|-----------|--------------|---------------------------
-# STEADY STATE (19 long-running) | 15.80 CPU | 28.000 GiB | v3 capture, lake catalog and engines, Airflow, Trino, k2-api
+# STEADY STATE (19 long-running) | 15.80 CPU | 30.000 GiB | v3 capture, lake catalog and engines, Airflow, Trino, k2-api
 #
 # One-shots are NOT free. They declare limits and they run concurrently with
 # the steady state at boot, so the budget that matters at `docker compose up` is
