@@ -52,6 +52,7 @@ else:
     import yaml
     from k2gen import model
     from k2gen import release as k2release
+    from k2gen.emit import lake
     from k2gen.emit.lake import create_view, view_update
 
     sys.path.insert(0, str(ROOT / "platform/k2gen/tests"))
@@ -178,6 +179,12 @@ if rest[0] == "rm":
     save(); sys.exit(0)
 if rest[0] == "run":
     i = rest.index("tools")
+    if rest[i + 1:i + 3] == ["python3", "-c"]:  # deploy's DROP_SLOTS, run for real against the test's catalog
+        log("tools-python", *(rest[k + 1] for k in range(i) if rest[k] == "-v"))
+        # /opt/k2/verify is not on this host, so the snippet imports the checkout's catalog_drift from PYTHONPATH
+        out = subprocess.run([sys.executable, "-c", *rest[i + 3:]], env={**E, "PYTHONPATH": E["K2_VERIFY"]},
+                             capture_output=True, text=True)
+        sys.stdout.write(out.stdout); sys.stderr.write(out.stderr); sys.exit(out.returncode)
     if rest[i + 1] != "k2tools":  # another entry in tools: the catalog site's python3
         log("tools-run", *rest[i + 1:]); sys.exit(S.get("tools_rc", 0))
     argv = rest[i + 2:]
@@ -234,6 +241,51 @@ sys.exit(f"fake docker: no answer for {A}")
 
             self.api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Api)
             threading.Thread(target=self.api.serve_forever, daemon=True).start()
+            # The day slots (I-9): slot views by reader relation (their columns and stored SQL), the tags on each
+            # base, each snapshot's columns, the snapshots audited run records name. Lakekeeper's view endpoints
+            # (DROP_SLOTS's calls) and Trino (World.sql) read and write the same views.
+            self.slots: dict[str, list[str]] = {}
+            self.slot_sql: dict[str, str] = {}
+            self.refs: dict[str, dict[str, tuple[str, int]]] = {}
+            self.snaps: dict[int, dict[str, str]] = {}
+            self.audited: set[int] = set()
+
+            class Lakekeeper(http.server.BaseHTTPRequestHandler):
+                def reply(self, status: int, doc: Any = None) -> None:
+                    body = json.dumps(doc).encode() if doc is not None else b""
+                    self.send_response(status)
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def do_GET(self) -> None:
+                    if self.path.startswith("/catalog/v1/config?warehouse="):
+                        return self.reply(200, {"defaults": {"prefix": self.path.rsplit("=", 1)[1]}})
+                    m = re.fullmatch(r"/catalog/v1/([a-z_]+)/namespaces/([a-z_]+)/views", self.path)
+                    if not m:
+                        return self.reply(400)
+                    held = [r for r in (*world.views, *world.slots) if r.rsplit(".", 1)[0] == f"{m[1]}.{m[2]}"]
+                    if not held and f"{m[1]}.{m[2]}" not in world.namespaces:
+                        return self.reply(404, {"error": {"code": 404}})
+                    return self.reply(200, {"identifiers": [{"namespace": [m[2]], "name": r.rsplit(".", 1)[1]} for r in held]})
+
+                def do_DELETE(self) -> None:
+                    m = re.fullmatch(r"/catalog/v1/([a-z_]+)/namespaces/([a-z_]+)/views/([a-z_0-9]+)", self.path)
+                    relation = ".".join(m.groups()) if m else ""
+                    if relation not in world.slots and relation not in world.views:
+                        return self.reply(404, {"error": {"code": 404}})
+                    world.slots.pop(relation, None)
+                    world.views.pop(relation, None)
+                    world.event("drop", relation)
+                    return self.reply(204)
+
+                def log_message(self, *a: Any) -> None:
+                    pass
+
+            self.namespaces = {"sensor_net.station_readings", "ops_insight.daily_load"}  # what lake-init and ddl made
+            self.lakekeeper = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Lakekeeper)
+            threading.Thread(target=self.lakekeeper.serve_forever, daemon=True).start()
+            monkeypatch.setattr(deploy, "CATALOG_URI", f"http://127.0.0.1:{self.lakekeeper.server_address[1]}/catalog")
+            monkeypatch.setenv("K2_VERIFY", str(ROOT / "scripts/verify"))
             port = {"host_ip": "127.0.0.1", "target": 8095, "published": str(self.api.server_address[1]), "protocol": "tcp"}
             self.write({"containers": [], "images": images, "tables": {}, "oneshots": ["lake-init"],
                         "rendered": {"services": {"k2-api": {"ports": [port]}}, "networks": {}}})
@@ -261,6 +313,7 @@ sys.exit(f"fake docker: no answer for {A}")
             self.down = False  # Trino gives no answer until a compose up recreates it
             # each release's own emitter runs in its tools image; here, k2gen's in process
             self.shaped: list[str] = []
+            self.real_statements = deploy.statements
             monkeypatch.setattr(deploy, "statements", lambda ctx, rel, v, old, new: self.shaped.append(rel.id) or view_update(v, old, new))
             monkeypatch.setattr(deploy, "REFRESH_S", 0)
             monkeypatch.setattr(deploy, "DRAIN_POLL_S", 0)
@@ -282,11 +335,15 @@ sys.exit(f"fake docker: no answer for {A}")
             return [json.loads(x)[1:] for x in self.log.read_text().splitlines()] if self.log.exists() else []
 
         def release(self, compose: dict[str, Any] | None = None, over: dict[str, bytes] | None = None,
-                    images: dict[str, str] | None = None, lake_init: bool = True, without_daily_load: bool = False) -> Any:
+                    images: dict[str, str] | None = None, lake_init: bool = True, without_daily_load: bool = False,
+                    slots: bool = True) -> Any:
             """A sealed release of the good set with `over` laid on it, compiled against the newest one;
             lake_init: it carries docker/lake/init-lake.sh, as every release since review R6 does;
-            without_daily_load: the set without that product, its two access rows and its principals."""
+            without_daily_load: the set without that product, its two access rows and its principals;
+            slots=False: compiled as before I-9, views.json without `slots` and no slot view's file."""
             self.n += 1
+            if not slots:
+                return self.unslotted(compose, over, images, lake_init, without_daily_load)
             over = ({"docker/lake/init-lake.sh": b"#!/bin/bash\n"} if lake_init else {}) | (over or {})
             if without_daily_load:
                 test_release.GOOD = self.tmp / f"good{self.n}"
@@ -306,6 +363,23 @@ sys.exit(f"fake docker: no answer for {A}")
             rid = k2release.release(set_dir, kept[-1] if kept else None, self.tmp / f"images{self.n}.json", self.root,
                                     set_dir / model.COMPOSE)
             return deploy.open_release(self.ctx, rid)
+
+        def unslotted(self, *args: Any) -> Any:
+            self.n -= 1
+            real = lake.emit
+
+            def emit(m: Any) -> dict[str, str]:
+                out = real(m)
+                doc = json.loads(out[model.VIEWS])
+                del doc["slots"]
+                out[model.VIEWS] = json.dumps(doc, indent=2, sort_keys=True) + "\n"
+                return {p: text for p, text in out.items() if "__asof_" not in p}
+
+            lake.emit = emit
+            try:
+                return self.release(*args)
+            finally:
+                lake.emit = real
 
         def live(self, rel: Any) -> None:
             """`rel` deployed and good: pointers, its containers, a done record, its view published."""
@@ -341,6 +415,8 @@ sys.exit(f"fake docker: no answer for {A}")
                 raise deploy.k2tools.Unreachable("Connection refused")
             if not self.knows(user):
                 raise deploy.k2tools.TrinoError("PERMISSION_DENIED", "Access Denied: Cannot execute query")
+            if (answer := self.slot_answer(user, statement)) is not None:
+                return answer
             mine = "'silver_readings'" in statement  # VIEW's: no other view is published here
             if statement.startswith("SELECT column_name"):
                 return {"columns": [["column_name", "varchar"]], "rows": [[c] for c in self.views.get(VIEW, [])] if mine else []}
@@ -356,6 +432,39 @@ sys.exit(f"fake docker: no answer for {A}")
                 return {"columns": [], "rows": []}
             self.event("sql", user, statement[:40])
             return {"columns": [], "rows": []}
+
+        def slot_answer(self, user: str, statement: str) -> dict[str, Any] | None:
+            """Trino on the day slots: a base's `$refs`, a read at a slot's tag, the run record, and a slot
+            view's columns, definition and replacement. A rule names a slot view only in a release that
+            declares slots (B1-S2): under any other, a statement on one is refused, as the real rules do."""
+            if m := re.fullmatch(r'SELECT name, type, snapshot_id FROM "([a-z_]+)"\."([a-z_]+)"\."([a-z_]+)\$refs"', statement):
+                return {"columns": [], "rows": [[n, t, s] for n, (t, s) in self.refs.get(".".join(m.groups()), {}).items()]}
+            if m := re.fullmatch(r"""SELECT \* FROM "([a-z_]+)"\."([a-z_]+)"\."([a-z_]+)" FOR VERSION AS OF '(asof_[0-7])' LIMIT 0""", statement):
+                ref = self.refs.get(".".join(m.groups()[:3]), {}).get(m[4])
+                if ref is None:
+                    raise deploy.k2tools.TrinoError("INVALID_ARGUMENTS", f"Cannot find snapshot with reference name: {m[4]}")
+                return {"columns": [[c, t] for c, t in self.snaps[ref[1]].items()], "rows": []}
+            if statement.startswith(f"SELECT DISTINCT snapshot_after FROM {deploy.k2runs.TABLE} "):
+                self.event("runs", user)
+                return {"columns": [], "rows": [[s] for s in sorted(self.audited)]}
+            if "__asof_" not in statement:
+                return None
+            loaded = deploy.k2release.read(self.root / "pointers" / "trino")
+            if not deploy.slots_of(loaded):
+                raise deploy.k2tools.TrinoError("PERMISSION_DENIED", f"Access Denied: no rule of {loaded.id} names a slot view")
+            if m := re.search(r"""FROM "([a-z_]+)_build"\.information_schema\.(columns|views) WHERE table_schema = '([a-z_]+)' """
+                              r"""AND table_name = '([a-z_0-9]+)'""", statement):
+                relation = f"{m[1]}.{m[3]}.{m[4]}"
+                if m[2] == "columns":
+                    return {"columns": [], "rows": [[c] for c in self.slots.get(relation, [])]}
+                return {"columns": [], "rows": [[self.slot_sql[relation]]] if relation in self.slots else []}
+            if m := re.fullmatch(r'CREATE OR REPLACE VIEW "([a-z_]+)_build"\."([a-z_]+)"\."([a-z_0-9]+)" SECURITY DEFINER AS (.+)', statement):
+                relation = f"{m[1]}.{m[2]}.{m[3]}"
+                self.slot_sql[relation] = m[4].replace(", ", "\n, ")  # Trino reformats
+                self.slots[relation] = [c.strip().strip('"') for c in m[4].split("SELECT ", 1)[1].split(" FROM ")[0].split(",")]
+                self.event("slot-view", relation, self.slots[relation])
+                return {"columns": [], "rows": []}
+            return None
 
         def deploy(self, rel: Any, *faults: str, allow: set[str] | None = None) -> int:
             self.ctx.faults, self.ctx.allow_stateful = set(faults), allow or set()
@@ -418,6 +527,7 @@ sys.exit(f"fake docker: no answer for {A}")
         w = World(tmp_path, monkeypatch)
         yield w
         w.api.shutdown()
+        w.lakekeeper.shutdown()
 
     def records(w: World) -> list[dict[str, Any]]:
         return deploy.history(w.root)
@@ -1645,3 +1755,150 @@ sys.exit(f"fake docker: no answer for {A}")
         monkeypatch.setattr(deploy, "drift", lambda ctx, rel: {"exit": 1, "doc": {"differences": [plant], "pending": ["p"]}, "text": skips})
         _, wrong = deploy.s20_checks(None, None)  # type: ignore[arg-type]
         assert len(wrong) == 1 and plant in wrong[0], wrong
+
+    # --- the day slots' views (I-9, B1-S5): roll forward, back, and the rollback a failed deploy makes ----------
+
+    BASE = "sensor_net.station_readings__base.silver_readings"
+    SLOT3, SLOT4, SLOT5 = (f"{VIEW}__asof_{i}" for i in (3, 4, 5))
+
+    class Killed(BaseException):
+        """K2_DEPLOY_FAULT=kill:<step>'s SIGKILL, raised instead: no except of deploy's catches it, as none sees a kill."""
+
+    def tagged_base(w: World) -> dict[str, tuple[str, int]]:
+        """silver's base as a release with slots left it: audited and slot 3 on 11, which a publish tested;
+        slot 5 on 12, which none did; slot 6 on 13, tested but holding no column of the contract; and a
+        branch named asof_2."""
+        w.snaps = {11: dict(w.tag), 12: dict(w.tag), 13: {"renamed": "varchar"}}
+        w.audited = {11, 13}
+        w.refs = {BASE: {"audited": ("TAG", 11), "asof_3": ("TAG", 11), "asof_3_20261130": ("TAG", 11),
+                         "asof_5": ("TAG", 12), "asof_6": ("TAG", 13), "asof_2": ("BRANCH", 11)}}
+        return dict(w.refs[BASE])
+
+    def at(tl: list[list[Any]], *head: Any) -> int:
+        return next(i for i, e in enumerate(tl) if e[:len(head)] == list(head))
+
+    def test_a_reader_view_reaches_an_older_releases_k2gen_as_its_four_fields(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        """deploy.py's statements() runs view_update in the target's tools image: on a rollback to a release
+        before I-9, a View that takes no `slot` (review of B1-S1). The payload is run here by STATEMENTS under
+        such a k2gen, and under this one for a slot view."""
+        old = world.tmp / "old-k2gen"
+        for path, text in {"k2gen/__init__.py": "", "k2gen/emit/__init__.py": "",
+                           "k2gen/model.py": "from dataclasses import dataclass\n@dataclass(frozen=True)\nclass View:\n"
+                                             "    relation: str\n    base: str\n    columns: tuple\n    owner: str\n",
+                           "k2gen/emit/lake.py": "class NoCommonColumns(ValueError):\n    pass\n"
+                                                 "def view_update(v, old, new):\n    return [None, 'CREATE ' + v.relation]\n"}.items():
+            (old / path).parent.mkdir(parents=True, exist_ok=True)
+            (old / path).write_text(text)
+        sent: list[str] = []
+        monkeypatch.setattr(deploy, "run", lambda *argv, **kw: sent.append(argv[-1]) or subprocess.CompletedProcess(argv, 0, '[null, "x"]\n', ""))
+        r = world.release()
+        world.real_statements(world.ctx, r, deploy.views_of(r)[VIEW], None, {"station_id": "varchar"})
+        world.real_statements(world.ctx, r, deploy.slots_of(r)[SLOT3], None, {"station_id": "varchar"})
+        assert set(json.loads(sent[0])["view"]) == {"relation", "base", "columns", "owner"}
+        assert json.loads(sent[1])["view"] == {**json.loads(sent[0])["view"], "relation": SLOT3, "slot": 3, "slot_of": VIEW}
+        under_old = subprocess.run([sys.executable, "-c", deploy.STATEMENTS, sent[0]], capture_output=True, text=True, env={"PYTHONPATH": str(old)})
+        assert under_old.returncode == 0 and json.loads(under_old.stdout) == [None, f"CREATE {VIEW}"], under_old.stderr
+        under_new = subprocess.run([sys.executable, "-c", deploy.STATEMENTS, sent[1]], capture_output=True, text=True)
+        assert under_new.returncode == 0 and "'asof_3'" in json.loads(under_new.stdout)[1], under_new.stderr
+
+    def test_a_roll_forward_makes_each_slot_view_whose_tag_an_audited_publish_set_and_only_once_its_rules_load(world: World) -> None:
+        g = world.release(slots=False)
+        world.live(g)
+        s = world.release()
+        refs = tagged_base(world)
+        world.slots[SLOT5] = ["station_id"]  # left standing over snapshot 12, which no publish tested
+        world.slot_sql[SLOT5] = deploy.view_body(create_view(deploy.slots_of(s)[SLOT5], ["station_id"]))
+        assert world.deploy(s) == 0
+        assert world.slots == {SLOT3: list(world.tag)} and world.refs[BASE] == refs  # deploy moves no tag
+        tl = world.timeline()
+        assert at(tl, "tools", "swap") < at(tl, "slot-view", SLOT3) and ["runs", "svc.platform"] in tl
+        assert at(tl, "tools", "swap") < at(tl, "drop", SLOT5)
+        assert ["tools-python", f"{ROOT}/scripts/verify/catalog_drift.py:/opt/k2/verify/catalog_drift.py:ro"] in tl
+
+    @pytest.mark.parametrize("down", [False, True])
+    def test_a_rollback_to_a_release_before_the_slots_drops_every_slot_view_and_leaves_the_tags(world: World, down: bool) -> None:
+        """(a): its drift check would call each slot view one its release does not declare, and its rules name
+        none, so no publisher could drop one through Trino: they go through the catalog, Trino up or not."""
+        g = world.release(slots=False)
+        world.live(g)
+        s = world.release()
+        refs = tagged_base(world)
+        assert world.deploy(s) == 0 and SLOT3 in world.slots
+        world.slots["ops_insight.daily_load.gold_daily_load__asof_1"] = ["load_date"]  # another product's
+        world.log.unlink()
+        world.down = down
+        with deploy.lock(world.root):
+            assert deploy.rollback(world.ctx) == 0
+        assert world.slots == {} and world.refs[BASE] == refs and os.readlink(world.root / "pointers/trino") == f"../{g.id}"
+        tl = world.timeline()
+        first = at(tl, "drop")
+        assert (at(tl, "up", "trino") < first) if down else (first < at(tl, "tools", "swap")), tl
+
+    def test_the_rollback_a_failed_deploy_makes_drops_the_slot_views_it_made(world: World) -> None:
+        """(c): the same steps, rollback- prefixed, from the same converge."""
+        g = world.release(slots=False)
+        world.live(g)
+        s = world.release()
+        tagged_base(world)
+        assert world.deploy(s, "verify-mismatch") == 1
+        tl = world.timeline()
+        assert at(tl, "slot-view", SLOT3) < at(tl, "drop", SLOT3) and world.slots == {}
+        assert os.readlink(world.root / "pointers/trino") == f"../{g.id}"
+
+    def test_a_column_the_target_drops_leaves_each_slot_view_before_the_swap_and_a_slot_left_with_none_is_dropped(world: World) -> None:
+        s1 = world.release()
+        world.live(s1)
+        s2 = world.release(over=dropped_note())
+        world.snaps, world.audited = {11: dict(world.tag), 12: {"operator_note": "varchar"}}, {11, 12}
+        world.refs = {BASE: {"audited": ("TAG", 11), "asof_3": ("TAG", 11), "asof_4": ("TAG", 12)}}
+        for slot, cols in ((SLOT3, list(world.tag)), (SLOT4, ["operator_note"])):
+            world.slots[slot] = cols
+            world.slot_sql[slot] = deploy.view_body(create_view(deploy.slots_of(s1)[slot], cols))
+        assert world.deploy(s2) == 0
+        tl = world.timeline()
+        four = ["station_id", "read_at", "value", "region"]
+        assert at(tl, "slot-view", SLOT3, four) < at(tl, "tools", "swap") and at(tl, "drop", SLOT4) < at(tl, "tools", "swap"), tl
+        assert world.slots == {SLOT3: four}
+
+    def test_drop_slots_keeps_what_the_target_declares_skips_a_namespace_not_made_and_reruns_to_nothing(world: World) -> None:
+        assert all(deploy.SLOT_VIEW.fullmatch(model.slot_view_relation("t_1", i)) for i in range(model.ASOF_SLOTS))
+        assert not any(deploy.SLOT_VIEW.fullmatch(n) for n in ("t_1", "t_1__asof_8", "t_1__asof_3_20261130", "t_1__base"))
+        g, s = world.release(slots=False), world.release()
+        world.views[VIEW] = ["station_id"]
+        world.slots = {SLOT3: ["station_id"], "sensor_net.station_readings.foreign_view": ["station_id"]}
+        world.namespaces = {"sensor_net.station_readings"}  # daily-load's reader namespace not made: GET answers 404
+        back = deploy.make_plan(world.ctx, g, [s])
+        assert deploy.drop_slots(world.ctx, back, set()) == [f"slot view {SLOT3}: dropped through the catalog ({g.id} does not declare it)"]
+        assert deploy.drop_slots(world.ctx, back, set()) == [] and set(world.slots) == {"sensor_net.station_readings.foreign_view"}
+        assert VIEW in world.views  # a reader view is never a slot's name
+        world.slots[SLOT3] = ["station_id"]
+        forward = deploy.make_plan(world.ctx, s, [g])
+        assert deploy.drop_slots(world.ctx, forward, set()) == [] and SLOT3 in world.slots  # declared: kept
+        assert len(deploy.drop_slots(world.ctx, forward, {SLOT3})) == 1 and SLOT3 not in world.slots  # named: dropped
+
+    STEPS = ["views-narrow", "canary", "swap", "recreate", "rules-loaded", "ddl-late", "views-widen", "verify", "done"]
+
+    @pytest.mark.parametrize("step", STEPS)
+    def test_a_kill_after_any_step_of_a_roll_forward_or_back_then_a_rerun_converges(world: World, monkeypatch: pytest.MonkeyPatch,
+                                                                                    step: str) -> None:
+        """(d): killed right after the step's work, before its record, then run again: forward to a release with
+        slots, its slot views where their tags are audited; back to one without, none."""
+        g = world.release(slots=False)
+        world.live(g)
+        s = world.release()
+        refs = tagged_base(world)
+
+        def kill(pid: int, sig: int) -> None:
+            raise Killed(f"kill after {step}")
+
+        monkeypatch.setattr(deploy.os, "kill", kill)
+        with pytest.raises(Killed):
+            world.deploy(s, f"kill:{step}")
+        assert world.deploy(s) == 0 and world.slots == {SLOT3: list(world.tag)}
+        world.ctx.faults = {f"kill:rollback-{step}"}
+        with pytest.raises(Killed), deploy.lock(world.root):
+            deploy.rollback(world.ctx)
+        world.ctx.faults = set()
+        with deploy.lock(world.root):
+            assert deploy.rollback(world.ctx) == 0
+        assert world.slots == {} and world.refs[BASE] == refs and os.readlink(world.root / "pointers/trino") == f"../{g.id}"
