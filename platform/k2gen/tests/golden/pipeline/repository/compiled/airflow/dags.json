@@ -170,6 +170,23 @@
       ]
     },
     {
+      "dagId": "query_usage",
+      "pipeline": "compiled/products/governance.query-usage/pipeline.json",
+      "product": "governance.query-usage",
+      "schedule": "13 * * * *",
+      "status": "active",
+      "tasks": [
+        "resolve",
+        "load",
+        "audit",
+        "publish",
+        "build",
+        "expire",
+        "record",
+        "maintain"
+      ]
+    },
+    {
       "dagId": "security_master",
       "pipeline": "compiled/products/reference-data.security-master/pipeline.json",
       "product": "reference-data.security-master",

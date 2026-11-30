@@ -25,6 +25,8 @@
         "access_canary__base",
         "quality_results",
         "quality_results__base",
+        "query_usage",
+        "query_usage__base",
         "run_records"
       ],
       "remoteSigningEnabled": false
@@ -35,7 +37,8 @@
         "currency_master",
         "ecb_fx_rates",
         "kraken_instruments",
-        "kraken_trades"
+        "kraken_trades",
+        "query_usage"
       ],
       "remoteSigningEnabled": false
     },

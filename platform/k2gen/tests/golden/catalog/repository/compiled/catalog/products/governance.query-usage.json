@@ -1,0 +1,327 @@
+{
+  "id": "governance.query-usage",
+  "name": "query-usage",
+  "domain": "governance",
+  "version": "1.0.0",
+  "status": "active",
+  "type": "sourceAligned",
+  "owner": "platform-team",
+  "purpose": "Who queried what on Trino: every completed query, finished or failed, with its session user, its authenticated identity, its source, its state and error code, its times and the tables and columns it read, so the catalog can count each product's queries and a retirement can see a product nobody reads (I-7). Query text, client addresses and user agents never reach it.",
+  "limitations": "Only queries Trino completed while its listener was up and Redpanda reachable: the listener starts with Trino and, when the broker cannot be reached then, records nothing until Trino's next start (W0-1, scripts/verify/usage-listener.sh); a record the broker never acknowledged is lost. The topic keeps 48 hours, so a stall of the hourly DAG longer than that loses queries. query_usage holds the 90 days before its build, rebuilt each hour; the platform's own principals (builders, publishers, services, the release canary) are in it too, and its readers leave them out of every count (I-2). Anything on the platform's internal network can produce to the topic (Redpanda has no ACLs), so a row proves a record was written, not who wrote it.",
+  "usage": "Read governance.query_usage.query_usage, one row per (query_id, input_ordinal); a query of a product is a distinct query_id with a row whose product is the product's name. Identities are pseudonymous principals: count them, never show them. bronze_query_event and the landing are the platform's, for a rebuild.",
+  "terms": {
+    "redistribution": "forbidden"
+  },
+  "issued": "2026-01-01T00:00:00Z",
+  "periodicity": "13 * * * *",
+  "productFile": "documents/contracts/governance/query-usage/product.odps.yaml",
+  "inputs": [],
+  "outputs": [
+    {
+      "contractId": "governance.query-usage.bronze_query_event",
+      "relation": "lake.query_usage.bronze_query_event",
+      "build": "connector",
+      "testedRef": "main",
+      "contractFile": "documents/contracts/governance/query-usage/bronze_query_event.odcs.yaml",
+      "layer": "bronze",
+      "version": "1.0.0",
+      "purpose": "One row per record of k2.governance.query-usage, its value Trino's completed-query event as the listener wrote it, {\"eventPayload\": ..., \"eventMetadata\": {}}, as text (I-3): staged from lake.query_usage.landing by offset, so a retry or a kill between the landing commit and the stage adds no row twice and leaves no hole. The connector's audit (accounting, parses, keys_unique) passes before a batch publishes; parses fails a value that is not UTF-8 or not a JSON object, naming its partition and offset and never a byte of it.",
+      "columns": [
+        {
+          "name": "kafka_partition",
+          "type": "integer",
+          "required": true,
+          "primaryKey": true,
+          "description": "The topic partition; with kafka_offset, the row's lineage to the landing and the topic.",
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "kafka_offset",
+          "type": "bigint",
+          "required": true,
+          "primaryKey": true,
+          "description": "The record's offset in its partition.",
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "kafka_timestamp",
+          "type": "timestamp(6) with time zone",
+          "required": true,
+          "primaryKey": false,
+          "description": "The record's Kafka timestamp, set by Trino's producer when it sent the event."
+        },
+        {
+          "name": "payload",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The record value's bytes as text when they are valid UTF-8, one event; null otherwise and for a null value, which the audit's parses fails."
+        },
+        {
+          "name": "batch_id",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": false,
+          "description": "The landing batch that landed the record, its k2.batch-id."
+        },
+        {
+          "name": "landed_at",
+          "type": "timestamp(6) with time zone",
+          "required": true,
+          "primaryKey": false,
+          "description": "When that landing batch committed, UTC."
+        },
+        {
+          "name": "run_id",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": false,
+          "description": "The run that landed the record, <dag_id>/<run_id>."
+        },
+        {
+          "name": "release_id",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": false,
+          "description": "The release that run resolved at its start."
+        }
+      ],
+      "retentionDays": null,
+      "roles": [],
+      "readers": [],
+      "dbtDocs": null
+    },
+    {
+      "contractId": "governance.query-usage.query_usage",
+      "relation": "governance.query_usage.query_usage",
+      "build": "dbt",
+      "testedRef": "audited",
+      "contractFile": "documents/contracts/governance/query-usage/query_usage.odcs.yaml",
+      "layer": "silver",
+      "version": "1.0.0",
+      "purpose": "One row per completed Trino query and input table, over the bronze events created in the 90 days before the build started (I-2): a query that read no table is one row, input_ordinal 0, its five input columns null. A query listed twice in bronze (the producer's retry) keeps the row of its lowest (kafka_partition, kafka_offset). An event missing a column this table requires is not here.",
+      "columns": [
+        {
+          "name": "query_id",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": true,
+          "description": "Trino's query id (eventPayload.metadata.queryId).",
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "input_ordinal",
+          "type": "integer",
+          "required": true,
+          "primaryKey": true,
+          "description": "The input's position in eventPayload.ioMetadata.inputs, from 0; 0 for a query that read no table.",
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "query_state",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": false,
+          "description": "How the query ended (metadata.queryState), FINISHED or FAILED."
+        },
+        {
+          "name": "session_user",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": false,
+          "description": "The session user (context.user), the caller for a k2-api read; a pseudonymous principal."
+        },
+        {
+          "name": "principal",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The authenticated identity (context.principal), svc.api for a k2-api read."
+        },
+        {
+          "name": "source",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The client's declared source (context.source), k2-api or k2site for the platform's own readers."
+        },
+        {
+          "name": "error_code",
+          "type": "integer",
+          "required": false,
+          "primaryKey": false,
+          "description": "Trino's error code (failureInfo.errorCode.code); null for a finished query."
+        },
+        {
+          "name": "error_name",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The error's name (failureInfo.errorCode.name), PERMISSION_DENIED for a refused read."
+        },
+        {
+          "name": "error_type",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The error's type (failureInfo.errorCode.type), USER_ERROR for a refused read."
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp(6) with time zone",
+          "required": true,
+          "primaryKey": false,
+          "description": "When Trino created the query (createTime), UTC.",
+          "time": "event"
+        },
+        {
+          "name": "started_at",
+          "type": "timestamp(6) with time zone",
+          "required": false,
+          "primaryKey": false,
+          "description": "When the query began executing (executionStartTime), UTC; null when the event gives none."
+        },
+        {
+          "name": "ended_at",
+          "type": "timestamp(6) with time zone",
+          "required": true,
+          "primaryKey": false,
+          "description": "When the query ended (endTime), UTC."
+        },
+        {
+          "name": "catalog_name",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The input's catalog (ioMetadata.inputs[i].catalogName)."
+        },
+        {
+          "name": "schema_name",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The input's schema (inputs[i].schema), a base namespace for a read through a reader view."
+        },
+        {
+          "name": "table_name",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The input's table as written (inputs[i].table), its $refs table among them for a view's guard."
+        },
+        {
+          "name": "columns",
+          "type": "array(varchar)",
+          "required": false,
+          "primaryKey": false,
+          "description": "The input's column names, in the event's order."
+        },
+        {
+          "name": "product",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The name of the product the input belongs to: its schema less the base namespace's suffix, each _ made -, for any catalog but system; null for system. A read of a reader view or slot view shows as its base, so every read of a product carries its name; a name no product of the release has (run-records) is no product's."
+        },
+        {
+          "name": "kafka_partition",
+          "type": "integer",
+          "required": true,
+          "primaryKey": false,
+          "description": "The bronze row's partition; with kafka_offset, the row's lineage to bronze and the topic."
+        },
+        {
+          "name": "kafka_offset",
+          "type": "bigint",
+          "required": true,
+          "primaryKey": false,
+          "description": "The bronze row's offset."
+        }
+      ],
+      "partitioning": [
+        "day(created_at)"
+      ],
+      "retentionDays": null,
+      "roles": [],
+      "readers": [],
+      "dbtDocs": "dbt-docs/#!/model/model.k2.query_usage__query_usage"
+    }
+  ],
+  "joinKeys": [],
+  "lineage": {
+    "nodes": [
+      {
+        "id": "governance.query-usage.bronze_query_event",
+        "product": "governance.query-usage",
+        "relation": "lake.query_usage.bronze_query_event"
+      },
+      {
+        "id": "governance.query-usage.query_usage",
+        "product": "governance.query-usage",
+        "relation": "governance.query_usage.query_usage"
+      }
+    ],
+    "edges": [
+      {
+        "from": "governance.query-usage.bronze_query_event",
+        "to": "governance.query-usage.query_usage"
+      }
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "governance.query-usage.bronze_query_event",
+          "product": "governance.query-usage",
+          "domain": "governance",
+          "relation": "lake.query_usage.bronze_query_event",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "governance.query-usage.query_usage",
+          "product": "governance.query-usage",
+          "domain": "governance",
+          "relation": "governance.query_usage.query_usage",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": [
+        {
+          "from": "governance.query-usage.bronze_query_event",
+          "to": "governance.query-usage.query_usage",
+          "kind": "declared"
+        }
+      ]
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "governance.query-usage.bronze_query_event",
+          "product": "governance.query-usage",
+          "domain": "governance",
+          "relation": "lake.query_usage.bronze_query_event",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "governance.query-usage.query_usage",
+          "product": "governance.query-usage",
+          "domain": "governance",
+          "relation": "governance.query_usage.query_usage",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": [
+        {
+          "from": "governance.query-usage.bronze_query_event",
+          "to": "governance.query-usage.query_usage",
+          "kind": "declared"
+        }
+      ]
+    }
+  },
+  "tag": "v3.0.0-alpha.3-rc.1"
+}

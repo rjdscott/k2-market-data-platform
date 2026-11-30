@@ -54,6 +54,9 @@ models:
       quality_results:
         +database: governance_build
         +schema: quality_results__base
+      query_usage:
+        +database: governance_build
+        +schema: query_usage__base
     market_analytics:
       candles:
         +database: market_analytics_build
