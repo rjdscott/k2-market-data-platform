@@ -1,0 +1,88 @@
+# dbt unit tests: each runs query_usage's SQL on the bronze rows written here and compares the
+# result with the expected rows (only the columns each dict test lists; every column in the sql
+# one). Every event is invented, in the shape Trino 484's Kafka listener writes
+# (docs/development/phase-001-interfaces.md, "Usage", I-2): {"eventPayload": <QueryCompletedEvent>,
+# "eventMetadata": {}}, every principal, product and query id made up. Times are the test query's
+# own clock minus a day (Trino fixes current_timestamp once per query), so each falls in the
+# model's 90-day window on any day the test runs; one is 91 days old and falls out.
+unit_tests:
+  - name: query_usage_rows_per_query_and_input
+    model: query_usage__query_usage
+    description: >-
+      A read through k2-api (session user the caller, principal svc.api) of a reader view, which
+      Trino lists as its base and the base's $refs: two rows of one product. A refused query with
+      no input: one row, input_ordinal 0, its error code. One query over two products and a
+      bronze table: each input names its product, whatever its catalog. An input from system is
+      no product's.
+    given:
+      - input: source('query_usage', 'bronze_query_event')
+        format: sql
+        rows: |
+          select 0 as kafka_partition, cast(1 as bigint) as kafka_offset, cast('{"eventPayload":{"metadata":{"queryId":"q_rest","transactionId":"t1","updateType":null,"queryState":"FINISHED"},"context":{"user":"p.reader-a","originalUser":"svc.api","principal":"svc.api","enabledRoles":[],"groups":[],"clientCapabilities":["PATH"],"source":"k2-api","catalog":null,"schema":null,"resourceGroupId":["interactive"],"resourceEstimates":{},"serverVersion":"484","environment":"k2","queryType":"SELECT","retryPolicy":"NONE"},"ioMetadata":{"inputs":[{"connectorName":"iceberg","catalogName":"alpha_domain","catalogVersion":"default","schema":"alpha_feed__base","table":"daily","columns":[{"name":"day","type":"date"},{"name":"value","type":"bigint"}],"physicalInputBytes":10,"physicalInputRows":1},{"connectorName":"iceberg","catalogName":"alpha_domain","catalogVersion":"default","schema":"alpha_feed__base","table":"daily$refs","columns":[{"name":"name","type":"varchar"}],"physicalInputBytes":0,"physicalInputRows":1}]},"failureInfo":null,"createTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '","executionStartTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '","endTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '"},"eventMetadata":{}}' as varchar) as payload
+          union all select 0, 2, '{"eventPayload":{"metadata":{"queryId":"q_fail","queryState":"FAILED"},"context":{"user":"p.reader-b","principal":"p.reader-b","source":"trino-cli"},"ioMetadata":{"inputs":[]},"failureInfo":{"errorCode":{"code":4,"name":"PERMISSION_DENIED","type":"USER_ERROR"},"failureType":"io.trino.spi.security.AccessDeniedException"},"createTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '","endTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '"},"eventMetadata":{}}'
+          union all select 0, 3, '{"eventPayload":{"metadata":{"queryId":"q_two","queryState":"FINISHED"},"context":{"user":"dbt_delta_feed","principal":"dbt_delta_feed","source":"dbt-trino"},"ioMetadata":{"inputs":[{"catalogName":"alpha_domain","schema":"alpha_feed__base","table":"daily","columns":[{"name":"day","type":"date"}]},{"catalogName":"beta_domain_build","schema":"beta_feed__base","table":"hourly","columns":[]},{"catalogName":"lake","schema":"gamma_feed","table":"bronze_rows","columns":[]}]},"failureInfo":null,"createTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '","endTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '"},"eventMetadata":{}}'
+          union all select 0, 4, '{"eventPayload":{"metadata":{"queryId":"q_system","queryState":"FINISHED"},"context":{"user":"svc.platform","principal":"svc.platform"},"ioMetadata":{"inputs":[{"catalogName":"system","schema":"runtime","table":"queries","columns":[{"name":"query_id","type":"varchar"}]}]},"failureInfo":null,"createTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '","endTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '"},"eventMetadata":{}}'
+    expect:
+      rows:
+        - {query_id: q_rest, input_ordinal: 0, query_state: FINISHED, session_user: p.reader-a, principal: svc.api, source: k2-api, error_code: null, catalog_name: alpha_domain, schema_name: alpha_feed__base, table_name: daily, product: alpha-feed}
+        - {query_id: q_rest, input_ordinal: 1, query_state: FINISHED, session_user: p.reader-a, principal: svc.api, source: k2-api, error_code: null, catalog_name: alpha_domain, schema_name: alpha_feed__base, table_name: daily$refs, product: alpha-feed}
+        - {query_id: q_fail, input_ordinal: 0, query_state: FAILED, session_user: p.reader-b, principal: p.reader-b, source: trino-cli, error_code: 4, catalog_name: null, schema_name: null, table_name: null, product: null}
+        - {query_id: q_two, input_ordinal: 0, query_state: FINISHED, session_user: dbt_delta_feed, principal: dbt_delta_feed, source: dbt-trino, error_code: null, catalog_name: alpha_domain, schema_name: alpha_feed__base, table_name: daily, product: alpha-feed}
+        - {query_id: q_two, input_ordinal: 1, query_state: FINISHED, session_user: dbt_delta_feed, principal: dbt_delta_feed, source: dbt-trino, error_code: null, catalog_name: beta_domain_build, schema_name: beta_feed__base, table_name: hourly, product: beta-feed}
+        - {query_id: q_two, input_ordinal: 2, query_state: FINISHED, session_user: dbt_delta_feed, principal: dbt_delta_feed, source: dbt-trino, error_code: null, catalog_name: lake, schema_name: gamma_feed, table_name: bronze_rows, product: gamma-feed}
+        - {query_id: q_system, input_ordinal: 0, query_state: FINISHED, session_user: svc.platform, principal: svc.platform, source: null, error_code: null, catalog_name: system, schema_name: runtime, table_name: queries, product: null}
+
+  - name: query_usage_keeps_well_formed_events_once
+    model: query_usage__query_usage
+    description: >-
+      Whether the listener omits an excluded field or sends it null (W0-1 settles which; I-2 says
+      omitted), the event is the same row: one with query, userAgent, remoteClientAddress,
+      clientInfo and statistics null (offset 10) and one with none of them (11) are both kept. A
+      repost of offset 10's query (12) adds nothing: the lowest (kafka_partition, kafka_offset)
+      is kept. Left out: an event 91 days old (13), a queryId that is a number (14), a value that
+      is no JSON (15), an event with no endTime (16), a null value (17).
+    given:
+      - input: source('query_usage', 'bronze_query_event')
+        format: sql
+        rows: |
+          select 0 as kafka_partition, cast(10 as bigint) as kafka_offset, cast('{"eventPayload":{"metadata":{"queryId":"q_null","query":null,"preparedQuery":null,"queryState":"FINISHED"},"context":{"user":"p.reader-a","principal":"p.reader-a","remoteClientAddress":null,"userAgent":null,"clientInfo":null},"statistics":null,"ioMetadata":{"inputs":[]},"failureInfo":null,"createTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '","endTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '"},"eventMetadata":{}}' as varchar) as payload
+          union all select 0, 11, '{"eventPayload":{"metadata":{"queryId":"q_omitted","queryState":"FINISHED"},"context":{"user":"p.reader-a","principal":"p.reader-a"},"ioMetadata":{"inputs":[]},"createTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '","endTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '"},"eventMetadata":{}}'
+          union all select 0, 12, '{"eventPayload":{"metadata":{"queryId":"q_null","queryState":"FINISHED"},"context":{"user":"p.reader-a","principal":"p.reader-a"},"ioMetadata":{"inputs":[]},"createTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '","endTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '"},"eventMetadata":{}}'
+          union all select 0, 13, '{"eventPayload":{"metadata":{"queryId":"q_old","queryState":"FINISHED"},"context":{"user":"p.reader-a"},"createTime":"' || to_iso8601(at_timezone(current_timestamp - interval '91' day, 'UTC')) || '","endTime":"' || to_iso8601(at_timezone(current_timestamp - interval '91' day, 'UTC')) || '"},"eventMetadata":{}}'
+          union all select 0, 14, '{"eventPayload":{"metadata":{"queryId":123,"queryState":"FINISHED"},"context":{"user":"p.reader-a"},"createTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '","endTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '"},"eventMetadata":{}}'
+          union all select 0, 15, 'not json'
+          union all select 0, 16, '{"eventPayload":{"metadata":{"queryId":"q_no_end","queryState":"FINISHED"},"context":{"user":"p.reader-a"},"createTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '"},"eventMetadata":{}}'
+          union all select 0, 17, cast(null as varchar)
+    expect:
+      rows:
+        - {query_id: q_null, input_ordinal: 0, kafka_offset: 10}
+        - {query_id: q_omitted, input_ordinal: 0, kafka_offset: 11}
+
+  - name: query_usage_types_every_column
+    model: query_usage__query_usage
+    description: >-
+      Every column of one event, as typed: the three times in UTC from the listener's ISO 8601
+      text, each input's column names in the event's order from Trino 484's {"name", "type"}
+      objects, or from bare strings, and the bronze row's lineage.
+    given:
+      - input: source('query_usage', 'bronze_query_event')
+        format: sql
+        rows: |
+          select 1 as kafka_partition, cast(7 as bigint) as kafka_offset, cast('{"eventPayload":{"metadata":{"queryId":"q_typed","queryState":"FAILED"},"context":{"user":"p.reader-a","principal":"svc.api","source":"k2-api"},"ioMetadata":{"inputs":[{"catalogName":"alpha_domain","schema":"alpha_feed","table":"daily","columns":[{"name":"day","type":"date"},{"name":"value","type":"bigint"}]},{"catalogName":"alpha_domain","schema":"alpha_feed__base","table":"daily","columns":["day","value"]}]},"failureInfo":{"errorCode":{"code":1,"name":"GENERIC_USER_ERROR","type":"USER_ERROR"}},"createTime":"' || to_iso8601(at_timezone(current_timestamp - interval '2' day, 'UTC')) || '","executionStartTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' day, 'UTC')) || '","endTime":"' || to_iso8601(at_timezone(current_timestamp - interval '1' hour, 'UTC')) || '"},"eventMetadata":{}}' as varchar) as payload
+    expect:
+      format: sql
+      rows: |
+        select cast('q_typed' as varchar) as query_id, 0 as input_ordinal, cast('FAILED' as varchar) as query_state,
+          cast('p.reader-a' as varchar) as session_user, cast('svc.api' as varchar) as principal, cast('k2-api' as varchar) as source,
+          1 as error_code, cast('GENERIC_USER_ERROR' as varchar) as error_name, cast('USER_ERROR' as varchar) as error_type,
+          cast(at_timezone(current_timestamp - interval '2' day, 'UTC') as timestamp(6) with time zone) as created_at,
+          cast(at_timezone(current_timestamp - interval '1' day, 'UTC') as timestamp(6) with time zone) as started_at,
+          cast(at_timezone(current_timestamp - interval '1' hour, 'UTC') as timestamp(6) with time zone) as ended_at,
+          cast('alpha_domain' as varchar) as catalog_name, cast('alpha_feed' as varchar) as schema_name, cast('daily' as varchar) as table_name,
+          cast(array['day', 'value'] as array(varchar)) as columns, cast('alpha-feed' as varchar) as product,
+          1 as kafka_partition, cast(7 as bigint) as kafka_offset
+        union all select 'q_typed', 1, 'FAILED', 'p.reader-a', 'svc.api', 'k2-api', 1, 'GENERIC_USER_ERROR', 'USER_ERROR',
+          cast(at_timezone(current_timestamp - interval '2' day, 'UTC') as timestamp(6) with time zone),
+          cast(at_timezone(current_timestamp - interval '1' day, 'UTC') as timestamp(6) with time zone),
+          cast(at_timezone(current_timestamp - interval '1' hour, 'UTC') as timestamp(6) with time zone),
+          'alpha_domain', 'alpha_feed__base', 'daily', cast(array['day', 'value'] as array(varchar)), 'alpha-feed', 1, cast(7 as bigint)
