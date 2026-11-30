@@ -1576,3 +1576,82 @@ it. A target that retires nothing reads no usage.
 **Proofs:** a failing fixture per code under `platform/k2gen/tests/fixtures/v2/bad/versions/`
 (B1-R1), each with its own usage file; `tests/test_deploy.py` (B1-R2) for the preflight's read and
 refusal over a fake Trino.
+
+## The demo, 2026-11-30 (phases 006 and 007, step I-8)
+
+Frozen for W4-6a to W4-8, W4-12a, W5-2 and W5-3, from D3, D7, D8, D9 and R4. No demo-only code:
+`make demo` reads the live platform and runs two chaos scripts on throwaway lakes; `make demo-reset`
+is drops and a deploy of a recorded release, each an existing operation. New files:
+`scripts/demo.py`, `mk/demo.mk`, `tests/test_demo.py` (the shared-file order of the breakdown).
+
+**The baseline record,** `make demo-baseline RELEASE=<id> [ONBOARDED=<product id>]` (W4-7a):
+refused, exit 2, unless `RELEASE` is the release every pointer names (`scripts/deploy.py:140`, the
+live one) and `ONBOARDED`, when given, is a product of it. Written in a `tools` one-shot (the
+releases root is written only there, ADR-058) as `${K2_RELEASES}/demo-baseline`, one JSON line,
+replacing any earlier one by a rename:
+
+```json
+{"release": "<release id>", "onboarded": "<product id>" | null, "recordedAt": "<UTC>", "operator": "<host user>"}
+```
+
+`onboarded` names the product moment (a) shows when the live release holds nothing beyond the
+baseline (W5-2 records `macro-economy.world-gdp`): a field, since no document says which product
+was onboarded last. Prints `demo-baseline: <release id>`; exit 0.
+
+**`make demo`** (W4-6a, W4-6b) on whatever release is live, changing nothing live: its reads go to
+Trino at `127.0.0.1:${K2_TRINO_PORT:-8443}` over TLS (CA `${K2_SECRETS}/tls/ca.pem`) and to k2-api at
+`127.0.0.1:${K2_API_PORT:-8095}`, as `svc.catalog` (run records, the drift lines' catalogs,
+`SHOW CATALOGS`) and as `p.canary-full` (moment b), each from its platform-held file under
+`${K2_SECRETS}` (`principals/<id>.password`, `api-keys/<id>.key`); the two chaos scripts are
+throwaway lakes, so `make demo` holds the container slot. Its stdout, in order:
+
+```text
+demo: release <live id>; baseline <baseline id> | no baseline recorded
+demo: (a) PASS <product id>: run <dag_id>/<run_id> audited snapshot <id> under <release id>; /catalog/<domain>/<product>/ 200
+demo: (a) PASS no onboarded product yet
+demo: (b) PASS governance.access-canary: page 200; <n> rows by SQL and by REST as p.canary-full, difference empty
+demo: (c) PASS <n> canary rows of the live access suite, 0 FAIL
+demo: (d) PASS fx-bad-file <its PASS line>; dbt-failing-test <its PASS line>; lineage candles-eur up: fx-reference, market-analytics, reference-data
+demo: PASS 4 of 4 moments in <s> s
+```
+
+Each moment prints one line, `PASS` or `FAIL <reason>`. (a): the products of the live release that
+the baseline's lacks (by `manifest.json` `products`), each its newest `audited` run record whose
+`release_id` is the live release, and its page's HTTP status; with none, the record's `onboarded`
+product's newest `audited` row under any release; with neither, the vacuous line (W4-8). (b): the
+canary's catalog page is 200, and its reader view's rows read by SQL and by
+`GET /v1/data/governance/access-canary/events` as `p.canary-full`, ordered by the key, are equal.
+(c): `make access-verify LIVE=1`'s canary rows (D7), each PASS. (d): `scripts/chaos/fx-bad-file.sh`
+and `scripts/chaos/dbt-failing-test.sh` on throwaway lakes of the live release (D8), each its own
+`0 FAIL` line, and `GET /v1/lineage/candles-eur?direction=up` naming at least those three domains
+among its nodes (metadata only, D9). The last line is `demo: PASS 4 of 4 moments in <s> s` or
+`demo: FAIL <the moments that failed>`. Exits: 0, all four hold; 1, a moment failed; 2, it cannot
+run (no live release, or a file it needs absent, named, never its content). It prints no row of any
+product but the canary.
+
+**`make demo-reset [PROJECT=<compose project>]`** (W4-7b to W4-7d, W4-7f). Scope: the products of
+the live release that the baseline release lacks, and for each of them nothing else. With `<f>`
+the product's fence (its DAG id), `<w>` its domain's warehouse (`model.warehouse`), in this order,
+each step printing `demo-reset: <step>: ok | skipped <why> | FAILED <why>`:
+
+| Step | What |
+|---|---|
+| refuse | exit 2, nothing changed: no baseline record, or its release not under the root; the live release lacks a product the baseline holds (the reset only removes); `PROJECT` names a project whose containers the reset would touch are not all labelled with it and named `<PROJECT>-*` (W4-7f; without `PROJECT`, the live project and its `k2-*` containers). Nothing beyond the baseline and live is the baseline: `nothing to reset`, exit 0 |
+| backup | `make backup` (with `PROJECT`, against its MinIO, `K2_MINIO_CONTAINER`) |
+| pause | `airflow dags pause <f> -y` through deploy's Airflow command path (`scripts/deploy.py:619-632`), then wait until `dags list-runs <f> --state running` is empty, at most the schedule's `timeoutMinutes` or 30 minutes |
+| drop | `make drop TARGET=<w>.<f>`, `TARGET=<w>.<f>__base`, `TARGET=k2.<f>` (landing, bronze, the platform tables) and, for a fetch kind, `TARGET=landing:<domain>/<product>` (W4-7e), each with its own copy and backup (`scripts/drop.sh:17-18`); a target the catalog or MinIO no longer holds is `skipped absent`, so a rerun goes on |
+| deploy | `make deploy RELEASE=<baseline>`, only now: deploy refuses a release whose backup set drops storage still held (`scripts/deploy.py:908-929`, `:957-959`) |
+| dag | `airflow dags delete <f> -y`, the same path |
+| spool | `/spool/<f>` removed from the project's `k2-spool` volume by a `docker run --rm --network none` of the live release's `fetch` image (`compiled/oneshots.json`) with the volume at `/spool`, so the next showing's first fetch is not `unchanged` (exit 10) |
+| principals | `make principal-remove PRINCIPAL=dbt_<f>`, then `pub_<f>`, with `FORCE=1` only when the checkout still declares the product, the reset having checked the baseline does not; the key record gains their `remove` lines (I-5) |
+| verify | `make release-verify` exits 0, and no `DRIFT` or `LEFT` line of it (`scripts/verify/catalog_drift.py:343-358`) names a namespace `<f>` or `<f>__base` of any warehouse, or `k2.<f>`; then `SHOW CATALOGS` as `svc.catalog` over TLS, printed (R3) |
+
+The last line: `demo-reset: PASS baseline <id> live; removed <product ids>` or `demo-reset: FAIL at
+<step>`. Exits: 0, reset and verified; 1, a step failed (it stops there; what was done is printed);
+2, refused before any change. Lab mode only: production mode is the to-release plan's.
+
+**The rehearsal** (W4-7g, B1-T5a, W0-4): section 7c of `scripts/verify/deploy_rehearsal.py` deploys
+a product of a new domain onto the rehearsal project (the merge path) and records it as the
+baseline; 7d deploys a second product of that domain from its own release, asserts the baseline's
+deploy refused while that product's storage is held, then runs `make demo-reset
+PROJECT=k2-rehearsal` and its verify; twice. The stand-in scheduler gains `dags delete`.
