@@ -21,7 +21,9 @@ page n (from 1) whose content changed from page n of this DAG's newest earlier f
 every page listed. contentSha256 is the page's canonical JSON with every volatileFields key dropped,
 used for that comparison alone: the bytes written keep every field. A run in which no page changed
 is unchanged (exit 10); one that only lost trailing pages keeps its last page. The parser runs on
-each kept page in order, and rows.jsonl holds their rows.
+each kept page in order, and rows.jsonl holds their rows. A `page` run also writes rows.<n>.jsonl,
+page n's own rows, for each kept page, before rows.jsonl (I-10's note of 2026-11-30, B1-P3): the
+connector lands each page as its own file and stages its rows at its own sha256 and fetchedAt.
 
 Then it runs the parser's audits, the bronze tables' `audits` in pipeline.json (ODCS custom checks
 with engine k2-connector): product code, so they run here and never in Spark beside a storage key.
@@ -394,25 +396,30 @@ def audit(module, name: str, lines: str) -> dict:
     return {"name": name, "passed": not failures, "failures": len(failures), "detail": detail}
 
 
-def parse(module_path: Path, entry: Path, raws: str | list[str], audits: list[str]) -> int:
+def parse(module_path: Path, entry: Path, raws: str | list[str], audits: list[str], per_page: bool = False) -> int:
     """Runs the registered parser over each spooled file in order and writes their rows to
-    rows.jsonl, then its declared audits and audits.json; exit 0 or 30."""
+    rows.jsonl, then its declared audits and audits.json; exit 0 or 30. With `per_page` (a `page`
+    run) each file raw.<n>.json's rows go to rows.<n>.jsonl first; rows.jsonl, written last, is
+    still every row, so its presence still means the whole parse was written."""
     if isinstance(raws, str):  # one file's name, as scripts/lib/run_path_probe.py passes it
         raws = [raws]
     try:
         spec = importlib.util.spec_from_file_location("k2_parser", module_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        rows = []
+        rows, pages = [], []
         for raw in raws:
             got = module.parse((entry / raw).read_bytes())
             if not isinstance(got, list) or not all(isinstance(r, dict) for r in got):
                 raise TypeError("parse() must return a list of dicts")
             rows += got
-        lines = "".join(json.dumps(r, ensure_ascii=False, allow_nan=False) + "\n" for r in rows)
+            pages.append((raw, "".join(json.dumps(r, ensure_ascii=False, allow_nan=False) + "\n" for r in got)))
+        lines = "".join(text for _, text in pages)
     except (Exception, SystemExit) as e:  # a parser's sys.exit(0) is a failure too, never exit 0
         print(f"fetch: parse failed, the bytes are kept: {type(e).__name__}: {e}", file=sys.stderr)
         return EXIT_PARSE_FAILED
+    for raw, text in pages if per_page else ():
+        write_new(entry / f"rows.{raw.split('.')[1]}.jsonl", text)  # raw.<n>.json's rows
     write_new(entry / "rows.jsonl", lines)
     print(f"fetch: {len(rows)} rows")
     results = [audit(module, name, lines) for name in audits]
@@ -478,7 +485,8 @@ def main(argv: list[str] | None = None) -> int:
         shutil.rmtree(tmp, ignore_errors=True)  # gone already once renamed
     print(f"fetch: spooled {done}")
     audits = list(dict.fromkeys(a for b in pipeline.get("bronze", []) for a in b["audits"]))
-    return parse(root / PARSER.format(domain=pipeline["domain"], parser=connector["parser"]), entry, raws, audits)
+    return parse(root / PARSER.format(domain=pipeline["domain"], parser=connector["parser"]), entry, raws, audits,
+                 kind == "public-api" and connector["pagination"] == "page")
 
 
 if __name__ == "__main__":

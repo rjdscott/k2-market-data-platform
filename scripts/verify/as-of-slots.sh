@@ -32,9 +32,8 @@
 #     drift, named; moved back, clean
 #   7 (a) to R0, a release before I-9: no slot view left, every asof_ tag where it was, run4's build
 #     (R0) exits 0 with its reconcile's drift clean, and OLD_TAG's own drift check over R0 clean
-#   8 (b) back to the release: a slot view exactly where the tag holds a snapshot an audited run
-#     record names (I and J), none for slot K planted on a snapshot no publish tested; that tag is
-#     drift until removed
+#   8 (b) back to the release: a slot view wherever its tag stands (I-9), slots I and J and slot K
+#     planted on a snapshot no publish tested; K's tag is drift, with the run records, until removed
 #   9 (c) and (d) the rollback a failed deploy of the release makes (to R0, its plan's source the
 #     attempt) drops every slot view, each step run a second time changes nothing, and forward again,
 #     twice, makes I and J once more
@@ -435,9 +434,9 @@ elif cmd == "claim":
     elif name == "forward":
         dep, gone = load("forward"), load("unplant")
         named = [d for d in gone["planted"]["differences"] if f"asof_{K} = " in d]
-        say(dep["error"] is None and slot_views(dep) == sorted([sv(I), sv(J)]) and named and gone["removed"]["differences"] == [],
-            f"forward: deploy's views steps back to the release made slot views {slot_views(dep)} (the audited tags {I} and {J}), "
-            f"none for slot {K} on an untested snapshot, which drift names ({named[:1]}); removed, clean")
+        say(dep["error"] is None and slot_views(dep) == sorted([sv(I), sv(J), sv(K)]) and named and gone["removed"]["differences"] == [],
+            f"forward: deploy's views steps back to the release made slot views {slot_views(dep)}, one per standing tag; "
+            f"slot {K}'s, on an untested snapshot, the drift check names ({named[:1]}); removed, clean")
     elif name == "aged":
         pre, first, again = load("stale-before"), load("aged-first"), load("aged-again")
         k = pre["k"]
