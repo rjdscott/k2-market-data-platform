@@ -87,8 +87,8 @@ was then deployed at 11:47 UTC.
 ACTION, 2 on any reading it could not take.
 
 **Expected behaviour**, every reading is a read: each table's snapshot count (ACTION over the longest
-retention plus a day of five-minute commits, 2304 today), each Kafka landing's size and daily growth (ACTION
-over 2 GiB a month), the run record's data files (ACTION over 14000 a day), Lakekeeper's memory, restarts
+retention plus a day of five-minute commits, 2304 today <!-- counts-ok: a configured threshold of soak-measure.sh -->), each Kafka landing's size and daily growth (ACTION
+over 2 GiB a month), the run record's data files (ACTION over 14000 a day <!-- counts-ok: a configured threshold of soak-measure.sh -->), Lakekeeper's memory, restarts
 and start time (ACTION at 80% of its limit, on an out-of-memory kill, or a start after the clock), and
 Airflow's failed tasks per hour since the clock (ACTION on any). It takes no secret: Lakekeeper is read
 from a `tools` one-shot on `k2-catalog`, Postgres by `docker exec` in a read-only session.

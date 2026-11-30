@@ -42,8 +42,8 @@ records a mechanism the owner's plan asked for.
   `audited` tag ([ADR-061](ADR-061-readers-see-dbt-outputs-through-a-view-over-the-tested-tag.md)); a
   Kafka product resumes from the newest snapshot that carries its offsets
   ([ADR-063](ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md)).
-- **`maintain`.** The last Spark task of each product's DAG, daily at a minute between 02:00 and 05:59
-  UTC set per product by a hash of its id; `governance.quality-results`' runs hourly, since its pass
+- **`maintain`.** A Spark task of each product's DAG, after `expire` and before `record`, due daily at a
+  minute between 02:00 and 05:59 UTC set per product by a hash of its id; `governance.quality-results`' runs hourly, since its pass
   also covers the platform's run records and holds.
 - **A landing.** A file product's downloaded files under its prefix in bucket `k2-landing`; a Kafka
   product's landing table of every record read.
