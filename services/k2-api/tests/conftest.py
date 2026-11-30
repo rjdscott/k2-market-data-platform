@@ -147,9 +147,27 @@ class FakeTrino:
         columns = re.findall(r'"([a-z0-9_]+)"', sql.split(" FROM ")[0])
         order = re.search(r" ORDER BY (.+) LIMIT", sql)
         key = re.findall(r'"([a-z0-9_]+)"', order.group(1)) if order else []
-        rows = sorted(self.rows.get(f"{catalog}.{schema}.{table}", []), key=lambda row: [row[k] for k in key])
+        where = re.search(r" WHERE (.+?)(?: ORDER BY | LIMIT )", sql)
+        rows = [row for row in self.rows.get(f"{catalog}.{schema}.{table}", []) if not where or holds(where.group(1), row, params)]
+        rows = sorted(rows, key=lambda row: [row[k] for k in key])
         limit = int(re.search(r" LIMIT ([0-9]+)$", sql).group(1))
         return [[row[c] for c in columns] for row in rows][:limit]
+
+
+def holds(where: str, row: dict[str, Any], params: list[Any]) -> bool:
+    """The WHERE k2-api writes, over one row: `"c" = ?` filters ANDed, then at most one
+    `(("k1" > ?) OR ("k1" = ? AND "k2" > ?) ...)`, the cursor's; each ? the next value in order."""
+    values = iter(params)
+
+    def compare(term: str) -> bool:
+        column, op = re.fullmatch(r'"([a-z0-9_]+)" ([=>]) \?', term).groups()
+        value = next(values)
+        return row[column] == value if op == "=" else row[column] > value
+
+    filters, _, walk = where.partition("((")
+    ok = all([compare(term) for term in filters.removesuffix(" AND ").split(" AND ") if term])
+    disjuncts = walk.removesuffix("))").split(") OR (") if walk else []
+    return ok and (not disjuncts or any([all([compare(t) for t in d.split(" AND ")]) for d in disjuncts]))
 
 
 @pytest.fixture(autouse=True)

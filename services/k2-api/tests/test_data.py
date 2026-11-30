@@ -3,6 +3,7 @@ at the tested snapshot svc.api reads from the base's `$refs` before and after.""
 
 import base64
 import json
+import random
 import re
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -69,7 +70,7 @@ def test_fields_filters_and_limit_shape_the_one_statement(client: TestClient, la
     r = client.get(SILVER, headers=bearer(DELAYED), params={
         "fields": "station_id,value", "filter.region": "north", "filter.value": "-1.5",
         "filter.read_at": "2026-01-01T10:45:00+10:00", "limit": "5"})
-    assert r.status_code == 200 and r.json()["rows"][0] == {"station_id": "st-1", "value": "0.000"}
+    assert r.status_code == 200 and r.json()["rows"] == [{"station_id": "st-3", "value": "-1.500"}]  # the one row all three filters match
     # the key's other columns are read for `next` and returned only as fields asks
     assert lake.calls[2] == data("p.analyst-delayed", '"station_id", "value", "read_at", "region"',
                                  ' WHERE "region" = ? AND "value" = ? AND "read_at" = ?',
@@ -133,14 +134,14 @@ def test_more_rows_than_the_limit_is_a_page_and_a_next_that_holds_its_last_key(c
 
 
 def test_the_next_page_reads_after_the_cursors_key_with_every_value_bound(client: TestClient, lake) -> None:
-    first = client.get(SILVER, headers=bearer(FULL), params={"limit": "2", "filter.region": "south"}).json()
+    first = client.get(SILVER, headers=bearer(FULL), params={"limit": "1", "filter.region": "north"}).json()
     lake.calls.clear()
-    r = client.get(SILVER, headers=bearer(FULL), params={"limit": "2", "filter.region": "south", "cursor": first["next"]})
-    assert r.status_code == 200
-    at = datetime(2026, 1, 1, 0, 30, 0, 123456, tzinfo=UTC)
+    r = client.get(SILVER, headers=bearer(FULL), params={"limit": "1", "filter.region": "north", "cursor": first["next"]})
+    assert r.status_code == 200 and [row["station_id"] for row in r.json()["rows"]] == ["st-3"] and r.json()["next"] is None
+    at = datetime(2026, 1, 1, 0, 15, tzinfo=UTC)
     assert lake.calls[2] == data("p.analyst-full", ALL, ' WHERE "region" = ? AND (("station_id" > ?) OR ("station_id" = ? AND "read_at" > ?)'
                                  ' OR ("station_id" = ? AND "read_at" = ? AND "region" > ?))',
-                                 ["south", "st-2", "st-2", at, "st-2", at, "south"], limit=3)
+                                 ["north", "st-1", "st-1", at, "st-1", at, "north"], limit=2)
 
 
 def test_a_cursor_key_value_is_bound_never_part_of_the_statement(client: TestClient, lake) -> None:
@@ -344,3 +345,66 @@ def test_a_retired_product_is_410_before_any_query(client: TestClient, releases:
         assert (r.status_code, r.json()["error"], r.headers["k2-product-state"]) == (410, "retired", "retired"), path
     assert lake.calls == []
     assert client.get(SILVER).status_code == 401  # no key: 401, whatever the state
+
+
+def no_key(releases: Path) -> None:
+    path = releases / RELEASE_ID / "compiled/catalog/products/sensor-net.station-readings.json"
+    doc = json.loads(path.read_text())
+    for c in doc["outputs"][1]["columns"]:
+        c["primaryKey"] = False
+        c.pop("primaryKeyPosition", None)
+    path.write_text(json.dumps(doc))
+
+
+def test_more_rows_than_the_limit_on_an_output_with_no_cursor_is_422_result_too_large(client: TestClient, releases: Path, lake) -> None:
+    no_key(releases)
+    r = client.get(SILVER, headers=bearer(FULL), params={"limit": "2"})
+    assert (r.status_code, r.json()["error"]) == (422, "result_too_large")
+    r = client.get(SILVER, headers=bearer(FULL), params={"limit": "3"})
+    assert r.status_code == 200 and r.json()["next"] is None
+
+
+def test_a_cursor_from_before_a_publish_is_422_snapshot_moved_and_reads_no_row(client: TestClient, lake) -> None:
+    first = client.get(SILVER, headers=bearer(FULL), params={"limit": "1"}).json()
+    lake.snapshots[BASE] = [SNAPSHOT + 1]  # a publish
+    lake.calls.clear()
+    r = client.get(SILVER, headers=bearer(FULL), params={"limit": "1", "cursor": first["next"]})
+    assert (r.status_code, r.json()["error"]) == (422, "snapshot_moved")
+    assert lake.calls == [probe(), REFS]
+
+
+def test_a_publish_during_a_cursor_pages_read_is_snapshot_moved_never_a_reread_at_the_new_one(client: TestClient, lake) -> None:
+    first = client.get(SILVER, headers=bearer(FULL), params={"limit": "1"}).json()
+    lake.snapshots[BASE] = [SNAPSHOT, SNAPSHOT + 1]
+    lake.calls.clear()
+    r = client.get(SILVER, headers=bearer(FULL), params={"limit": "1", "cursor": first["next"]})
+    assert (r.status_code, r.json()["error"]) == (422, "snapshot_moved")
+    assert [call[0] for call in lake.calls] == ["p.analyst-full", "svc.api", "p.analyst-full", "svc.api"]  # one read, then refused
+
+
+def walk(client: TestClient, params: dict) -> tuple[list[dict], int]:
+    """Every page from the first, each request carrying the first one's parameters and the last
+    page's next; the rows in order, and the number of pages."""
+    rows, cursor = [], None
+    for pages in range(1, 100):  # a walk that never ends fails here, not by hanging
+        page = client.get(SILVER, headers=bearer(FULL), params=params | ({"cursor": cursor} if cursor else {}))
+        assert page.status_code == 200, page.json()
+        rows, cursor = rows + page.json()["rows"], page.json()["next"]
+        if cursor is None:
+            return rows, pages
+    raise AssertionError("the walk did not end")
+
+
+@pytest.mark.parametrize("limit", [1, 2, 5, 7, 23, 24, 25])
+@pytest.mark.parametrize("fields", [None, "value"])  # the key left out of fields: read for next, never returned
+def test_a_walk_with_no_publish_across_it_repeats_and_skips_no_row(client: TestClient, lake, limit: int, fields) -> None:
+    table = [{"station_id": f"st-{s}", "read_at": datetime(2026, 1, 1, h, tzinfo=UTC), "value": Decimal(f"{s}{h}{r}.5"),
+              "region": region, "operator_note": None}
+             for s in (1, 2, 10) for h in (0, 1, 2, 3) for r, region in enumerate(("north", "south"))]  # ties on every key prefix
+    lake.rows[VIEW] = random.Random(7).sample(table, len(table))
+    ordered = sorted(table, key=lambda row: (row["station_id"], row["read_at"], row["region"]))
+    rows, pages = walk(client, {"limit": str(limit)} | ({"fields": fields} if fields else {}))
+    assert [row["value"] for row in rows] == [format(row["value"], "f") for row in ordered]  # every row once, in key order
+    assert pages == max(1, -(-len(table) // limit)) and all(set(row) == {fields} for row in rows if fields)
+    north = walk(client, {"limit": str(limit), "filter.region": "north"})[0]
+    assert [row["value"] for row in north] == [format(row["value"], "f") for row in ordered if row["region"] == "north"]

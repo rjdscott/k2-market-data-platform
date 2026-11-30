@@ -530,14 +530,14 @@ def get_data(domain: str, product: str, table: str, request: Request) -> Respons
     out = output(product_doc(rel, domain, product, request), table)
     if out["relation"] is None:
         raise Refused(404, "not_found", f"{out['contractId']} has no reader relation: only its serving copy holds it")
-    fields, limit, filters, after = parameters(request, out)
+    fields, limit, filters, walk = parameters(request, out)
     key = cursor_key(out)
     select = fields + [k for k in key if k not in fields]  # the key is read for `next`, returned only as fields asks
     where = [f"{ident(column)} = ?" for column, _ in filters]
     values = [value for _, value in filters]
-    if after is not None:
+    if walk is not None:
         where.append(f"({after_key(key)})")
-        values += [v for i in range(len(key)) for v in after["key"][: i + 1]]
+        values += [v for i in range(len(key)) for v in walk["key"][: i + 1]]
     # ponytail: a table that declares no key is read in Trino's order; give it a key to sort it
     order = ", ".join(map(ident, primary_key(out)))
     sql = (f"SELECT {', '.join(map(ident, select))} FROM {quoted(out['relation'])}"
@@ -556,6 +556,8 @@ def get_data(domain: str, product: str, table: str, request: Request) -> Respons
     for _ in range(2):  # the tag read before and after; when it moved, once more
         if snapshot is None:
             raise Refused(404, "not_published", f"{out['contractId']} has no tested snapshot yet")
+        if walk is not None and str(snapshot) != walk["snapshot"]:  # a view is never read at an older snapshot (ADR-061)
+            raise Refused(422, "snapshot_moved", "a publish moved the tested snapshot since the walk began; start again from the first page")
         rows = read_as(principal, sql, values, out)
         after = tested_snapshot(rel, out)
         if after == snapshot:
