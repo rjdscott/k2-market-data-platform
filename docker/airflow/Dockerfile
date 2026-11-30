@@ -11,7 +11,7 @@
 # job as `docker exec k2-spark-iceberg ...`) and psql (the migrate one-shot
 # creates the `airflow` role and database). The RUN line fails the build if
 # either goes missing from a later tag.
-FROM apache/airflow:slim-3.3.2-python3.12
+FROM apache/airflow:slim-3.3.2-python3.12@sha256:a54e7bd6c4d7a17e55cd14b0ead257877b8f8111680d2692cbdba2ff32bd3ff3
 
 # postgres: the metadata DB driver. statsd: metrics to the statsd exporter.
 # astronomer-cosmos rendered the retired dbt_marts DAG from the dbt project (archived
