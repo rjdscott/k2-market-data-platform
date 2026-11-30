@@ -290,8 +290,10 @@ def test_the_pipeline_schema_holds_each_envelope_format_to_its_own_bronze_values
     (JSON_PRODUCT, connector(envelope={"format": "json", "contract": f"{JSON_ID}.bronze_events"}), "value.envelope.contract: 'market-capture.kafka-json-fixture.bronze_events' should not be valid under {}"),
     (f"{FEED}/product.odps.yaml", connector(registry=None), "'registry' is a required property"),
     (f"{FEED}/product.odps.yaml", connector(envelope={"format": "avro-confluent"}), "'contract' is a required property"),
+    (f"{FEED}/product.odps.yaml", connector(onMalformed="set-aside"), "value.onMalformed: 'fail' was expected"),
+    (JSON_PRODUCT, connector(onMalformed="drop"), "value.onMalformed: 'drop' is not one of ['fail', 'set-aside']"),
 ], ids=["json with a registry", "json with a filter", "json with an envelope contract", "avro without a registry",
-        "avro without an envelope contract"])
+        "avro without an envelope contract", "avro setting a record aside", "an action that is not one"])
 def test_the_product_schema_keeps_registry_contract_and_filter_to_avro(path: str, change: Any, error: str) -> None:
     found = run(edited(path, change, json_set() if path == JSON_PRODUCT else kinds()))
     assert {f.code for f in found} == {"docs.schema-invalid"} and [f for f in found if error in f.message], found

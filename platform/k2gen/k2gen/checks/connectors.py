@@ -33,6 +33,11 @@ documents check, so every document here is schema-valid. Each rule a code in COD
 - records-pointer-invalid: a public-api connector's `records` that begins with `/` is a JSON
   pointer (RFC 6901: `/1` the second element of an array page), each `~` escaped as `~0` or `~1`;
   any other value names a member of an object page, as before;
+- set-aside-outside-governance: a kafka connector's `onMalformed: set-aside` (B1-J4, I-3's note of
+  2026-11-30: a record that is not one JSON object is landed and not staged, counted and alerted,
+  instead of failing the batch) is declared only by a product of SET_ASIDE_DOMAINS, the platform's
+  own telemetry, whose topic anything on the internal network can write; a domain's own data stops
+  on a bad record (`fail`, the default). The schema already refuses it on avro-confluent;
 - auth-unsupported: no authHeaderEnv, which the fetch container refuses (it holds no secret);
 - url-host-not-allowed: a fetch kind's url host is exactly one of its allowHosts (fetch.py's guard
   compares the IDNA host with each, as written), else every run is refused at the first request.
@@ -62,6 +67,7 @@ CODES = (
     "connectors.topic-not-owned",
     "connectors.pagination-unsupported",
     "connectors.records-pointer-invalid",
+    "connectors.set-aside-outside-governance",
     "connectors.auth-unsupported",
     "connectors.url-host-not-allowed",
 )
@@ -71,6 +77,7 @@ _LANDING = {col.name: col.type for col in model.PLATFORM_TABLES[model.KAFKA_LAND
 KAFKA_LEAD = (*((n, _LANDING[n]) for n in ("kafka_partition", "kafka_offset", "kafka_timestamp")), ("schema_id", "integer"))
 KAFKA_LINEAGE = tuple((n, _LANDING[n]) for n in ("batch_id", "landed_at", "run_id", "release_id"))  # the landing batch's
 JSON_PAYLOAD = ("payload", "varchar")  # a json envelope's value as UTF-8 text, where schema_id and the envelope sit (I-3)
+SET_ASIDE_DOMAINS = ("governance",)  # the only domains whose kafka products may set a malformed record aside
 POINTER = re.compile(r"(/([^/~]|~[01])*)*")  # RFC 6901's json-pointer, matched whole
 LOADER = "spark-iceberg"  # the compose service connector.py's load runs in (the factory's SPARK container)
 
@@ -147,6 +154,8 @@ def _kafka(d: Any, c: dict[str, Any], at: str, path: str, contracts: set[str], h
                 or any(n in reserved for n, _ in envelope) or required):
             want = ", ".join(f"{n} {ty}" for n, ty in KAFKA_LEAD) + ", then each envelope column, then " + ", ".join(f"{n} {ty}" for n, ty in KAFKA_LINEAGE)
             yield _finding("connectors.kafka-bronze-shape", d.at(f"{t}.odcs.yaml"), f"$.schema[0].properties: a kafka product's bronze table holds {want}: at least one envelope column, named as its field and never a landing or lineage column, schema_id and each envelope column not required (a frame that does not decode is staged with them null and fails parses); primaryKey kafka_partition then kafka_offset; as kafka.py stages them; it has {', '.join(f'{n} {ty}' for n, ty in typed)} keyed by {', '.join(key) or 'nothing'}{', required ' + ', '.join(required) if required else ''}")
+    if c.get("onMalformed") == "set-aside" and d.domain not in SET_ASIDE_DOMAINS:
+        yield _finding("connectors.set-aside-outside-governance", path, f"{at}.onMalformed: set-aside publishes a batch without the records that are not JSON objects, which only the platform's own telemetry ({', '.join(SET_ASIDE_DOMAINS)}) may do: its topic is open to the internal network and kept 48 hours; {d.domain}'s data stops on a bad record, so declare fail or leave it out")
     if "contract" in c["envelope"] and c["envelope"]["contract"] not in contracts:
         yield _finding("connectors.envelope-unresolved", path, f"{at}.envelope.contract: no contract in the set has id {c['envelope']['contract']}; name the table contract that declares the envelope's fields")
     named = [(f"{at}.brokers", b.rsplit(":", 1)[0]) for b in c["brokers"].split(",")]

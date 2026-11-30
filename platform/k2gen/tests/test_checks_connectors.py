@@ -80,6 +80,14 @@ def _topics(**by_domain: list[str]) -> dict[str, bytes]:
     return edited(model.DOMAINS, lambda d: [d["domains"][k].update(topics=v) for k, v in by_domain.items()])
 
 
+def _json_fixture(onMalformed: str) -> dict[str, bytes]:
+    """The repository's set with the JSON Kafka fixture (a market-capture product, I-3) laid in,
+    as test_emit_pipeline.json_set lays it, declaring `onMalformed` (B1-J4)."""
+    from test_emit_pipeline import JSON_PRODUCT, json_set
+
+    return edited(JSON_PRODUCT, connector(onMalformed=onMalformed), json_set())
+
+
 def _column(change: Callable[[list], None]) -> Callable[[Any], None]:
     return lambda doc: change(doc["schema"][0]["properties"])
 
@@ -123,6 +131,7 @@ CASES = {
         f"{LIST}/product.odps.yaml", connector(pagination="page", maxPages=5, records="/1~2"))),
     "records at a pointer ending in a bare tilde": ("connectors.records-pointer-invalid", lambda: edited(
         f"{LIST}/product.odps.yaml", connector(records="/result~"))),
+    "set-aside outside governance": ("connectors.set-aside-outside-governance", lambda: _json_fixture("set-aside")),
     "an auth header": ("connectors.auth-unsupported", lambda: edited(
         f"{LIST}/product.odps.yaml", connector(authHeaderEnv="K2_STATION_TOKEN"))),
     "url host not allowed": ("connectors.url-host-not-allowed", lambda: edited(
@@ -190,6 +199,20 @@ def test_the_repository_declares_its_one_kafka_topic_under_market_capture() -> N
     documents[model.DOMAINS] = yaml.safe_dump(domains).encode()
     (f,) = connectors.check(DocumentSet(documents, PROVENANCE), None)
     assert f.code == "connectors.topic-not-owned" and "market.crypto.v3.raw.kraken" in f.message
+
+
+def test_set_aside_is_the_governance_domains_alone_and_fail_anyones() -> None:
+    """B1-J4: the JSON fixture (market-capture) may declare fail, the default, and not set-aside;
+    the repository's two governance telemetry products declare set-aside and pass (the set
+    _json_fixture builds holds them)."""
+    assert run(_json_fixture("fail")) == []
+    (f,) = run(_json_fixture("set-aside"))
+    assert f.path == "contracts/market-capture/kafka-json-fixture/product.odps.yaml" and "market-capture's data stops" in f.message
+    from test_repository_documents import repository_set
+
+    declared = {p.id: p.connector.settings.get("onMalformed") for p in model.load(repository_set()).products if p.connector}
+    assert {k: v for k, v in declared.items() if v} == {
+        "governance.lineage-events": "set-aside", "governance.query-usage": "set-aside"}
 
 
 def test_the_pagination_refusal_says_what_the_contract_cannot_state() -> None:

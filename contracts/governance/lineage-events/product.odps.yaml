@@ -27,8 +27,10 @@ description:
     on the internal network can post to the topic: run_event keeps only events of the vendored
     OpenLineage 2-0-2 RunEvent shape from the platform's two pinned producers, in job namespace k2,
     with job names of the run path's shape and datasets on Trino, and its build warns when bronze
-    holds an event it left out or one identity with two payloads. A row is still a claim about a
-    run, not proof of one: join it to the run records by run id.
+    holds an event it left out or one identity with two payloads; a record that is not a JSON
+    object never reaches bronze (set aside, counted and alerted at the load), so those warnings
+    count JSON objects only. A row is still a claim about a run, not proof of one: join it to the
+    run records by run id.
   usage: >-
     Read governance.lineage_events.run_event, one row per event identity (job_namespace, job_name,
     run_id, event_type, event_time); a task's events join its run records through
@@ -65,6 +67,14 @@ customProperties:
       # twentieth of this bound, and the topic's whole 48 hours (240,000 at that rate) clears in 3
       # runs. One run reads at most 100,000 records, twice (count, then write).
       maxOffsetsPerPartition: 100000
+      # A record that is not one JSON object (a null value, bytes that are not UTF-8, text that is
+      # not JSON, or JSON that is not an object) is set aside, not failed (B1-J4, I-3's note of
+      # 2026-11-30): anything on the internal network can write this topic (Redpanda has no ACLs)
+      # and it keeps 48 hours, so one such record failing the batch would block every later load
+      # until an operator cleared it, and the topic would drop what waited. It is landed, never
+      # staged, named in the batch's passed parses row (audit_checks) and counted in the load's
+      # result (setAside); the run's record task then fails, so AirflowTaskFailed fires.
+      onMalformed: set-aside
   - property: schedule
     value:
       # Hourly at minute 43: three minutes after a five-minute chain start, clear of the hourly
