@@ -128,7 +128,9 @@ fourth a held role with no hand-written read row. A grant of a role the product'
 
 ## Failure modes / incidents
 
-- None yet: no grant has been deployed on the live stack.
+- None yet. Grants this runbook's documents describe are live: `ecb-fx-rates` to `p.analyst-a` since phase
+  002, and `fx-crosses` to `p.analyst-a` from `v3.0.0-alpha.8-rc.2-904066994831` on 2026-11-30, with the
+  ECB's terms recorded on the product first (`fx-crosses` 1.0.1).
 
 ---
 

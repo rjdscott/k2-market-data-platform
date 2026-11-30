@@ -63,6 +63,7 @@ deploy whose environment lacks any of the ten (section 5) rather than fail 21 ro
 | 6 | A deploy that failed verification | <2 min | 16.1 to 19.0 s from the command to the previous release verified (2026-11-27) |
 | 7 | A deploy that was interrupted | <2 min | 9.4 s for the rerun; killed after each of the 13 steps in turn, every rerun converged (2026-11-27) |
 | 8 | The sites failed or are stale | <2 min | the `site` step 16.0 s and 18.6 s (2026-11-27, live, rc.2 and rc.3); a failed site not yet seen |
+| 9 | A release adds a Kafka topic: create it before the deploy | <2 min | not measured; the topic missing after a deploy was healed by one `redpanda-init` run (2026-11-30, live) |
 
 ---
 
@@ -627,6 +628,60 @@ timed; a failed site not yet seen.
 
 ---
 
+## 9. A release adds a Kafka topic
+
+**Symptom**, before a deploy: the release's tag changes `docker/redpanda/init.sh` or a domain's `topics` in
+`contracts/domains.yaml` (a new Kafka product, or phase 006's two governance topics). After a deploy that
+ran without the topic: the new product's `load` fails, a `record` task fails with `lineage of <dag>/<run>
+not delivered (its rows are written)` naming a post that failed (the OpenLineage topic), or
+`query_usage`'s build fails its `usage_events_recent` test (the usage topic, below).
+
+**Detection**, `AirflowTaskFailed` on `<dag>.load` and on `<dag>.record`; `ProductRunFailed_<dag>` for the
+new product. Before the deploy, manual: read the tag's diff of `docker/redpanda/init.sh`.
+
+**Expected behaviour**, **known gap: deploy neither creates nor checks a Kafka topic.** `scripts/deploy.py`
+never runs `redpanda-init`, the one-shot that creates every topic, and that one-shot runs
+`docker/redpanda/init.sh` from the checkout it is started in (`./docker/redpanda:/init:ro` in
+`docker-compose.yml`), not from a release. Compose orders Trino after it (`depends_on: redpanda-init`) only
+on a `docker compose up`; deploy recreates services with `--no-deps`. So the operator creates the topics,
+from the live checkout at the release's tag, **before** `make deploy`. `init.sh` is idempotent: it creates a
+topic only when `rpk topic describe` does not find it, then sets its retention.
+
+What a missing topic costs. Trino's usage listener checks its topic once, at start: started without
+`k2.governance.query-usage`, it records nothing until Trino's next start
+([ADR-064](../adr/ADR-064-query-usage-from-trinos-own-event-listener.md)). A `record` whose post failed
+leaves the event files claimed in the spool and fails as a task; the run's state and its data are
+unchanged, and a later `record` (or the hour's sweep) posts them once the topic exists
+([ADR-065](../adr/ADR-065-lineage-events-from-the-run-path-posted-after-each-run.md)).
+
+**Recovery**
+
+```bash
+# 1. In the live checkout, at the release's tag (the checkout redpanda-init reads), before the deploy:
+docker compose run --rm redpanda-init        # prints "2 governance topics present (...)" since phase 006
+docker exec k2-redpanda rpk topic describe k2.governance.query-usage
+docker exec k2-redpanda rpk topic describe k2.governance.openlineage
+
+# 2. Then the deploy, as section 3.
+make deploy RELEASE=<release id>
+make release-verify
+
+# 3. A deploy that already ran without the topic: step 1 now; the next scheduled runs of the
+#    product's DAG and of every `record` deliver what waited. Usage only: if Trino started before
+#    k2.governance.query-usage existed, its listener stays off until Trino starts again.
+bash scripts/verify/usage-tick.sh --live     # usage-tick: 0 FAIL when a query reaches query_usage
+```
+
+On the live stack, 2026-11-30: the first deploy of phases 006 and 007's data-path batch ran before
+`k2.governance.openlineage` existed; `lineage_events.load` and the `record` task of two products failed
+once; `docker compose run --rm redpanda-init` from the live checkout created the topic and the next runs
+were clean. Step 1's describe lines, step 3's usage-tick and a Trino restart for the listener are written
+from the code and **not yet verified on live**.
+
+**Measured**, not timed: one `redpanda-init` run healed it, 2026-11-30.
+
+---
+
 ## Failure modes / incidents
 
 - **2026-11-27**, rehearsal findings, each fixed before this was written: a release sealed inside the tools
@@ -642,7 +697,12 @@ timed; a failed site not yet seen.
 - **2026-11-27, live**, `release-verify` failed the fence's structure line on a dbt build one-shot
   Airflow had started (`k2-dbt-runner-ecb_fx_rates-1=/`, no compose labels); the fence now admits the
   platform's own labelled one-shots and nothing else (`806e3ed`, section 3).
+- **2026-11-30, live**, the first deploy of phases 006 and 007's data-path batch ran before the topic
+  `k2.governance.openlineage` existed: deploy creates no topic and `redpanda-init` had not been run from the
+  checkout at the release's tag. `lineage_events.load` and the `record` task of two products failed once;
+  `docker compose run --rm redpanda-init` from the live checkout fixed it. Section 9 now says to run it before
+  `make deploy`; deploy still neither creates nor checks a topic.
 
 ---
 
-**Last verified:** 2026-11-29 on the live stack: section 5's missing-secret refusal for a release that adds products, then section 3's deploy after `make password PRINCIPAL=<id> TO_FILE=1` for each (`v3.0.0-alpha.7-rc.1-5b38f8758230`); section 4's new-DAG drain line, the `ProductStale_<dag>` alerts, and the unpause and trigger of each new DAG; `ALLOW_STATEFUL=lakekeeper` (`v3.0.0-alpha.7-rc.2-20fedb508bc5`, `lakekeeper recreated, healthy in 7.3 s`). 2026-11-27, on the live stack: section 3 (rc.2 with `ALLOW_STATEFUL=minio`, rc.3 with a real drain), section 4's `make release-verify`, section 5's missing-secret refusal, section 8's `make site` and the `site` step. On the rehearsal only, branch `step/s19-deploy`: sections 1, 2, 6 and 7, and `make release-status`. Not yet run anywhere live: `remove-<service>`, `ALLOW_RUNNING=1`, the refusals for the env file's mode, `password.db`, the storage-key names and a drain still running, a deploy that rolls itself back with exit 1, an interrupted deploy, `make site-install`.
+**Last verified:** 2026-11-30 on the live stack: section 9's `docker compose run --rm redpanda-init` after a deploy that lacked the topic; `v3.0.0-alpha.8-rc.2-904066994831` and `v3.0.0-alpha.8-rc.3-bc4b050ec46c` deployed with section 3. 2026-11-29 on the live stack: section 5's missing-secret refusal for a release that adds products, then section 3's deploy after `make password PRINCIPAL=<id> TO_FILE=1` for each (`v3.0.0-alpha.7-rc.1-5b38f8758230`); section 4's new-DAG drain line, the `ProductStale_<dag>` alerts, and the unpause and trigger of each new DAG; `ALLOW_STATEFUL=lakekeeper` (`v3.0.0-alpha.7-rc.2-20fedb508bc5`, `lakekeeper recreated, healthy in 7.3 s`). 2026-11-27, on the live stack: section 3 (rc.2 with `ALLOW_STATEFUL=minio`, rc.3 with a real drain), section 4's `make release-verify`, section 5's missing-secret refusal, section 8's `make site` and the `site` step. On the rehearsal only, branch `step/s19-deploy`: sections 1, 2, 6 and 7, and `make release-status`. Not yet run anywhere live: `remove-<service>`, `ALLOW_RUNNING=1`, the refusals for the env file's mode, `password.db`, the storage-key names and a drain still running, a deploy that rolls itself back with exit 1, an interrupted deploy, `make site-install`.
