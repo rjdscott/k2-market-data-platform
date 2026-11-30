@@ -26,8 +26,14 @@ docs/research/2026-11-26-release-spine-spikes.md. In order:
    reconcile: an output whose `main` is not its `audited` tag (an earlier run died) is restored to
    the tag as the builder (no tag: DROP TABLE), `reconciled`; a tag ahead of the run records, which
    only an unfinished run explains (it died between the tag commit and its `audited` row), gets
-   that row; every view is put back to C and the tagged columns; then the catalog drift check,
-   with the run-record comparison, must find nothing in this product's namespaces (Live.drift).
+   that row; every view is put back to C and the tagged columns, and every day slot's view whose
+   tag stands (I-9) to C and its slot's columns, made if missing; then the catalog drift check,
+   with the run-record comparison (each audited tag, each slot tag against the audited records),
+   must find nothing in this product's namespaces (Live.drift). No rollback or reconcile moves a
+   slot. A full refresh of a lost output builds on a new table, which holds no ref of the old one,
+   so its first publish holds that day's slot alone and the other slot views fail closed until
+   their days publish; a full refresh of a standing table (dbt's create-or-replace keeps the table
+   and its history) leaves each older slot on the snapshot it was tested as.
 2. resolve each input's tested snapshot from `t$refs` as svc.runs, the whole set read twice and
    compared (a publish between two reads restarts it, RESOLVE_ATTEMPTS times); a required input
    never tested exits 4. An optional input whose port says whenAbsent empty (or emptyIntoTable)
@@ -43,7 +49,8 @@ docs/research/2026-11-26-release-spine-spikes.md. In order:
    optimize as the builder, under this run's client tag; the one snapshot accepted on top of the
    tested one is that statement's `replace` of it reading as many rows, compaction_guard(); a
    failed optimize publishes the tested snapshot), views narrowed, one compare-and-set tag
-   commit, views widened, `audited` (publish()). A pass with warn-severity test failures
+   commit (with day slots, I-9: the day's slot tag and marker beside `audited`, read back after
+   it), views widened, `audited` (publish()). A pass with warn-severity test failures
    publishes degraded: each `audited` row's detail is {"degraded": true, "warned": [<test
    unique_id>, ...]}, as k2runs.state reads it (warned()); a compaction adds "compacted":
    {"files": [before, after], "deleteFiles": [before, after]} or "compactionSkipped": <why>.
@@ -95,7 +102,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -215,6 +222,7 @@ class Output:
     partitioning: tuple[str, ...] = ()  # the contract's, compiled/lake/contract_schemas.json, as dbt sets it
     sort: tuple[str, ...] = ()
     incremental: bool = False  # its model's config(materialized='incremental'): the only kind compacted
+    slots: tuple[k2.View, ...] = ()  # its day slots' views (I-9, VIEWS' `slots`), slot i at index i; none before I-9
 
 
 @dataclass(frozen=True)
@@ -248,11 +256,13 @@ class Ctx:
 
 def ctx_from(release: str, release_path: Path, product: str, run_id: str, pipeline: dict[str, Any],
              views: list[dict[str, Any]], tables: dict[str, tuple[str, str, str]], schemas: dict[str, Any],
-             incremental: frozenset[str] = frozenset(), full_refresh: bool = False) -> Ctx:
+             incremental: frozenset[str] = frozenset(), full_refresh: bool = False,
+             slots: list[dict[str, Any]] | None = None) -> Ctx:
     """The run's context from the release's compiled pipeline.json, views.json and
     contract_schemas.json; `tables` maps each input's contract id to (input_relation, tested_ref,
     product status), from k2gen's model; `incremental` names the product's tables whose model is
-    incremental."""
+    incremental; `slots`, views.json's day slots (I-9: none in a release compiled before them), each
+    output's ASOF_SLOTS views of its own view or none."""
     if not RELEASE_ID.fullmatch(release) or not PRODUCT_ID.fullmatch(product):
         raise Refused(f"release {release!r} or product {product!r} is not an id")
     m = RUN_ID.fullmatch(run_id)
@@ -279,7 +289,8 @@ def ctx_from(release: str, release_path: Path, product: str, run_id: str, pipeli
         schema = schemas.get(f"{k2.warehouse(domain)}.{ns}.{table}")
         if schema is None:
             raise Refused(f"{product}: output {rel} has no entry in {k2.CONTRACT_SCHEMAS}")
-        outputs.append(Output(rel, view, tuple(schema.get("partitioning", ())), tuple(schema.get("sort", ())), table in incremental))
+        outputs.append(Output(rel, view, tuple(schema.get("partitioning", ())), tuple(schema.get("sort", ())), table in incremental,
+                              slots_of(product, view, slots or [])))
     if not outputs:
         raise Refused(f"{product}: its build names no output")
     inputs = []
@@ -298,6 +309,20 @@ def ctx_from(release: str, release_path: Path, product: str, run_id: str, pipeli
                tuple(outputs), tuple(inputs), datetime.now(timezone.utc), full_refresh)
 
 
+def slots_of(product: str, view: k2.View, slots: list[dict[str, Any]]) -> tuple[k2.View, ...]:
+    """An output's day-slot views from views.json's `slots`, by slot: none, or ASOF_SLOTS of its
+    own view (its base, columns and owner, slot_view_relation's names); anything else refuses."""
+    mine = sorted((s for s in slots if s.get("base") == view.base or s.get("slotOf") == view.relation), key=lambda s: str(s.get("slot")))
+    got = tuple(k2.View(s["relation"], s["base"], tuple(s["columns"]), s["owner"], s["slot"], s["slotOf"]) for s in mine)
+    if got and ([v.slot for v in got] != list(range(k2.ASOF_SLOTS)) or any(
+            (v.relation, v.base, v.columns, v.owner, v.slot_of) != (k2.slot_view_relation(view.relation, v.slot), view.base, view.columns,
+                                                                    view.owner, view.relation) for v in got)):
+        raise Refused(f"{product}: the day slots of {view.relation} in {k2.VIEWS} are not slots 0 to {k2.ASOF_SLOTS - 1} of its own view")
+    for v in got:
+        relation(v.relation)
+    return got
+
+
 def load(release: str, product: str, run_id: str, full_refresh: bool = False) -> Ctx:
     """ctx_from over the release at /k2/releases/<release>."""
     from k2gen import docset
@@ -305,7 +330,8 @@ def load(release: str, product: str, run_id: str, full_refresh: bool = False) ->
         raise Refused(f"release {release!r} or product {product!r} is not an id")
     path = RELEASES / release
     pipeline = json.loads((path / k2.pipeline_path(product)).read_text())
-    views = json.loads((path / k2.VIEWS).read_text())["views"]
+    listed = json.loads((path / k2.VIEWS).read_text())
+    views, slots = listed["views"], listed.get("slots", [])  # a release compiled before I-9 has no slots
     schemas = json.loads((path / k2.CONTRACT_SCHEMAS).read_text())
     m = k2.load(docset.read(path / k2.DOCUMENTS_DIR))
     status = {p.id: p.status for p in m.products}
@@ -313,7 +339,7 @@ def load(release: str, product: str, run_id: str, full_refresh: bool = False) ->
               for p in m.products for t in p.tables if t.build.kind in k2.LAKE_BUILDS}
     incremental = frozenset(t.name for p in m.products if k2.product_id(p.domain, p.name) == product for t in p.tables
                             if t.build.kind == "dbt" and k2.model_config(p.models.get(f"{t.name}.sql", "")).get("materialized") == "incremental")
-    return ctx_from(release, path, product, run_id, pipeline, views, tables, schemas, incremental, full_refresh)
+    return ctx_from(release, path, product, run_id, pipeline, views, tables, schemas, incremental, full_refresh, slots)
 
 
 # ---- the core: decisions from observed state; `io` does every read and write --------------------
@@ -484,6 +510,18 @@ def reconcile(ctx: Ctx, io: Any) -> None:
         if have is None or catalog_drift.tokens(have) != catalog_drift.tokens(want):
             log(f"reconcile {o.view.relation}: the view is put back to the tagged columns")
             io.sql("publisher", lake.view_update(o.view, cols, cols)[1])
+    for o in ctx.outputs:  # the same for each day slot's view whose tag stands (I-9): missing, or narrowed by a dead publish
+        found = slot_refs(o.relation, io.refs("builder", o.relation)) if o.slots else {}
+        for v in o.slots:
+            if (sid := found.get(k2.slot_tag(v.slot))) is None:
+                continue  # no tag: the view, if any, fails closed at its guard; the slot's next publish makes it
+            cols = io.columns(o.relation, sid)
+            if not any(c in cols for c in v.columns):
+                continue  # no view of the contract can read that snapshot: the drift check's to judge
+            have = io.view_sql(v)
+            if have is None or catalog_drift.tokens(have) != catalog_drift.tokens(lake.view_sql(v, list(cols))):
+                log(f"reconcile {v.relation}: {'made' if have is None else 'put back'} over its slot's columns")
+                io.sql("publisher", lake.view_update(v, cols, cols)[1])
     let_through = {line for o in lost for line in lost_lines(ctx, o)}
     differences = [d for d in io.drift()["differences"] if d not in let_through]
     if differences:
@@ -781,15 +819,65 @@ def built_here(rel: str, meta: dict[str, Any], queries: set[str], window: tuple[
         raise Refused(f"{rel}: main was committed at {meta['committed_at']}, outside this dbt build ({window[0]} to {window[1]})")
 
 
-def tag_change(o: Output, tested: int, previous: int | None) -> dict[str, Any]:
+SLOT_MARKER = re.compile(r"(asof_[0-9]+)_([0-9]{8})")  # model.slot_marker's form, as catalog_drift reads it
+
+
+def clock() -> datetime:
+    """The one read of the clock whose UTC date is the day a publish moves (I-9): every output's
+    slot, marker and slot view of the build are that day's, a build across midnight included."""
+    return datetime.now(timezone.utc)
+
+
+def slot_refs(rel: str, refs: dict[str, tuple[str, int]] | None) -> dict[str, int]:
+    """An output's day-slot refs as found (I-9: asof_<i>, asof_<i>_<yyyymmdd>), name to snapshot.
+    Each is a tag or the output refuses: the commit asserts and moves them as tags."""
+    found = {n: r for n, r in (refs or {}).items() if n.startswith("asof_")}
+    if bad := sorted(n for n, (kind, _) in found.items() if kind != "TAG"):
+        raise Refused(f"{rel}: day-slot ref(s) {', '.join(bad)} are not tags")
+    return {n: snap(sid) for n, (_, sid) in found.items()}
+
+
+def day_slot(found: dict[str, int], day: date) -> tuple[int, date, dict[str, int]]:
+    """(slot i of `day`, the day, slot i's refs among those found: its tag and every marker of it)."""
+    i = k2.slot_of(day)
+    tag = k2.slot_tag(i)
+    return i, day, {n: sid for n, sid in found.items() if n == tag or ((m := SLOT_MARKER.fullmatch(n)) is not None and m[1] == tag)}
+
+
+def tag_change(o: Output, tested: int, previous: int | None, slot: tuple[int, date, dict[str, int]] | None = None) -> dict[str, Any]:
     """One output's part of the commit: the tag onto the tested snapshot, only while main is still
-    that snapshot and the tag is still where this run found it (spike g, ADR-061 part 4)."""
+    that snapshot and the tag is still where this run found it (spike g, ADR-061 part 4). With
+    `slot` (day_slot()), the day's slot moves in the same change (I-9): its tag asof_<i> and its
+    marker asof_<i>_<day> onto the tested snapshot, every other marker of the slot removed, each of
+    the slot's refs asserted where this run found it (the tag absent: null), so `audited`, the slot
+    and its marker move together or not at all."""
     _, ns, table = o.relation.split(".")
-    return {"identifier": {"namespace": [ns], "name": table},
-            "requirements": [{"type": "assert-ref-snapshot-id", "ref": "main", "snapshot-id": snap(tested)},
-                             {"type": "assert-ref-snapshot-id", "ref": k2.AUDITED_TAG,
-                              "snapshot-id": None if previous is None else snap(previous)}],
-            "updates": [{"action": "set-snapshot-ref", "ref-name": k2.AUDITED_TAG, "type": "tag", "snapshot-id": snap(tested)}]}
+    change = {"identifier": {"namespace": [ns], "name": table},
+              "requirements": [{"type": "assert-ref-snapshot-id", "ref": "main", "snapshot-id": snap(tested)},
+                               {"type": "assert-ref-snapshot-id", "ref": k2.AUDITED_TAG,
+                                "snapshot-id": None if previous is None else snap(previous)}],
+              "updates": [{"action": "set-snapshot-ref", "ref-name": k2.AUDITED_TAG, "type": "tag", "snapshot-id": snap(tested)}]}
+    if slot is not None:
+        i, day, found = slot
+        tag, marker = k2.slot_tag(i), k2.slot_marker(i, day)
+        change["requirements"] += [{"type": "assert-ref-snapshot-id", "ref": tag, "snapshot-id": found.get(tag)},
+                                   *({"type": "assert-ref-snapshot-id", "ref": n, "snapshot-id": snap(sid)}
+                                     for n, sid in sorted(found.items()) if n != tag)]
+        change["updates"] += [{"action": "set-snapshot-ref", "ref-name": n, "type": "tag", "snapshot-id": snap(tested)} for n in (tag, marker)]
+        change["updates"] += [{"action": "remove-snapshot-ref", "ref-name": n} for n in sorted(found) if n not in (tag, marker)]
+    return change
+
+
+def slot_moved(io: Any, o: Output, tested: int, slot: tuple[int, date, dict[str, int]]) -> str | None:
+    """After the commit, what is wrong with the output's refs, read back as the builder: `audited`,
+    the slot's tag and its day's marker each a tag on the tested snapshot and no other marker of the
+    slot; None when nothing is."""
+    i, day, _ = slot
+    tag, marker = k2.slot_tag(i), k2.slot_marker(i, day)
+    refs = io.refs("builder", o.relation) or {}
+    wrong = [f"{n} {refs.get(n)}" for n in (k2.AUDITED_TAG, tag, marker) if refs.get(n) != ("TAG", tested)]
+    wrong += [f"{n} left" for n in sorted(refs) if (m := SLOT_MARKER.fullmatch(n)) is not None and m[1] == tag and n != marker]
+    return f"{o.relation}: after the commit {', '.join(wrong)}, not the tested snapshot {tested} alone" if wrong else None
 
 
 def needs_compaction(files: dict[str, int]) -> str | None:
@@ -871,6 +959,20 @@ def compact(io: Any, o: Output, tested: int, client: str) -> tuple[int, dict[str
     return main, {"compacted": done}
 
 
+def view_steps(view: k2.View, old: dict[str, str] | None, new: dict[str, str], deliberate: list[str]) -> tuple[str | None, str | None]:
+    """A view's two statements around the tag commit (lake.view_update), `old` the columns of the
+    snapshot its tag held (None: none, the view made after the commit), `new` the tested one's."""
+    if old == new:
+        return None, None  # the view reads its tag by name: moving the tag is the publish
+    try:
+        return lake.view_update(view, old, new)
+    except lake.NoCommonColumns:
+        # The deliberate path (lake.NoCommonColumns): no view is valid on both snapshots, so
+        # readers' view fails from the commit to the widen, closed, and the run pages.
+        deliberate.append(view.relation)
+        return None, lake.create_view(view, list(new))
+
+
 def publish(ctx: Ctx, io: Any, before: dict[str, dict[str, Any]], invocation: str | None,
             queries: set[str], window: tuple[datetime, datetime], warns: list[str] | None = None,
             xcom: dict[str, Any] | None = None, client: str | None = None) -> int:
@@ -888,7 +990,9 @@ def publish(ctx: Ctx, io: Any, before: dict[str, dict[str, Any]], invocation: st
     (b): before the commit each view is narrowed to C and old and new (valid on both snapshots),
     and widened to C and new only after it. A crash between any two statements leaves narrowed
     views over the old tag, or narrowed or widened views over the new tested one; the next
-    reconcile finishes from what the tag holds. Never widen before the commit."""
+    reconcile finishes from what the tag holds. Never widen before the commit. An output with day
+    slots holds the same for the day's slot view over its slot's tag (I-9), which moves in the
+    same commit."""
     tested: dict[str, int] = {}
     steps: dict[str, tuple[str | None, str | None]] = {}
     deliberate = []
@@ -904,20 +1008,17 @@ def publish(ctx: Ctx, io: Any, before: dict[str, dict[str, Any]], invocation: st
     compaction: dict[str, dict[str, Any]] = {}
     for o in ctx.outputs:  # after every output's checks: none is compacted for a build refused anyway
         tested[o.relation], compaction[o.relation] = compact(io, o, tested[o.relation], client) if client else (tested[o.relation], {})
+    day = clock().date() if any(o.slots for o in ctx.outputs) else None  # I-9: one read, before anything moves
+    slots = {o.relation: day_slot(before[o.relation]["asof"], day) for o in ctx.outputs if o.slots and day is not None}
     for o in ctx.outputs:
         tag = before[o.relation]["tag"]
         old = io.columns(o.relation, tag) if tag is not None else None
         new = io.columns(o.relation, tested[o.relation])  # a compaction changes no column: the tested snapshot's
-        if old == new:
-            steps[o.relation] = (None, None)  # the view reads the tag by name: moving it is the publish
-            continue
-        try:
-            steps[o.relation] = lake.view_update(o.view, old, new)
-        except lake.NoCommonColumns:
-            # The deliberate path (lake.NoCommonColumns): no view is valid on both snapshots, so
-            # readers' view fails from the commit to the widen, closed, and the run pages.
-            deliberate.append(o.view.relation)
-            steps[o.relation] = (None, lake.create_view(o.view, list(new)))
+        steps[o.relation] = view_steps(o.view, old, new, deliberate)
+        if o.relation in slots:  # the day's slot view, as the reader view (I-9, ADR-061 part 5); the other seven untouched
+            i, _, found = slots[o.relation]
+            held = found.get(k2.slot_tag(i))
+            steps[o.slots[i].relation] = view_steps(o.slots[i], io.columns(o.relation, held) if held is not None else None, new, deliberate)
     for narrow, _ in steps.values():
         if narrow:
             io.sql("publisher", narrow)
@@ -927,7 +1028,7 @@ def publish(ctx: Ctx, io: Any, before: dict[str, dict[str, Any]], invocation: st
         # wrong row). The catalog has no commit across a view and a table, so the commit waits
         # until such a query has loaded its base (ADR-061 Outcome, 2026-11-28).
         time.sleep(VIEW_SETTLE_S)
-    changes = [tag_change(o, tested[o.relation], before[o.relation]["tag"]) for o in ctx.outputs]
+    changes = [tag_change(o, tested[o.relation], before[o.relation]["tag"], slots.get(o.relation)) for o in ctx.outputs]
     try:
         status = io.commit(ctx.warehouse, changes)
     except catalog_drift.Unreachable as e:
@@ -936,6 +1037,11 @@ def publish(ctx: Ctx, io: Any, before: dict[str, dict[str, Any]], invocation: st
     if status not in (200, 204):
         log(f"tag commit: HTTP {status}{' (a stale expectation: the tag or main moved)' if status == 409 else ''}; "
             "nothing moved, views stay narrowed")
+        return 3
+    if wrong := [w for o in ctx.outputs if o.relation in slots and (w := slot_moved(io, o, tested[o.relation], slots[o.relation]))]:
+        for line in wrong:
+            log(line)
+        log("tag commit: the catalog answered but its refs are not the commit's; views stay narrowed, the next reconcile decides")
         return 3
     for _, widen in steps.values():
         if widen:
@@ -979,8 +1085,10 @@ def run(ctx: Ctx, io: Any, xcom: dict[str, Any] | None = None) -> tuple[int, lis
     try:
         before = {}
         for o in ctx.outputs:
-            main, tag = heads(io, o.relation)
-            before[o.relation] = {"main": main, "tag": tag, "ids": io.snapshots(o.relation) if main is not None else set()}
+            refs = io.refs("builder", o.relation)  # heads(): the one read, which holds the slots' refs too (I-9)
+            main, tag = ref_id(refs, "main", "BRANCH"), ref_id(refs, k2.AUDITED_TAG, "TAG")
+            before[o.relation] = {"main": main, "tag": tag, "ids": io.snapshots(o.relation) if main is not None else set(),
+                                  **({"asof": slot_refs(o.relation, refs)} if o.slots else {})}
         listed = [{"contractId": i.contract, "relation": i.relation, "snapshot": inputs[i.contract], "state": i.state,
                    "lagMinutes": lag(ctx.started_at, None if inputs[i.contract] is None else io.committed(i.relation, inputs[i.contract]))}
                   for i in ctx.inputs]
@@ -1226,8 +1334,12 @@ class Live:
         release-verify, which checks the whole release."""
         runs = self.conn("runs")
         own = {(self.ctx.warehouse, rel.split(".")[1]) for o in self.ctx.outputs for rel in (o.relation, o.view.relation)}
+        # Each day slot's tag held to the audited records too (I-9; without it a SKIP line): by the release's
+        # own client, which one compiled before I-9 lacks, as it lacks slots.
+        snapshots = getattr(self.k2runs, "audited_snapshots", None)
         found: dict[str, list[str]] = catalog_drift.drift(self.uri, catalog_drift.expected(self.ctx.release_path),
-                                                          newest_audited=lambda t: self.k2runs.newest_audited(runs, t), only=own)
+                                                          newest_audited=lambda t: self.k2runs.newest_audited(runs, t), only=own,
+                                                          **({"audited_snapshots": lambda t: snapshots(runs, t)} if snapshots else {}))
         return found
 
 

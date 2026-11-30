@@ -56,6 +56,16 @@ parser tests (domains/market-capture/tests/):
 
   domains/market-capture/tests/fixtures/asset-pairs-synthetic.json
 
+Hand-written synthetic usage files, invented times and the fixture set's
+made-up product ids, no query and no principal of any stack, for the
+retirement rule's tests (platform/k2gen/tests/test_checks_versions.py, I-7):
+
+  platform/k2gen/tests/fixtures/v2/bad/versions/retired-before-sunset/usage.json
+  platform/k2gen/tests/fixtures/v2/bad/versions/retired-while-input/usage.json
+  platform/k2gen/tests/fixtures/v2/bad/versions/retired-while-queried/usage.json
+  platform/k2gen/tests/fixtures/v2/bad/versions/retired-with-readers/usage.json
+  platform/k2gen/tests/fixtures/v2/bad/versions/usage-history-short/usage.json
+
 The platform's own measurements, no venue data: recovery times written by
 `make chaos` (scripts/chaos/):
 

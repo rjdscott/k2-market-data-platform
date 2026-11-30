@@ -903,6 +903,29 @@ def test_the_drift_cli_holds_each_tag_to_the_run_records_with_runs(monkeypatch, 
     assert cd.main(["--release", str(tmp_path)]) == 0 and seen == {"n": None, "s": None}
 
 
+
+def test_the_restores_drift_holds_each_audited_and_day_slot_tag_to_the_run_records(monkeypatch, tmp_path):
+    # Without audited_snapshots every day slot's tag (I-9) is a SKIP line, never held to its records.
+    seen = {}
+    monkeypatch.setattr(r.cd, "expected", lambda release: {"release": release})
+    monkeypatch.setattr(r.cd, "runs_readers", lambda password_file, ca: {"newest_audited": "newest", "audited_snapshots": "every"}
+                        if (password_file, ca) == (r.MOUNT["runs"], r.MOUNT["ca"]) else {})
+    monkeypatch.setattr(r.cd, "drift", lambda uri, want, newest_audited=None, audited_snapshots=None, **kw:
+                        seen.update(n=newest_audited, s=audited_snapshots) or {"differences": [], "pending": [], "skipped": [], "left": []})
+    out = r.run_drift(argparse.Namespace(release=str(tmp_path), recreated="[]"))
+    assert seen == {"n": "newest", "s": "every"} and out["bad"] == []
+
+
+def test_a_restore_keeps_a_day_slot_only_on_the_snapshot_it_holds_whole():
+    # A dbt output restored (mode restore) holds its ref's snapshot whole, audited's: the day's slot, on the same
+    # snapshot, stays with its marker; an older slot's tag and marker go together, as any ref at a snapshot not whole.
+    # A table recreated (mode rebuild) is a new table with no ref at all; its slot views fail closed until it publishes.
+    refs = {"main": 3, "audited": 3, "asof_3": 3, "asof_3_20261130": 3, "asof_2": 1, "asof_2_20261129": 1}
+    meta = {"refs": {k: {"snapshot-id": v} for k, v in refs.items()}, "snapshots": [{"snapshot-id": s} for s in (1, 2, 3)]}
+    gone, drop, stay = r.history_plan(meta, lambda sid: sid == 3, "audited")
+    assert (gone, drop, stay) == ([1, 2], ["asof_2", "asof_2_20261129"], [])
+
+
 # ---- R1: the drill checks everything before it damages anything -----------------------------------------
 
 DRILL_CHECK = {"problems": [], "changes": {}, "refs_lost": ["k2.ecb_fx_rates.bronze_daily@audit"], "stale": [],
