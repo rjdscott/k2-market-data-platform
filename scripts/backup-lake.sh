@@ -12,7 +12,9 @@
 #                                      # that one database's dump alone (deploy, before a migration)
 #
 # The live release is the one pointers/trino names under ${K2_RELEASES} (default
-# ~/k2-releases), read once. The copy runs in a throwaway container of that release's
+# ~/k2-releases), read once. The stack is the one whose containers are
+# $K2_MINIO_CONTAINER and $K2_PG_CONTAINER (default k2-minio and k2-prefect-db, the live
+# ones): `make demo-reset PROJECT=` names a rehearsal's (scripts/demo.py). The copy runs in a throwaway container of that release's
 # tools image, as this user, on the catalog's network (no host port), with the backup
 # storage key K2_BACKUP_S3_* (read-only on the lake, write nowhere in it), the releases
 # root and scripts/ read-only, and $K2_BACKUP_DIR the one writable mount. Each run is
@@ -34,7 +36,11 @@ die() { ERR=$*; echo "backup-lake: FAIL: $*" >&2; exit 1; }
 ERR=""
 
 # A database's dump, gzipped, to .partial and kept only when pg_dump finished.
-PG=k2-prefect-db  # the Postgres container; --dump names another (a deploy's own project)
+PG=${K2_PG_CONTAINER:-k2-prefect-db}  # the Postgres container; --dump names another (a deploy's own project)
+MINIO_CONTAINER=${K2_MINIO_CONTAINER:-k2-minio}
+for c in "$PG" "$MINIO_CONTAINER"; do
+  [[ $c =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo "backup-lake: FAIL: $c is not a container name" >&2; exit 2; }
+done
 dump() {  # dump <database> <file>
   docker exec "$PG" sh -c 'pg_dump -U "$POSTGRES_USER" -d "$1"' sh "$1" | gzip > "$2.partial" ||
     die "pg_dump of database $1 failed"
@@ -174,8 +180,8 @@ fi
 # environment variables, by name, never as an argument.
 image=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["images"]["tools"])' "$RELEASES/$id/manifest.json") ||
   die "the release $id names no tools image"
-net=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' k2-minio 2>/dev/null) ||
-  die "k2-minio is not running"
+net=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$MINIO_CONTAINER" 2>/dev/null) ||
+  die "$MINIO_CONTAINER is not running"
 cat_net=$(grep -o '[^ ]*_k2-catalog' <<<"$net" || true)
 net=${cat_net:-${net%% *}}
 K2_BACKUP_S3_ACCESS_KEY=$(env_var K2_BACKUP_S3_ACCESS_KEY)
