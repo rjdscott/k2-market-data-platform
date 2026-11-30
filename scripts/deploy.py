@@ -41,7 +41,8 @@ first failure:
                  DAG whose product is held (k2runs.held as svc.platform, under the release that runs
                  then; unread holds, or no scheduler, keep them all paused: exit 4). A DAG new in the release is never paused or
                  unpaused by deploy: Airflow creates it at its first parse after the swap
- 4 ddl           the one-shots the plan names (lake-init reads the target's storage plan), the storage plan's missing namespaces, and each table of
+ 4 ddl           the one-shots the plan names (lake-init reads the target's storage plan; also, its per-domain
+                 part alone, when the release names a warehouse the live one does not: new_warehouses), the storage plan's missing namespaces, and each table of
                  needs.ddl compared with the catalog: missing is queued, equal is satisfied, different
                  is refused (never an alter or a drop); Spark's tables created now if Spark runs
  5 views-narrow  before any rule can change, each reader view whose contract columns or SQL change loses
@@ -469,6 +470,7 @@ class Plan:
     skipped: list[str]
     create: list[tuple[str, str, str]] = field(default_factory=list)  # (table, engine, DDL) still to create
     remove: list[str] = field(default_factory=list)  # running, and moved out of the default set by the target
+    lake_init_scope: str = "all"  # lake-init's K2_LAKE_INIT_SCOPE at ddl: "domains" when only new_warehouses runs it
 
 
 def files_of(rel: Release) -> dict[str, bytes]:
@@ -929,6 +931,43 @@ def dropped_storage(ctx: Ctx, old: Release | None, new: Release) -> list[str]:
     return held
 
 
+def warehouses(rel: Release | None) -> set[str]:
+    """The warehouses a release's storage plan names: `k2` and one per data domain of contracts/domains.yaml
+    as compiled (ADR-044), exactly what lake-init makes from it (K2_STORAGE_PLAN)."""
+    if rel is None or model.STORAGE_PLAN not in rel.manifest.files:
+        return set()
+    return {w["name"] for w in json.loads((rel.root / model.STORAGE_PLAN).read_bytes())["warehouses"]}
+
+
+def new_warehouses(p: Plan) -> list[str]:
+    """B1-N1, at preflight: a release naming a warehouse the live release does not (a data domain new in it)
+    runs lake-init at its ddl step, before the namespaces go into the warehouse, in its per-domain scope
+    (K2_LAKE_INIT_SCOPE=domains, docker/lake/init-lake.sh): the warehouses made or skipped and each engine's
+    policy rendered with them, no engine secret set and no policy attached. Its lines for the plan.
+
+    Nothing to do from no live release, or when the plan runs lake-init whole already (its compose
+    definition or image changed). Refused, before anything moves: a release that also drops a warehouse
+    (lake-init renders each policy from the target's warehouses, so it would take the dropped one's prefix
+    from the engines before the swap, and a rollback, which runs no one-shot, would leave the live release
+    unable to read it: deploy the drop and the addition as two releases); and one whose compose has no
+    lake-init running its own script. A rerun after a kill plans the same from the same live release, and
+    lake-init's every step is idempotent, so a second run adds nothing."""
+    live = p.sources[0]
+    added = sorted(warehouses(p.target) - warehouses(live)) if live else []
+    if not added or "lake-init" in p.oneshots:
+        return []
+    if dropped := sorted(warehouses(live) - warehouses(p.target)):
+        raise Refused(f"the release adds warehouse(s) {', '.join(added)} and drops {', '.join(dropped)}: lake-init would "
+                      "narrow the engines' policies before the swap, past what a rollback restores; deploy the drop and "
+                      "the addition as two releases")
+    if "lake-init" not in services(p.target) or LAKE_INIT not in p.target.manifest.files:
+        raise Refused(f"the release adds warehouse(s) {', '.join(added)}, which only lake-init makes, and its compose has "
+                      f"no lake-init service running the release's own {LAKE_INIT}")
+    p.oneshots.append("lake-init")
+    p.lake_init_scope = "domains"
+    return [f"lake-init at ddl, its per-domain part: the release adds warehouse(s) {', '.join(added)}"]
+
+
 def secrets_health(ctx: Ctx) -> None:
     """Before anything touches the stack: the .env file's mode (scripts/check-env.py --mode-only) and every
     password.db line well formed and known (`make principals-status`, exit 1 on a malformed or stale one)."""
@@ -957,6 +996,8 @@ def preflight(ctx: Ctx, p: Plan) -> None:
     if held := dropped_storage(ctx, p.sources[0], p.target):
         raise Refused(f"the release's backup set drops {'; '.join(held)}, which storage still holds; "
                       "copy and drop it first with `make drop TARGET=...` (docs/runbooks/drop-and-rebuild.md)")
+    for line in new_warehouses(p):
+        ctx.say(f"  {line}")
     run(*compose(ctx, p.target, "config", "-q"), env=compose_env(ctx))
     for line in release_suite(ctx, p.target):
         ctx.say(f"  {line}")
@@ -1792,7 +1833,8 @@ def ddl(ctx: Ctx, p: Plan) -> list[str]:
     # which still names the previous release, or nothing yet.
     for s in p.oneshots:  # a fresh container each time, so an old exit is never read as this run's
         run(*compose(ctx, p.target, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--force-recreate", s),
-            env={**compose_env(ctx), "K2_STORAGE_PLAN": plan, "K2_LAKE_INIT_RELEASE": p.target.id})
+            env={**compose_env(ctx), "K2_STORAGE_PLAN": plan, "K2_LAKE_INIT_RELEASE": p.target.id,
+                 "K2_LAKE_INIT_SCOPE": p.lake_init_scope})
         out.append(f"one-shot {s} exited 0 in {wait_service(ctx, s, True):.1f} s")
     out += tools(ctx, p.target, "namespaces", CATALOG_URI, plan).splitlines() or ["every namespace exists"]
     return out + compare_ddl(ctx, p) + create_tables(ctx, p, late=False)

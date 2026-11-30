@@ -390,3 +390,59 @@ def test_no_secret_on_a_command_line_or_in_the_output(tmp_path: Path) -> None:
     assert all(ROOT_PASSWORD in c["body"] for c in calls if c["tool"] == "curl" and c["method"] == "POST" and "warehouse" in c["url"])
     assert sorted(c["stdin"].strip() for c in calls if c["tool"] == "mc" and c["argv"][:3] == ["admin", "user", "add"]) == \
         sorted(v for k, v in keys().items() if k.endswith("_SECRET_KEY"))
+
+
+# --- the per-domain scope: deploy's run for a release that adds a data domain ------------------------
+
+def with_domain(name: str) -> str:
+    plan = json.loads(PLAN.read_text())
+    plan["warehouses"].append({"name": name, "remoteSigningEnabled": False, "namespaces": ["ns"]})
+    return json.dumps(plan)
+
+
+def strip(doc: object, name: str) -> object:
+    """`doc` without each string naming warehouse/<name>/."""
+    if isinstance(doc, dict):
+        return {k: strip(v, name) for k, v in doc.items()}
+    if isinstance(doc, list):
+        return [strip(v, name) for v in doc if not (isinstance(v, str) and f"warehouse/{name}/" in v)]
+    return doc
+
+
+def test_the_domains_scope_on_a_live_lake_adds_the_warehouse_and_its_prefix_and_touches_no_user(tmp_path: Path) -> None:
+    done, _, before = run(tmp_path, PLAN.read_text())   # the live lake, made by a whole run
+    assert done.returncode == 0, done.stderr
+    # a rotation not applied yet: .env holds a secret MinIO does not; the per-domain run must not apply it
+    env = {**keys(K2_TRINO_S3_SECRET_KEY="trino-rotated-0123456789"), "K2_LAKE_INIT_SCOPE": "domains"}
+    done, calls, after = run(tmp_path, with_domain("field_ops"), env=env, fresh=False)
+    assert done.returncode == 0, done.stderr
+    assert creates(calls) == ["field_ops"] and updates(calls) == []
+    assert after["users"] == before["users"]   # no secret set, no policy attached
+    assert not [c for c in calls if c["tool"] == "mc" and c["argv"][:2] == ["admin", "user"]]
+    assert not [c for c in calls if c["tool"] == "mc" and c["argv"][:3] == ["admin", "policy", "attach"]]
+    assert not [c for c in calls if c["tool"] == "curl" and c["method"] not in ("GET", "POST")]
+    # each policy is what it was but for the new warehouse's strings, one beside each string of a domain's
+    new = "k2-lake/warehouse/field_ops/ns/t/data/f.parquet"
+    assert sorted(after["policies"]) == sorted(before["policies"])
+    for name, doc in after["policies"].items():
+        assert strip(doc, "field_ops") == before["policies"][name], name
+        assert json.dumps(doc).count("warehouse/field_ops/*") == json.dumps(doc).count("warehouse/sensor_net/*"), name
+    # granted only where a domain warehouse is: never Spark's (k2 alone), never fetch, which has no user
+    assert json.dumps(after["policies"]["k2-spark"]) == json.dumps(before["policies"]["k2-spark"])
+    assert allows(after["policies"]["k2-trino"], "s3:PutObject", new) and not allows(after["policies"]["k2-spark"], "s3:GetObject", new)
+    assert "scope domains: their policies only, no user changed" in done.stdout
+
+
+def test_a_whole_run_after_the_domains_one_still_applies_a_rotation(tmp_path: Path) -> None:
+    done, _, _ = run(tmp_path, PLAN.read_text())
+    assert done.returncode == 0, done.stderr
+    rotated = keys(K2_TRINO_S3_SECRET_KEY="trino-rotated-0123456789")
+    done, _, mid = run(tmp_path, with_domain("field_ops"), env={**rotated, "K2_LAKE_INIT_SCOPE": "domains"}, fresh=False)
+    assert done.returncode == 0 and mid["users"]["k2-trino-key"]["secret"] == "trino-secret-0123456789"
+    done, _, after = run(tmp_path, with_domain("field_ops"), env=rotated, fresh=False)   # make lake-init: all
+    assert done.returncode == 0 and after["users"]["k2-trino-key"]["secret"] == "trino-rotated-0123456789"
+
+
+def test_an_unknown_scope_is_refused_before_anything_changes(tmp_path: Path) -> None:
+    done, calls, _ = run(tmp_path, PLAN.read_text(), env={**keys(), "K2_LAKE_INIT_SCOPE": "users"})
+    assert done.returncode == 1 and "K2_LAKE_INIT_SCOPE is 'users'" in done.stderr and mutations(calls) == []
