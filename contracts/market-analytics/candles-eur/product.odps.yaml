@@ -1,0 +1,113 @@
+# The daily candle valued in euros (plan 005), across three domains: candles.ohlcv_1d, the security
+# master's instrument as at each candle's window_end (valid time) and its quote asset's kind, and
+# the ECB's euro rates, the newest one published by window_end (knowledge time), each an input
+# port read through k2_input at its tested snapshot. The currency master is not read: it is the
+# dictionary the asset table and the ECB product both point at, held by their own relationship
+# tests. Kraken-derived, so owner-only until the venue's terms are recorded (grants.yaml).
+apiVersion: v1.1.0
+kind: DataProduct
+id: market-analytics.candles-eur
+name: candles-eur
+version: 1.0.0
+status: active
+domain: market-analytics
+type: consumerAligned
+description:
+  purpose: >-
+    One row per venue, instrument and UTC day holding a trade: the day's open, high, low and close
+    in euros, each the candle's price in its quote currency divided by the ECB's reference rate of
+    that currency: the newest fixing published by the end of the day, publication taken as 16:00
+    Frankfurt time on the fixing's day (the ECB product's convention, not when the platform landed
+    the file), and six days old at most.
+  limitations: >-
+    A value in euros only where the quote asset is a currency the ECB fixes or the euro itself: a
+    stablecoin or crypto quote has no currency, so its row is rate_missing rather than priced as
+    if a stablecoin were a dollar. The rate is a reference fixing published once a TARGET day, not
+    a market rate at the close: a candle uses the newest fixing published by its window_end, so a
+    weekend's candles use Friday's. A build rewrites the seven days to the older of the candles'
+    newest day and this table's, every candle not yet here and every rate_missing row of a
+    currency: a valued candle before those days keeps the instrument and rate it was built with, so
+    one valued on an older fixing while newer ones were late keeps it (its rate_date says which)
+    until make rebuild runs on the chain. Kraken only, as candles is; its terms of reuse are not
+    yet recorded, so the product stays owner-only. The rates
+    are the ECB's (Source: European Central Bank), used under their terms: the euro values are this
+    product's computation from them, not ECB data.
+  usage: >-
+    Read market_analytics.candles_eur.ohlcv_1d_eur, keyed by (venue, instrument_id, window_start)
+    as candles.ohlcv_1d is, and filter rate_missing false for the rows valued in euros. rate_date
+    and eur_rate name the fixing used; join fx_reference.ecb_fx_rates.gold_eur_rates_daily on
+    (rate_date, currency = quote_currency) for whether it was carried. A delayed_reader sees a
+    candle once its window_end is at least 20 minutes old.
+team:
+  name: analytics-team
+inputPorts:
+  # I-4: every port optional, so a paused input makes the product partial rather than failed. Only
+  # the ECB rates are read empty when absent; the candles and the security master are read at
+  # their last audited snapshot, since zero rows of them would leave nothing to value.
+  - name: ohlcv_1d
+    version: 1.0.1
+    contractId: market-analytics.candles.ohlcv_1d
+    customProperties:
+      - property: required
+        value: false
+      - property: whenAbsent
+        value: fail  # never audited: no build; paused: read at its last audited snapshot
+      - property: maxLagMinutes
+        value: 15  # three of the candles' five-minute runs
+  - name: instrument
+    version: 1.0.0
+    contractId: reference-data.security-master.instrument
+    customProperties:
+      - property: required
+        value: false
+      - property: whenAbsent
+        value: fail  # zero instruments would make every row rate_missing
+      - property: maxLagMinutes
+        value: null  # no bound until the security master's measured run lags (its run records) set one
+  - name: asset
+    version: 1.1.0
+    contractId: reference-data.security-master.asset
+    customProperties:
+      - property: required
+        value: false
+      - property: whenAbsent
+        value: fail  # zero assets would make every row rate_missing
+      - property: maxLagMinutes
+        value: null  # as instrument: built by the same product's runs
+  - name: gold_eur_rates_daily
+    version: 1.1.0
+    contractId: fx-reference.ecb-fx-rates.gold_eur_rates_daily
+    customProperties:
+      - property: required
+        value: false
+      - property: whenAbsent
+        # I-4: ohlcv_1d_eur is incremental, so zero rates rewrite the last seven days rate_missing
+        # (a euro quote still valued) and keep the rest; the run records the input with a null
+        # snapshot and the product shows partial. The first build with the rates back values every
+        # row of a currency left rate_missing, however far the seven days have moved since.
+        value: empty
+      - property: maxLagMinutes
+        # Five days: the ECB publishes nothing from Thursday's fixing to Tuesday's over Easter (Good
+        # Friday, the weekend, Easter Monday), the longest TARGET closure, and an unchanged file
+        # lands nothing, so the rates' audited commit ages by up to that much while current.
+        value: 7200
+outputPorts:
+  - name: ohlcv_1d_eur
+    version: 1.0.0
+    contractId: market-analytics.candles-eur.ohlcv_1d_eur
+    inputContracts:
+      - id: market-analytics.candles.ohlcv_1d
+        version: 1.0.1
+      - id: reference-data.security-master.instrument
+        version: 1.0.0
+      - id: reference-data.security-master.asset
+        version: 1.1.0
+      - id: fx-reference.ecb-fx-rates.gold_eur_rates_daily
+        version: 1.1.0
+customProperties:
+  - property: schedule
+    value:
+      # Daily at 00:40 UTC: the previous day's candle has had eight candles runs past its
+      # window_end, and its fixing (16:00 Frankfurt time) is published. No timeout yet: set from
+      # this product's first measured runs.
+      cron: "40 0 * * *"

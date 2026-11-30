@@ -516,8 +516,12 @@ read-only whole, svc.platform's included, for the live rows; those rows log in a
 a deploy whose live suite runs needs the file, though its preflight does not ask for it (deploy
 writes no hold). The run record's rules are unchanged.
 
-**Backup and retention.** In the backup set as `restore` at `main`, and in `retention.json` at the
-run records' 7 days of snapshots; no row is ever expired.
+**Backup and retention.** In the backup set as `restore` at `main`, and in `retention.json` at 0
+days of snapshots (2026-11-29; until then the floor's 7, and nothing expired them): every hour
+`governance.quality-results`' maintain, its pipeline listing both tables as `maintain.platform`,
+expires them down to `maintain.IN_FLIGHT`, an hour, since nothing reads a past snapshot of either and
+their list, about 300 commits an hour, is what Lakekeeper loads on every load and commit. No row is
+ever expired.
 
 **The client** (`platform/runs/k2runs.py`, as svc.runs): `hold(conn, product, reason, by,
 kind="operator")` inserts the hold row only while no hold of that kind is open (one statement,
@@ -810,3 +814,40 @@ three domains shaped as `candles-eur`, laid over the repository's documents: `k2
 it, fails it with `access.inherit-delay` when its `delayed_reader` delay is 10 minutes over
 candles' 20, and with `access.inherit-role` when it also reads `security-master.asset`, which
 offers no role (`tests/test_checks_access.py`, `test_the_enriched_fixture_*`).
+
+2026-11-29, three sentences above overtaken by the build (an amendment, appended; the text above
+stays as frozen):
+
+- **The catalog document.** "`asOfColumn` is not in it yet" no longer holds for `joinKeys`: since
+  W3-8 (`f3a2520`) each key carries `asOfColumn` beside `asOf` (`dependentRequired` in
+  `catalog-product.schema.json`, so never one without the mode) and `product`, the target's product
+  id, absent in a release compiled before phase 005. A column's `references` still carry
+  `relation`, `column` and `asOf` alone. The page's "Joinable to" reads `joinKeys`
+  (`platform/catalog-site/k2site.py`, `_sec_joinable`).
+- **The enriched fixture's role finding.** `security-master.asset` offers `full_reader` since
+  2026-11-28, so reading it is no longer a finding: `test_the_enriched_fixture_over_an_input_offering_no_role_fails`
+  removes asset's `roles` first, and then finds `access.inherit-role` for both roles on the fixture
+  and on `candles-eur` itself, which reads asset too.
+- **A daily fixing read as a history** (the section above, step W3-6): `candles-eur` maps
+  `valid_from` and `recorded_at` only, since it reads the rates by known time alone; `valid_to` is
+  `rate_as_of.sql`'s, which tests both modes. A row the ECB product no longer carries (rate null,
+  no `rate_available_at`) is recorded at 16:00 Frankfurt time of its `rate_date`, so the currency
+  is `rate_missing` from then on (`contracts/market-analytics/candles-eur/models/ohlcv_1d_eur.sql`).
+
+The relationship rule stands as frozen: a target is a declared input port of the referring product
+(`docs.foreign-key-not-read`).
+
+2026-11-29, the delay and row scope carriers (finding A-H1 of the phase 005 review, `991467b`;
+appended): "the `access.inherit-*` rules are unchanged" above no longer holds for two of them. A
+column derived from the input's delay or scope column no longer carries its policy: a window's start
+derives from its trades as its end does, and a delay on the start shows a day's candle while its trades
+are seconds old. `access.inherit-delay` and `access.inherit-row-scope` now accept the input's column
+passed through (one `transformSourceObjects` entry, of its own name, followed through the product's own
+tables, no `transformLogic` or `transformDescription`), and `access.inherit-delay` also a column of a
+dbt table declaring `neverEarlierThan: {input: <contract id>.<column>, latest: <column>}`, additive in
+`k2-v2.schema.json#/$defs/columnProperty`: `model.never_earlier_proof` compiles it into a sql quality
+rule, emitted as a `k2_quality` test of the column at or after `latest` on every row, which fails the
+build before publish (`docs.column-unknown` for a `latest` that is no column, `docs.quality-unsupported`
+on a table dbt does not build). A row scope has no proof, so only a pass-through carries one. Candles'
+four tables declare it on `window_end` through `last_trade_at` (candles 1.0.2); `candles-eur`'s
+`window_end` passes candles' through.

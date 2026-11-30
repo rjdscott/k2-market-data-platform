@@ -32,19 +32,20 @@
 #     and governance deleted with the root pair; then the restore, the catalog database replayed from
 #     its dump; exit 0 and its times; (E1) before it, the key proven in each scope it writes, every put
 #     refused as existing (412): nothing written
-#  11 every restore table registered at the backup's metadata, its rows as before the damage
+#  11 every restore table back at the backup's snapshot (its metadata the backup's, or one that only cut its history:
+#     claim 24), its rows as before the damage
 #  12 every landing object back, key for key and size for size
 #  13 kraken-trades' bronze and the canary's output recreated empty with their columns; the whole rebuild tables
 #     kept, refs and all, currency-master's bronze (a file product's, which the drill spares) among them
 #  14 (R3) every product held (restore) before any k2 table came back; released after but the canary, kraken-trades
-#     and everything downstream of it, held with make rebuild's mark, the rebuild order printed
+#     and everything downstream of it (to candles-eur), held with make rebuild's mark, the rebuild order printed
 #  15 catalog_drift.py --runs: each audited tag equal to its newest audited run record; its only differences the
 #     canary output's two lines (no tag, its view's base untagged), awaiting its rebuild
 #  16 a second restore on the restored lake puts nothing back, moves nothing, ends no hold left for rebuild,
 #     and takes the canary output's drift lines as awaiting that rebuild
 #  17 (R3) make rebuild (scripts/rebuild.py's rebuild(), scripts/lib/restore_path_rebuild.py's stand-ins for
 #     Airflow and the scheduler's one-shot) refuses canonical-trades before kraken-trades, then rebuilds the
-#     four in the printed order (the canary after claim 21's failure), each ending its restore hold; ohlcv_1m
+#     five in the printed order (the canary after claim 21's failure), each ending its restore hold; ohlcv_1m
 #     holds every trade, as before the damage, and a scheduled cycle after takes one more trade, none skipped
 #  18 (R6) ECB's gold missing one data file is not whole: a restore recreates it and holds ECB for rebuild
 #  19 a restore table replaced by another table of its name: the restore is refused (exit 2), no hold written
@@ -59,17 +60,31 @@
 #  23 after it the canary's audited tag is main and its newest audited run record, the rebuild's run; the reader
 #     view made again by publish, the release's generated SQL; p.canary-full reads the seed's rows;
 #     catalog_drift.py --runs clean
+#  24 (history, 2026-11-29) after the drill no snapshot of any restore table lacks its manifest list: the backup's
+#     metadata listed every snapshot the table had (at least one table three or more), the run holds its ref's
+#     files alone, and the restore removed the rest from the catalog (each table's snapshots its metadata
+#     file's), main the backup's; kraken-trades' landing, compacted before the run so its head is no resume
+#     point, restored with the connector commit the next load resumes from (backup_lake.resume_chain)
+#  25 maintain.py as the factory runs it exits 0 on the restored lake: ECB (a restored product), kraken-trades and
+#     governance.quality-results (the run records' tables, hourly since ccfd710)
+#  26 kraken-trades' load after the restore resumed without a hole: the landing holds each frame once, every
+#     partition unbroken (its maintain's offset_continuity)
+#  27 a lake left as the old restore left it (the manifest lists of the snapshots no ref names deleted, as the
+#     live drill of 2026-11-28 left 4106): maintain fails on it (NoSuchKey); `restore.py prune` (make
+#     restore-prune) without CONFIRM names each table's count and changes nothing; with CONFIRM it removes
+#     them from the metadata (no object deleted, refs unmoved), and maintain exits 0 after. An INFO line: the
+#     expiry two hours on, per run-records table with snapshots lost, its outcome (holds against run_record)
 #
 # One container job (run-path-lib.sh's guards); a killed run leaves the lake to
 # `bash scripts/lib/throwaway-lake.sh down restore-path`, the images to `docker rmi dbt-runner:restore-path tools:restore-path`.
-# Claims 20 to 23 are evaluated last, so claims 1 to 19 keep the numbers the audits cite; their steps run in place.
+# Claims 20 to 27 are evaluated last, so claims 1 to 19 keep the numbers the audits cite; their steps run in place.
 set -uo pipefail
 # shellcheck source=scripts/lib/run-path-lib.sh
 . "$(dirname "$0")/../lib/run-path-lib.sh"
-rp_start restore-path "${1:-}" 23
+rp_start restore-path "${1:-}" 27
 TOOLS=tools:restore-path
 trap 'rp_cleanup; docker rmi -f "$TOOLS" >/dev/null 2>&1' EXIT
-AC=governance.access-canary
+AC=governance.access-canary QR=governance.quality-results
 # claim 21's release: this tree with the canary writing seed row 1 twice, so its k2_unique_key data test fails
 # on the built table (the plant of scripts/chaos/dbt-failing-test.sh and kafka-path.sh d3)
 rp_fail_release "$(cat <<'PY'
@@ -160,6 +175,22 @@ BK=$B CONFIRM=$ID ran nopolicy python3 scripts/restore.py drill --releases "$NOP
 BK=$B CONFIRM=$ID K2_RESTORE_S3_SECRET_KEY=not-the-secret-minio-holds ran badkey restore drill  # make engine-keys ran, lake-init did not
 rpy state "$ID" refused
 pclaim refused-drill  # 7
+# claim 24: kraken-trades' landing compacted, as maintain --compact commits (rewrite_data_files, k2.job maintenance, no
+# k2.kafka-offsets), every file rewritten so a small landing commits one: its head is no resume point
+docker exec -i -w "/k2/releases/$ID/platform/docker/lake" "$SPARK" python3 - > "$RP/compact.out" 2> "$RP/compact.err" <<'PY3' \
+  || die "the landing's compaction failed: $(tail -3 "$RP/compact.err")"
+import json
+import maintain as M
+from spark_conf import lake_session
+spark = lake_session("restore-path-compact", key=M.PASS_KEYS["compact"], catalogs=["lake"])
+jvm, js = spark._jvm, spark._jsparkSession
+table = jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(js, "lake.kraken_trades.landing")
+r = (jvm.org.apache.iceberg.spark.actions.SparkActions.get(js).rewriteDataFiles(table).option("rewrite-all", "true")
+     .snapshotProperty(M.O.JOB, M.JOB_COMPACTION).execute())
+print(json.dumps({"rewritten": r.rewrittenDataFilesCount(), "added": r.addedDataFilesCount()}))
+spark.stop()
+PY3
+echo "$P: the landing compacted: $(tail -1 "$RP/compact.out")"
 sleep 1; T3=$(date -u +%Y%m%dT%H%M%SZ); backup "$T3"  # after the touch: the run the drill restores
 
 where=$(rpy where k2.ecb_fx_rates.audit_checks)
@@ -185,6 +216,7 @@ pclaim catalog-error  # 9
 BK=$B CONFIRM=$ID ran drill restore drill
 cat "$RP/drill.out"
 rpy state "$ID" after
+rpy history "$ID" after  # claims 11 and 24
 pclaim drill     # 10
 pclaim restored  # 11
 pclaim landings  # 12
@@ -208,11 +240,57 @@ rebuildx() {  # rebuildx <label> <product> [release id, default the live one]
 rebuildx rb-ct-first "$CT"
 rebuildx rb-ac-fail "$AC" "$IDF"; rpy state "$ID" acfail  # claim 21: its key test fails
 rebuildx rb-ac "$AC"; rpy state "$ID" acbuilt; drift drift-ac  # claims 22 and 23
-rebuildx rb-kt "$KT"; rebuildx rb-ct "$CT"; rebuildx rb-ca "$CA"
+rebuildx rb-kt "$KT"; rebuildx rb-ct "$CT"; rebuildx rb-ca "$CA"; rebuildx rb-ce "$CE"
 rpy state "$ID" rebuilt
 kseed "$RP/more.jsonl"; trades kt-2; build "$ID" "$CT" ct-2; build "$ID" "$CA" ca-2
 rpy state "$ID" cycle
 pclaim rebuild-order  # 17
+
+# claims 25 and 26: maintain on the restored lake, after the cycle above
+TP=$ECB task "$ID" m-ecb-1 maintain; TP=$KT task "$ID" m-kt-1 maintain; TP=$QR task "$ID" m-qr-1 maintain
+# claim 27: the lake as the restore before 2026-11-29 left it, then make restore-prune
+rpy history "$ID" restored
+rpy dangle "$ID" > "$RP/dangle.txt" || die "the dangle list failed"
+while read -r key; do docker exec "$P-minio" mc rm --force "local/$key" > /dev/null || die "could not delete $key"; done < "$RP/dangle.txt"
+echo "$P: $(wc -l < "$RP/dangle.txt") manifest list(s) deleted"
+rpy history "$ID" dangled
+TP=$KT task "$ID" m-kt-2 maintain; TP=$QR task "$ID" m-qr-2 maintain  # the defect: each fails
+rpy history "$ID" probed
+BK=$B ran prune-dry restore prune
+rpy history "$ID" dry
+BK=$B CONFIRM=$ID ran prune restore prune
+cat "$RP/prune.out"
+rpy history "$ID" repaired
+TP=$KT task "$ID" m-kt-3 maintain; TP=$QR task "$ID" m-qr-3 maintain; TP=$ECB task "$ID" m-ecb-3 maintain
+# claim 27's INFO line: the run records given history again (the repair left each its head alone), that history lost,
+# then the expiry two hours on, each table alone: its exit and its snapshots before and after (Iceberg's expiry commits
+# before it reads any manifest list: does one that fails on them still cut?)
+rpy touch-holds > /dev/null || die "the holds were not touched"
+rpy touch-runs 3 > /dev/null || die "the run record was not touched"
+rpy dangle "$ID" governance.run_records.holds governance.run_records.run_record > "$RP/dangle-runs.txt" || die "the dangle list failed"
+while read -r key; do docker exec "$P-minio" mc rm --force "local/$key" > /dev/null || die "could not delete $key"; done < "$RP/dangle-runs.txt"
+docker exec -i -w "/k2/releases/$ID/platform/docker/lake" "$SPARK" python3 - "$ID" > "$RP/expiry.out" 2> "$RP/expiry.err" <<'PY4'
+import json
+import sys
+from datetime import timedelta
+
+import connector as C
+import maintain as M
+from spark_conf import lake_session
+p = json.load(open(f"/k2/releases/{sys.argv[1]}/compiled/products/governance.quality-results/pipeline.json"))
+spark = lake_session("restore-path-expiry", key=M.PASS_KEYS["maintain"], catalogs=["governance_build"])
+lake, at, out = M.MaintainLake(spark), C.now() + timedelta(hours=2), {}
+for t in p["maintain"]["platform"]:
+    before, error = lake.snapshot_count(t), None
+    try:
+        lake.run(M.statement(t, (at - M.IN_FLIGHT).strftime("%Y-%m-%d %H:%M:%S"), 1))
+    except Exception as e:  # noqa: BLE001 - the outcome is the datum
+        error = ("NoSuchKey " if "NoSuchKey" in str(e) else "") + f"{type(e).__name__}: {str(e).splitlines()[0][:160]}"
+    out[t.rsplit(".", 1)[1]] = {"before": before, "after": lake.snapshot_count(t), "error": error}
+spark.stop()
+print(json.dumps(out))
+PY4
+echo "$P: the expiry two hours on: $(tail -1 "$RP/expiry.out")"
 
 gone=$(rpy data-file fx_reference.ecb_fx_rates__base.gold_eur_rates_daily)
 docker exec "$P-minio" mc rm --force "local/$gone" > /dev/null
@@ -228,4 +306,8 @@ pclaim canary-lost     # 20
 pclaim canary-fail     # 21
 pclaim canary-rebuilt  # 22
 pclaim canary-served   # 23
+pclaim history         # 24
+pclaim maintained      # 25
+pclaim resumed         # 26
+pclaim repaired        # 27
 finish

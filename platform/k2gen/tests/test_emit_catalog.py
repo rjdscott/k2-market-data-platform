@@ -183,14 +183,25 @@ def test_a_paused_product_with_a_serving_copy() -> None:
 
 def test_a_join_key_carries_its_as_of() -> None:
     def as_of(contract: Any) -> None:
-        contract["schema"][0]["properties"][1]["relationships"][0]["customProperties"] = [{"property": "asOf", "value": "valid"}]
+        contract["schema"][0]["properties"][1]["relationships"][0]["customProperties"] = [
+            {"property": "asOf", "value": "valid"}, {"property": "asOfColumn", "value": "load_date"}]
 
     doc = json.loads(catalog.emit(loaded(edited({f"{DAILY}/gold_daily_load.odcs.yaml": as_of})))[
         model.catalog_path("ops-insight.daily-load")])
+    assert model.schema_errors("catalog-product", doc) == []
     silver = {"relation": "sensor_net.station_readings.silver_readings", "column": "station_id"}
-    assert doc["outputs"][0]["columns"][1]["references"] == [silver | {"asOf": "valid"}]
+    assert doc["outputs"][0]["columns"][1]["references"] == [silver | {"asOf": "valid"}]  # as before: the page's joinable to has the rest
     assert doc["joinKeys"] == [{"from": {"relation": "ops_insight.daily_load.gold_daily_load", "column": "station_id"},
-                                "to": silver, "asOf": "valid"}]
+                                "to": silver, "asOf": "valid", "asOfColumn": "load_date", "product": "sensor-net.station-readings"}]
+
+
+def test_a_relationship_is_a_join_key_to_its_product_and_none_is_an_empty_list() -> None:
+    docs = catalog.emit(loaded(good()))
+    daily, station = (json.loads(docs[model.catalog_path(p)]) for p in ("ops-insight.daily-load", "sensor-net.station-readings"))
+    assert daily["joinKeys"] == [{"from": {"relation": "ops_insight.daily_load.gold_daily_load", "column": "station_id"},
+                                  "to": {"relation": "sensor_net.station_readings.silver_readings", "column": "station_id"},
+                                  "product": "sensor-net.station-readings"}]  # no asOf: the target keeps no history
+    assert station["joinKeys"] == []  # stated as none, as every release so far has it
 
 
 def test_the_index_lists_every_product_once_sorted_by_id() -> None:

@@ -574,9 +574,10 @@
       "description": "One K2 custom property of a column; ODCS 3.2.0 has no unit or time-meaning field.",
       "type": "object",
       "required": ["property", "value"],
-      "properties": {"property": {"description": "The property's name.", "enum": ["unit", "time"]}},
+      "properties": {"property": {"description": "The property's name.", "enum": ["unit", "time", "neverEarlierThan"]}},
       "allOf": [
         {"if": {"properties": {"property": {"const": "unit"}}}, "then": {"properties": {"value": {"description": "A unit or an ISO 4217 currency code.", "$ref": "#/$defs/text"}}}},
+        {"if": {"properties": {"property": {"const": "neverEarlierThan"}}}, "then": {"properties": {"value": {"description": "The column is never earlier than an input column on any row: latest, another column of this table, holds the latest input value among each row's input rows, and k2gen compiles the claim into a dbt test of the column against latest on every row (k2gen.model.never_earlier_proof), so a delay on the column stands for one on the input column (k2gen check, access.inherit-delay).", "type": "object", "required": ["input", "latest"], "additionalProperties": false, "properties": {"input": {"description": "<contract id>.<column> of an input of the column's table, as transformSourceObjects names it.", "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*\\.[a-z][a-z0-9]*(-[a-z0-9]+)*\\.[a-z][a-z0-9]*(_[a-z0-9]+)*\\.[a-z][a-z0-9_]*$"}, "latest": {"$ref": "#/$defs/identifier"}}}}}},
         {"if": {"properties": {"property": {"const": "time"}}}, "then": {"properties": {"value": {"description": "What the timestamp means: when it happened, when it was published, when it is valid, when it was known.", "enum": ["event", "publication", "valid", "known"]}}}}
       ]
     },

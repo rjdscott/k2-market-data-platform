@@ -197,10 +197,13 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["from", "to"],
+        "dependentRequired": {"asOfColumn": ["asOf"]},
         "properties": {
           "from": {"$ref": "#/$defs/columnRef"},
           "to": {"$ref": "#/$defs/columnRef"},
-          "asOf": {"description": "Join on valid or knowledge time.", "enum": ["valid", "known"]}
+          "asOf": {"description": "Join on valid or knowledge time.", "enum": ["valid", "known"]},
+          "asOfColumn": {"description": "With asOf: the from table's column the join is as of (the relationship's asOfColumn).", "$ref": "#/$defs/column"},
+          "product": {"description": "The product whose table `to` names, for its page: the joinable-to list. Absent in a release compiled before phase 005.", "$ref": "#/$defs/productId"}
         }
       }
     },

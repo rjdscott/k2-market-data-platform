@@ -1,11 +1,5 @@
 # 23. What runs, and crypto as products
 
-> **Target text: describes phase 004 as built on branch `phase/004-005-kraken-and-enriched`, for the
-> release that will carry it (`v3.0.0-alpha.6`, not yet tagged).** None of it runs on the live stack
-> yet: the stack runs `3.0.0-alpha.5.1`, whose only products are the three file products of phase 002
-> and the platform's own. When that release is deployed, this banner goes and the chapter describes
-> the running system.
-
 > **You will learn** how live crypto data reaches readers again, as five products that chain: one per
 > venue's trades, one per venue's listing, a security master, canonical trades and candles; where each
 > engine and storage key acts; what each reader role sees; what `complete`, `partial` and `degraded`

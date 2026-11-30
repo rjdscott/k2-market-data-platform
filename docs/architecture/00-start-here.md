@@ -16,8 +16,10 @@ Chapters 02–03 explain the market-data and data-engineering ideas the rest ass
 capture process, wire contracts, lake ingest, lake layers, served tier, observability.
 12–17 are the design references those chapters cite: strategy, schema, partitioning,
 capacity, failure modes, scale-out. 18 is the layer above the tables: domains, data products,
-their owners and contracts. 19 is where those products are stored and who may write them. A1 is
-the versions table.
+their owners and contracts. 19 is where those products are stored and who may write them. 20 is
+the target; 21 to 23 and 25 describe it as it is built: releases and deploy, access and identity,
+crypto as products, and joins across domains (24 is held for a later plan's chapter). A1 is the
+versions table.
 
 **Four reading paths.**
 
@@ -26,7 +28,7 @@ the versions table.
 | New to the platform | 01 → 04 → 05 → 19 → 20, then 02–03 when a term bites |
 | Reviewing the engineering | 04 → 16 → 20, then the ADRs each chapter cites |
 | On call | 11 → 16 → [`../runbooks/`](../runbooks/README.md) |
-| Adding or owning a data product | 18 → 19 → 20 → [`../development/golden-path.md`](../development/golden-path.md) |
+| Adding or owning a data product | 18 → 19 → 20 → 25 → [`../development/golden-path.md`](../development/golden-path.md) |
 
 **Conventions.** Every number cites [`../benchmarks/`](../benchmarks/README.md); every
 decision cites [`../adr/`](../adr/README.md); every practice names the file, test or alert

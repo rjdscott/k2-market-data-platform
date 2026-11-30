@@ -44,6 +44,9 @@ models:
       ecb_fx_rates:
         +database: fx_reference_build
         +schema: ecb_fx_rates__base
+      fx_crosses:
+        +database: fx_reference_build
+        +schema: fx_crosses__base
     governance:
       access_canary:
         +database: governance_build
@@ -55,6 +58,9 @@ models:
       candles:
         +database: market_analytics_build
         +schema: candles__base
+      candles_eur:
+        +database: market_analytics_build
+        +schema: candles_eur__base
       canonical_trades:
         +database: market_analytics_build
         +schema: canonical_trades__base

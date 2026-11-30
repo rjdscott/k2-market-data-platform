@@ -151,6 +151,46 @@ def test_a_table_without_retention_is_refused():
         M.snapshot_plan(PIPELINE, {k: v for k, v in RETENTION.items() if "bronze" not in k}, AT)
 
 
+HOST = json.loads((ROOT / "platform/k2gen/tests/golden/pipeline/repository/compiled/products/"
+                    "governance.quality-results/pipeline.json").read_text())
+RUN_RECORD, HOLDS = "governance_build.run_records.run_record", "governance_build.run_records.holds"
+HOST_RETENTION = {"governance.quality_results__base.test_results": 7,
+                  "governance.run_records.run_record": 0, "governance.run_records.holds": 0}
+
+
+def test_the_run_records_host_expires_them_down_to_the_in_flight_hour():
+    """2026-11-29: nothing expired the run record, about 300 commits an hour, and Lakekeeper met its
+    memory limit loading its snapshot list. Its host's pass now expires it, and the holds, keeping
+    only the last hour; its own output keeps its days."""
+    plan = {r: (o, n) for r, o, n in M.snapshot_plan(HOST, HOST_RETENTION, AT)}
+    assert plan == {"governance_build.quality_results__base.test_results": ("2026-11-20 03:00:00", 1),
+                    RUN_RECORD: ("2026-11-27 02:00:00", 1), HOLDS: ("2026-11-27 02:00:00", 1)}
+    lake = FakeLake()
+    lake.removed = []
+    lake.remove_orphans = lambda table, text: lake.removed.append(table) or 0
+    code, result = M.maintain(HOST, HOST_RETENTION, lake, None, AT)
+    assert code == 0 and set(result["expired"]) == set(plan) and set(lake.removed) == set(plan)
+    for table in ("run_record", "holds"):
+        assert ("CALL `governance_build`.`system`.`expire_snapshots`(table => 'run_records." + table + "', "
+                "older_than => TIMESTAMP '2026-11-27 02:00:00', retain_last => 1)") in lake.sql
+    assert "run_records" not in json.dumps(M.snapshot_plan(PIPELINE, RETENTION, AT))  # no other product's pass
+
+
+def test_a_missing_run_records_table_is_an_error_not_unbuilt():
+    with pytest.raises(AnalysisException):  # deploy makes it; gone is a broken deploy
+        M.expire_snapshots(HOST, HOST_RETENTION, FakeLake(fail={RUN_RECORD: not_found(RUN_RECORD)}), AT)
+
+
+@pytest.mark.parametrize("days, older", [(0, "2026-11-27 02:00:00"), (1, "2026-11-26 03:00:00"), (-1, None)])
+def test_no_snapshot_younger_than_the_in_flight_hour_is_expired(days, older):
+    retention = {**RETENTION, "k2.station_readings.bronze_readings": days}
+    if older is None:
+        with pytest.raises(ValueError, match="retention.json"):
+            M.snapshot_plan(PIPELINE, retention, AT)
+        return
+    assert dict((r, o) for r, o, _ in M.snapshot_plan(PIPELINE, retention, AT))[BRONZE] == older
+
+
 def test_landing_window_and_published_rule(capsys):
     old, edge, ok13 = key("2026-11-12", SHA_OLD), key("2026-11-13", SHA_OLD, "xml"), key("2026-11-14", SHA_NEW)
     store = FakeStore([old, edge, ok13, key("2026-11-01", SHA_FAILED), key("2026-11-01", SHA_UNLOGGED),

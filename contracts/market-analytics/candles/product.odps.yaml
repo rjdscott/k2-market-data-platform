@@ -7,7 +7,7 @@ apiVersion: v1.1.0
 kind: DataProduct
 id: market-analytics.candles
 name: candles
-version: 1.0.1
+version: 1.0.2
 status: active
 domain: market-analytics
 type: consumerAligned
@@ -42,25 +42,25 @@ inputPorts:
         value: 15  # three of its five-minute runs
 outputPorts:
   - name: ohlcv_1m
-    version: 1.0.0
+    version: 1.0.1
     contractId: market-analytics.candles.ohlcv_1m
     inputContracts:
       - id: market-analytics.canonical-trades.trades
         version: 1.0.1
   - name: ohlcv_5m
-    version: 1.0.0
+    version: 1.0.1
     contractId: market-analytics.candles.ohlcv_5m
     inputContracts:
       - id: market-analytics.canonical-trades.trades
         version: 1.0.1
   - name: ohlcv_1h
-    version: 1.0.0
+    version: 1.0.1
     contractId: market-analytics.candles.ohlcv_1h
     inputContracts:
       - id: market-analytics.canonical-trades.trades
         version: 1.0.1
   - name: ohlcv_1d
-    version: 1.0.0
+    version: 1.0.1
     contractId: market-analytics.candles.ohlcv_1d
     inputContracts:
       - id: market-analytics.canonical-trades.trades

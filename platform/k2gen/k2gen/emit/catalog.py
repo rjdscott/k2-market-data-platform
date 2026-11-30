@@ -6,7 +6,8 @@ Filled by step S18.
 
 Only what the documents state: a policy in words, never the rule that enforces it; examples as
 written; lineage edges from the output ports' inputContracts, never guessed from model SQL;
-quality rules by name and description, never their queries. Run-time facts (the newest audited
+quality rules by name and description, never their queries; join keys from the columns'
+relationships, each with its target's product and asOf, the page's "joinable to". Run-time facts (the newest audited
 snapshot, test results) are not compiled: the site and k2-api read them through each output's
 reader relation at run time, at its testedRef. Files are linked by their path inside the release
 (documents/<path>, as the tag approved them); the DCAT-style fields are keywords from tags,
@@ -113,12 +114,14 @@ def _product(p: Product, by_id: dict[str, Table], by_path: dict[str, Table], tag
             references = []
             for r in c.relationships:
                 file, _, pointer = r.to.partition("#")  # <domain>/<product>/<table>.odcs.yaml#/.../<column>
-                to = {"relation": reader_relation(_find(by_path, f"contracts/{file}", t.path)),
-                      "column": pointer.rsplit("/", 1)[-1]}
+                target = _find(by_path, f"contracts/{file}", t.path)
+                to = {"relation": reader_relation(target), "column": pointer.rsplit("/", 1)[-1]}
                 as_of = {"asOf": r.as_of} if r.as_of else {}
                 references.append(to | as_of)
                 if relation:  # a serving copy has no reader name to join from
-                    join_keys.append({"from": {"relation": relation, "column": c.name}, "to": to} | as_of)
+                    join_keys.append({"from": {"relation": relation, "column": c.name}, "to": to} | as_of
+                                     | ({"asOfColumn": r.as_of_column} if r.as_of_column else {})
+                                     | {"product": target.contract_id.rsplit(".", 1)[0]})
             if references:
                 column["references"] = references
             columns.append(column)

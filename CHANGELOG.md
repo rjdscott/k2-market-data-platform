@@ -13,6 +13,180 @@ layouts and commands, without notice. `3.0.0` is reserved for the release gate t
 
 ## [Unreleased]
 
+Phase 005 of the unified product platform plan, "The enriched product", for `3.0.0-alpha.7`: branch
+`phase/005-enriched-product`, pull request #260, live as release candidates from 2026-11-29: rc.1 on
+`ede21f2` and rc.2 on `560a71a`. Each entry says what proves it: a unit suite, a throwaway lake, or the
+live stack. Three
+of the phase's steps merged with phase 004 and are already in `3.0.0-alpha.6`, though its entry does not
+name them: `k2_as_of` and `k2_known_to` (`dbt/macros/`), the relationship checks with their `asOf` and
+`asOfColumn` properties, and the enriched exit fixture. The phase audit is
+`docs/audits/2026-11-29-phase-005-enriched-product.md`.
+
+### Decided
+
+- FX content at 3.0 is plan 005's option (a), capability only: `ecb-fx-rates`, `fx-crosses` and
+  `candles-eur`, with no returns, volatility, bars in reporting currencies or stablecoin basis, and no
+  `make parity-fx`.
+- Neither new product takes a grant yet: `candles-eur` is derived from Kraken's trades, whose terms are
+  not ruled on, and `fx-crosses` records no terms (the ECB's apply to what is derived from its rates).
+  What a grant would give is compiled: `full_reader` on both, and on `candles-eur` `delayed_reader`,
+  only rows whose `window_end` is at least 20 minutes old.
+- Defaults taken in the build, each with its reason:
+  - The ECB daily fixing is read as a history: `valid_from` the start of `rate_date` in UTC,
+    `recorded_at` its `rate_available_at`, which the ECB product derives from `rate_date` (16:00
+    Frankfurt time), not when the platform landed the file: a fixing landed late values the candles a
+    build rewrites as an on-time landing would have.
+  - A fixing values candles for six days at most; one seven days or more before a candle's day is no
+    rate, so rates that stop arriving without a pause do not price every later candle on the last one.
+  - A stablecoin or crypto quote has no currency, so its row is `rate_missing`, never priced as if a
+    stablecoin were a dollar.
+  - The wrapper refuses neither a first build nor a full refresh while the ECB input is absent: the
+    first build with a rate values every row left `rate_missing`, and a refusal would block the
+    rebuild that recovers a lost table for as long as the input stays paused.
+  - `k2runs.state` still does not compare an input's lag with its `maxLagMinutes` (the to-release
+    plan's freshness work).
+
+### Added
+
+- `market-analytics/candles-eur` (`ohlcv_1d_eur`, key `venue`, `instrument_id`, `window_start`): each
+  daily candle's prices in euros, the instrument as of `window_end` by valid time, the quote asset's
+  currency from the security master, the newest ECB fixing known at `window_end` by knowledge time;
+  four optional inputs from three domains, the ECB one read as zero rows when absent (`whenAbsent:
+  empty`), so a paused ECB input gives `rate_missing` rows and `partial`. Incremental: a build rewrites
+  the seven days to the older of the candles' newest day and its own, every candle it does not hold and
+  every `rate_missing` row of a currency. Each price is cast to `decimal(28,18)` before the division, so
+  the quotient keeps 18 digits on Trino 484. Daily, 00:40 UTC.
+- `fx-reference/fx-crosses` (`fx_rates_daily`): every ordered pair of currencies from two euro legs of
+  one day, in exact decimals rounded half up to 18 digits; one required input; weekdays, 15:50 UTC.
+- Both products built with their tests by `make test-dbt SELECTOR=candles_eur` and on the run path,
+  `scripts/verify/run-path.sh` claims 19 to 22 (`run-path: 22 PASS, 0 FAIL in 1594 s`), and the ECB
+  case of `scripts/chaos/pause-input.sh` (`pause-input: 8 PASS, 0 FAIL in 676 s`), throwaway lakes,
+  2026-11-29; after the review fixes, `run-path: 22 PASS, 0 FAIL in 1741 s` in `FULL=1 make
+  spine-e2e` at `ba876fb`. On the live stack from rc.1, each DAG's first run, triggered by hand, a
+  success, and the plan's `curl` of `candles-eur`'s catalog document listing inputs from
+  `fx-reference`, `market-analytics` and `reference-data`.
+- The column property `neverEarlierThan: {input, latest}` (`k2-v2.schema.json`), compiled into a dbt
+  test of the column at or after `latest` on every row; candles' four tables declare it on `window_end`
+  through `last_trade_at`.
+- k2gen checks: a registered transform is held to the policy of every input port of its product;
+  `transformSourceObjects` naming a table of the product's own is followed to the input columns it
+  derives from; `access.lineage-unknown` for an entry naming no column of an input or of the product;
+  a failing fixture for a relationship's host-less form.
+- Catalog pages list what each product is "Joinable to", from the declared keys; each catalog
+  `joinKeys` entry carries the target's `product` and, with `asOf`, its `asOfColumn`. CI's contracts
+  job runs `catalog-site.sh` and `api-schema.sh --release`, which need no Docker.
+- `make test-dbt` runs `k2_as_of`'s boundary unit tests on the throwaway lake's Trino after the
+  products it builds; a fact exactly on `valid_from` takes the new version.
+- dbt lab 6 (point-in-time joins) and architecture chapter 25 (joins across domains).
+- Access rows for the two products by principals the catalog rules let in, so the tables' own rules
+  decide: `p.analyst-a` on `fx-crosses`, `dbt_candles` on `candles-eur`, `dbt_candles_eur` on its input
+  port and two of its inputs' inputs; `dbt_candles_eur` declared (A-M1, the owner's approval of
+  2026-11-29). `ONLY="access-verify test-access" make spine-e2e` at `560a71a`: `spine-e2e: PASS in 329 s`.
+
+### Changed
+
+- candles is 1.0.2 (its four contracts and output ports 1.0.1), for `neverEarlierThan` and its test;
+  `candles-eur`'s port on `ohlcv_1d` reads 1.0.1.
+- `make spine-e2e`'s `run` stage carries 22 claims.
+
+### Fixed
+
+Found by the phase's two reviews before any release:
+
+- A delay or a row scope moved to an output column merely derived from the input's policy column passed
+  `k2gen check`: a candle's `window_start` derives from `trade_ts` as its `window_end` does, so a
+  delayed reader could have seen a day's candle holding trades seconds old. A carrier is now the input's
+  column passed through, or, for a delay, a column declaring `neverEarlierThan` it on a dbt table, whose
+  compiled test fails the build before publish (A-H1; nobody held `delayed_reader` on a market product).
+- `candles-eur` rows written `rate_missing` while the ECB input was paused, never audited, or absent at a
+  first build or `make rebuild` stayed `rate_missing` once they left the seven days; any later build
+  with a rate now values them (B-H1). A fixing of any age no longer values later candles (B-M1); the
+  window no longer skips days after failed builds or late candles (B-M2); run-path claims 21 and 22 and
+  `pause-input.sh` claims 7 and 8 now fail on either regression (B-M3).
+- The rate's "known" time is stated as the ECB product's 16:00 convention, and two stale statements
+  corrected (B-L2, B-L3).
+
+Found while building:
+
+- A mask failed open through a product's own table (a column derived from a masked input column by way
+  of a sibling passed shown), and a delay through one failed closed: the lineage is now followed.
+- dbt refused at parse `candles-eur`'s incremental unit test, which gave no `this` input; `make
+  test-dbt-tree` had missed it, since its proof tree overrides `is_incremental`. The test now gives
+  `this`.
+
+Found by the phase audit:
+
+- The Airflow factory test listed ten compiled DAGs where the release has twelve, so the required CI job
+  `Docker build (airflow)` failed at the pull request's head; it lists `candles_eur` and `fx_crosses`
+  (E1, `3a532ae`).
+
+Found on the live stack (2026-11-29):
+
+- Nothing expired the run records' snapshots: `run_record` held 5,812 (every run appends its rows, one <!-- counts-ok: catalog snapshots, a platform figure -->
+  commit each, about 300 an hour), Lakekeeper loaded the whole list on each load and commit, and it was
+  killed at its 256M limit 8 times between 00:37 and 03:20 UTC, failing five runs in flight. The run
+  record and the holds are now expired every hour by `quality_results`' `maintain`, down to their last
+  hour (`retention.json` gives them 0 days, `maintain.IN_FLIGHT` keeps the hour; rows are never
+  expired), and `lakekeeper` has 512M of headroom (the ADR-010 Outcome of 2026-11-29; its deploy needs
+  `ALLOW_STATEFUL=lakekeeper`). `ContainerRestarted` now fires on any restart in place of a `k2-*`
+  container, where nothing fired before. Proven by `tests/test_lake_maintain.py`, the k2gen emitter tests,
+  the rule's promtool test and, on a throwaway lake, `scripts/verify/runrecord-expiry.sh` (4 PASS). On the
+  live stack the limit was raised by hand at 03:30 UTC, with no restart after it, and rc.2 carries it
+  from compose (`ALLOW_STATEFUL=lakekeeper`, `lakekeeper recreated, healthy in 7.3 s`). The audit's E4.
+- The Airflow runbook said no alert covers a DAG that never runs: `ProductStale_<dag>` fired, critical,
+  for both new DAGs from the rc.1 deploy until their first successes. The runbook now names it and says
+  to unpause and trigger each new DAG, inputs first, as `deploy-a-release.md` does (A-L4).
+- A restored table kept the history it did not restore: the restore registered (or, after the catalog
+  replay, kept) the backup's metadata, which lists every snapshot the table had, while the backup holds
+  its ref's snapshot's files alone. After the live drill of 2026-11-28, 4106 <!-- counts-ok: catalog snapshots, a platform figure --> of 10909 catalog snapshots <!-- counts-ok: catalog snapshots, a platform figure -->
+  named a manifest list that is not in the store, and `maintain` failed on them (`kraken_trades` at
+  04:05 UTC, `kraken_instruments` at 06:17, `quality_results` at 06:51: `NoSuchKeyException` from
+  `AllManifestsTable$ManifestListReadTask.file`, Iceberg's expiry and orphan removal reading every
+  snapshot's manifest list). `make restore` now removes each snapshot that is not whole from a restored
+  table's metadata by one commit through Lakekeeper (no file deleted, the table and every ref asserted),
+  with any other ref at one; a table whole at the backup's snapshot is kept as it is, so a second
+  restore does not bring the history back; and the backup copies a Kafka landing whose head is a
+  compaction back to the commit its next load resumes from. `make restore-prune` cuts a lake restored
+  before this the same way, a dry run unless `CONFIRM=<live release id>`. Proven by
+  `tests/test_restore.py` and `tests/test_backup_lake.py` (mutation-checked) and, on a throwaway lake,
+  `restore-path.sh` claims 24 to 27 (phase 004 audit E7). The proof also missed `candles-eur`, which the
+  drill leaves for rebuild since phase 005 (claims 14 and 17).
+
+### Known and open
+
+- Run on the live stack (2026-11-29 UTC): rc.1 refused at its first deploy, exit 2 before any change,
+  until the four new builder and publisher password files were made, then deployed and verified, `make
+  health` and `make release-verify` PASS, both new DAGs unpaused and triggered by hand, each first run a
+  success, and the plan's `curl`; rc.2 deployed with `ALLOW_STATEFUL=lakekeeper` and verified. On
+  throwaway lakes after the review fixes: `make test-dbt SELECTOR=candles` PASS at `35ded27`, `make
+  spine-e2e` at `35ded27` (`spine-e2e: PASS in 3926 s`, fast) and `FULL=1` at `ba876fb` (`spine-e2e: PASS
+  in 5799 s`), and at `ba876fb` W3-16's scratch release against real images, exit 0.
+- Measured on the live stack, 2026-11-29 and 2026-11-30 (UTC): the hourly expiry cut `holds` from 39 snapshots to 1 at 06:51
+  and `run_record` from 6,969 to 399 at 07:51, each on a pass that then failed reading the manifest lists the <!-- counts-ok: platform tables' snapshot counts -->
+  drill had not restored; from 08:50 every pass succeeded. From 08:00 on the 29th to 22:00 no task failed, the
+  catalog service held under 40 MiB with no restart.
+- `make restore-prune CONFIRM=v3.0.0-alpha.7-rc.3-17bce1cb6732` ran on the live stack at 23:44 on 2026-11-29 after
+  `make backup`: 278 snapshot entries removed from 8 restore tables, from the metadata only, `restore-prune: done`; <!-- counts-ok: platform tables' snapshot counts -->
+  a second dry run found none, and no catalog snapshot's manifest list is missing from the store.
+- Each dbt product's own test results, `<domain>_build.<fence>__base.dq_test_results`, are never
+  expired either (967 snapshots on 2026-11-29): no `retention.json` entry and not a table of its
+  `maintain`. A five-minute product adds 288 a day. Fixing it needs the entry and the catalog drift check
+  to take a results table that is not there yet.
+- The run record's data files are never compacted, one small file per row written, about 7,000 a day; <!-- counts-ok: platform files, from the DAG schedules -->
+  every read plans over all of them. The existing compaction is a Kafka product's, with a key that writes
+  warehouse `k2` only.
+- The `pause-input.sh ecb-fx-rates` result above predates the access fix's merge.
+- The `delayed_reader` filter on `window_end` has no holder to test it; the canary's rows of the same
+  compiled shape stand in (A-L3).
+- Hardening, open: `transformSourceObjects: []` passes the mask rule whatever the model computes
+  (A-L1); nothing enforces the owner's "no grants on Kraken-derived products" for an in-team grantee
+  (A-L2); nothing compares the model's `k2_as_of` mode with the relationship's `asOf`, the rate join's
+  time is declared nowhere a check reads, and the instrument key is declared as `instrument_id` alone
+  (B-L1).
+- A valued candle before a build's seven days keeps the instrument and rate it was built with until
+  `make rebuild`; the products' run times are measured by one live run each, so neither has a timeout
+  yet.
+
 ## [3.0.0-alpha.6] - 2026-11-29
 
 Phase 004 of the unified product platform plan, "Kraken trades, instruments and the security master":

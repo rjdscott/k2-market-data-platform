@@ -14,11 +14,15 @@ Without --compact, with the maintenance key (PASS_KEYS), in this order:
    landing still holds) records inside the span (offsets.offset_gaps), and no offset twice. A
    break is a failed check, `offset_continuity`, in the result and exit 3, never silent.
 2. Snapshots. For each table of the product (its bronze tables, their landing log, or a Kafka
-   product's landing table, and checks tables, its build outputs) retention.json gives the days,
+   product's landing table, and checks tables, its build outputs, and the platform's run-records
+   tables when its pipeline's maintain lists them as `platform`) retention.json gives the days,
    keyed `<warehouse>.<ns>.<table>` (a `<x>_build` catalog is warehouse `<x>`, `lake` is `k2`):
 
        CALL <catalog>.system.expire_snapshots(table => '<ns>.<table>',
                                               older_than => TIMESTAMP '<now UTC - days>', retain_last => <n>)
+
+   never younger than IN_FLIGHT: the run records' 0 days (governance.quality-results' maintain, hourly)
+   expire down to the last hour, so a read, a backup or a commit in flight keeps its snapshot.
 
    n is 1 but for a Kafka product's landing and bronze: there it is the depth of main's newest
    connector snapshot (the newest carrying `k2.kafka-offsets`, kafka.newest's resume point) in
@@ -103,6 +107,7 @@ KEY_ENV = ("K2_MAINTENANCE_S3_ACCESS_KEY", "K2_MAINTENANCE_S3_SECRET_KEY")
 PASS_KEYS = {"maintain": KEY_ENV, "compact": C.KEY_ENV}  # compaction writes data files: the Spark key's put
 LANDING_DAYS = 14  # O6, the owner's decision of 2026-11-26 (decisions-addendum): a rolling 14 days per product
 RETAIN_LAST = 1  # Iceberg's own default, stated: the newest snapshot of a table is never expired
+IN_FLIGHT = timedelta(hours=1)  # no snapshot younger is expired, whatever the days: retention 0 keeps this
 ORPHAN_FLOOR = timedelta(hours=24)  # plan 004: a file younger than this may be a write in flight
 ORPHAN_VIEW = "k2_orphan_listing"  # remove_orphan_files' file_list_view: (file_path, last_modified)
 JOB_COMPACTION = O.JOB_MAINTENANCE  # k2.job on a compaction commit: not kafka.JOB_CONNECTOR
@@ -143,6 +148,7 @@ def tables(pipeline: dict) -> list[str]:
     if landing := pipeline.get("landing"):
         out.append(landing["table"] if is_kafka(pipeline) else landing["log"])
     out += (pipeline.get("build") or {}).get("outputs", [])
+    out += (pipeline.get("maintain") or {}).get("platform", [])  # the run records, on their one host (emit/pipeline.py)
     return list(dict.fromkeys(out))
 
 
@@ -195,9 +201,10 @@ def snapshot_plan(pipeline: dict, retention: dict, at: datetime) -> list[tuple[s
     plan = []
     for relation in tables(pipeline):
         days = retention.get(retention_key(relation))
-        if type(days) is not int or days < 1:
+        if type(days) is not int or days < 0:
             raise ValueError(f"{relation}: retention.json has no whole number of days at {retention_key(relation)!r}")
-        plan.append((relation, (at - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S"), RETAIN_LAST))
+        older = at - max(timedelta(days=days), IN_FLIGHT)
+        plan.append((relation, older.strftime("%Y-%m-%d %H:%M:%S"), RETAIN_LAST))
     return plan
 
 

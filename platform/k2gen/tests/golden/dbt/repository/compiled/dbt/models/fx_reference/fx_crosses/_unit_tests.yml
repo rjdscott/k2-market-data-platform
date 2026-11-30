@@ -1,0 +1,69 @@
+# dbt unit tests: each runs the model's SQL on the rows written here instead of its real input, and
+# compares the result with the expected rows (only the columns each test lists; a row the model
+# returns that is not expected fails). They prove the logic, not the data. Every rate and code is
+# invented (AAA, BBB, CCC): no real fixing is written here; EUR is the one real code, since the
+# euro's own leg is the rule under test. Every fixture is format sql, every column typed.
+#
+# Exact decimals: the first test's legs have up to 10 fractional digits, and each expected cross
+# was computed exactly (Python decimal, 100 digits, quantized half up to 18 places). A quotient
+# whose scale Trino cut (to 8, as it types decimal(38,18) / decimal(20,10), or to the legs' 10) or
+# truncated instead of rounding (BBB to AAA, to EUR and to CCC, and CCC to AAA and to EUR round up
+# at the 18th digit) fails it.
+unit_tests:
+  - name: fx_rates_daily_crosses_every_ordered_pair_from_its_euro_legs
+    model: fx_crosses__fx_rates_daily  # the dbt name, <fence>__<table> (k2gen.model.dbt_model)
+    description: >-
+      Three currencies and the euro make twelve ordered pairs, each the quote's euro rate divided
+      by the base's, a euro leg 1, rounded half up to 18 fractional digits; no currency is paired
+      with itself.
+    given:
+      - input: source('ecb_fx_rates', 'gold_eur_rates_daily')  # k2_input renders source() in a unit test
+        format: sql
+        rows: |
+          select date '2026-01-05' as rate_date, cast('AAA' as varchar) as currency, cast(2 as decimal(20, 10)) as rate, false as is_carried, 0 as carried_days, cast(timestamp '2026-01-05 15:00:00 UTC' as timestamp(6) with time zone) as rate_available_at
+          union all select date '2026-01-05', 'BBB', cast('1.2345678901' as decimal(20, 10)), false, 0, timestamp '2026-01-05 15:00:00 UTC'
+          union all select date '2026-01-05', 'CCC', cast('98765.4321098765' as decimal(20, 10)), false, 0, timestamp '2026-01-05 15:00:00 UTC'
+    expect:
+      rows:
+        - {base_currency: AAA, quote_currency: BBB, rate: "0.61728394505"}
+        - {base_currency: AAA, quote_currency: CCC, rate: "49382.71605493825"}
+        - {base_currency: AAA, quote_currency: EUR, rate: "0.5"}
+        - {base_currency: BBB, quote_currency: AAA, rate: "1.620000014610780132"}
+        - {base_currency: BBB, quote_currency: CCC, rate: "80000.000730519971588560"}
+        - {base_currency: BBB, quote_currency: EUR, rate: "0.810000007305390066"}
+        - {base_currency: CCC, quote_currency: AAA, rate: "0.000020249999997722"}
+        - {base_currency: CCC, quote_currency: BBB, rate: "0.000012499999885856"}
+        - {base_currency: CCC, quote_currency: EUR, rate: "0.000010124999998861"}
+        - {base_currency: EUR, quote_currency: AAA, rate: 2}
+        - {base_currency: EUR, quote_currency: BBB, rate: "1.2345678901"}
+        - {base_currency: EUR, quote_currency: CCC, rate: "98765.4321098765"}
+
+  - name: fx_rates_daily_a_carried_leg_carries_the_cross_and_a_null_leg_nulls_it
+    model: fx_crosses__fx_rates_daily
+    description: >-
+      On 5 January AAA is carried two TARGET days and BBB published at 15:30: every pair with AAA is
+      carried two days, and a cross is known at the later leg's time, a euro pair at its other
+      leg's. On 6 January BBB's rate is null, six days old: every pair with BBB is null, not
+      carried and known at no time; AAA and the euro still cross.
+    given:
+      - input: source('ecb_fx_rates', 'gold_eur_rates_daily')
+        format: sql
+        rows: |
+          select date '2026-01-05' as rate_date, cast('AAA' as varchar) as currency, cast(2 as decimal(20, 10)) as rate, true as is_carried, 2 as carried_days, cast(timestamp '2026-01-05 15:00:00 UTC' as timestamp(6) with time zone) as rate_available_at
+          union all select date '2026-01-05', 'BBB', 4, false, 0, timestamp '2026-01-05 15:30:00 UTC'
+          union all select date '2026-01-06', 'AAA', 2, false, 0, timestamp '2026-01-06 15:00:00 UTC'
+          union all select date '2026-01-06', 'BBB', null, false, 6, null
+    expect:
+      rows:
+        - {rate_date: "2026-01-05", base_currency: AAA, quote_currency: BBB, rate: 2, is_carried: true, carried_days: 2, rate_available_at: "2026-01-05 15:30:00 UTC"}
+        - {rate_date: "2026-01-05", base_currency: BBB, quote_currency: AAA, rate: "0.5", is_carried: true, carried_days: 2, rate_available_at: "2026-01-05 15:30:00 UTC"}
+        - {rate_date: "2026-01-05", base_currency: EUR, quote_currency: AAA, rate: 2, is_carried: true, carried_days: 2, rate_available_at: "2026-01-05 15:00:00 UTC"}
+        - {rate_date: "2026-01-05", base_currency: AAA, quote_currency: EUR, rate: "0.5", is_carried: true, carried_days: 2, rate_available_at: "2026-01-05 15:00:00 UTC"}
+        - {rate_date: "2026-01-05", base_currency: EUR, quote_currency: BBB, rate: 4, is_carried: false, carried_days: 0, rate_available_at: "2026-01-05 15:30:00 UTC"}
+        - {rate_date: "2026-01-05", base_currency: BBB, quote_currency: EUR, rate: "0.25", is_carried: false, carried_days: 0, rate_available_at: "2026-01-05 15:30:00 UTC"}
+        - {rate_date: "2026-01-06", base_currency: AAA, quote_currency: BBB, rate: null, is_carried: false, carried_days: 6, rate_available_at: null}
+        - {rate_date: "2026-01-06", base_currency: BBB, quote_currency: AAA, rate: null, is_carried: false, carried_days: 6, rate_available_at: null}
+        - {rate_date: "2026-01-06", base_currency: EUR, quote_currency: AAA, rate: 2, is_carried: false, carried_days: 0, rate_available_at: "2026-01-06 15:00:00 UTC"}
+        - {rate_date: "2026-01-06", base_currency: AAA, quote_currency: EUR, rate: "0.5", is_carried: false, carried_days: 0, rate_available_at: "2026-01-06 15:00:00 UTC"}
+        - {rate_date: "2026-01-06", base_currency: EUR, quote_currency: BBB, rate: null, is_carried: false, carried_days: 6, rate_available_at: null}
+        - {rate_date: "2026-01-06", base_currency: BBB, quote_currency: EUR, rate: null, is_carried: false, carried_days: 6, rate_available_at: null}

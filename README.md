@@ -109,11 +109,11 @@ flowchart TB
   classDef ob fill:#f3f4f6,stroke:#6b7280,color:#111827
 ```
 
-19 long-running services and 4 one-shot init containers, 15.80 CPU / 27.750 GiB of declared
-limits at steady state and 17.30 CPU / 29.375 GiB at the bootstrap peak, under a 25 CPU / 48 GiB
+19 long-running services and 4 one-shot init containers, 15.80 CPU / 28.000 GiB of declared
+limits at steady state and 17.30 CPU / 29.625 GiB at the bootstrap peak, under a 25 CPU / 48 GiB
 ceiling (`python3 scripts/check-budget.py`; the run path's fetch, dbt and tools one-shots sit
 behind profiles, and its `bootstrap build` line, both dbt slots beside that peak, is 18.30 /
-30.875; [ADR-045](./docs/adr/ADR-045-ceiling-25-cpu-48-gib.md); [how the numbers are produced](./docs/operations/docker-resources.md#how-these-numbers-are-produced)).
+31.125; [ADR-045](./docs/adr/ADR-045-ceiling-25-cpu-48-gib.md); [how the numbers are produced](./docs/operations/docker-resources.md#how-these-numbers-are-produced)).
 The scheduler Airflow replaced is archived in [`legacy/prefect/`](./legacy/prefect/README.md), with no rollback path in the compose file.
 
 **Read the book.** [`docs/architecture/`](./docs/architecture/README.md) is written as numbered
@@ -167,7 +167,7 @@ measured on that date. Detail per failure: [failure modes](./docs/architecture/1
 ## Quick start
 
 Requires a Docker engine with at least 30 GiB of memory so every declared limit is honoured,
-the 29.375 GiB bootstrap peak included ([setup](./docs/development/setup.md)); measured usage is
+the 29.625 GiB bootstrap peak included ([setup](./docs/development/setup.md)); measured usage is
 far lower. On Docker Desktop the VM grows to its whole memory setting, so the host needs more
 RAM than that setting plus everything else it runs
 ([sizing](./docs/runbooks/docker-vm-oom-kill.md#2-size-the-vm-so-the-host-keeps-enough-memory)).
@@ -206,7 +206,8 @@ The old data catalog, notebooks and labs are archived in
 [`legacy/v3-lake-ingest/`](./legacy/v3-lake-ingest/); the new catalog is k2-api's catalog site. The
 new labs are the [dbt labs](./docs/development/dbt-labs/README.md): on the ECB products a source and
 a model, an incremental merge with a unit test, a failing test that rolls back; on Kraken's,
-`UNNEST WITH ORDINALITY` with window flags, and type-2 history from listings.
+`UNNEST WITH ORDINALITY` with window flags, and type-2 history from listings; and point-in-time
+joins across three domains, on `candles-eur`.
 
 Grafana is on http://localhost:3000, Airflow on http://localhost:8090 and Trino on
 https://localhost:8443, by password only ([ADR-060](./docs/adr/ADR-060-trino-logins-by-password-over-tls-under-a-local-ca.md)).

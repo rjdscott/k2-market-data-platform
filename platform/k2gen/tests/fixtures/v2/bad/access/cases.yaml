@@ -6,7 +6,9 @@
 # SQL written whole.
 # Indexes used below: silver_readings customProperties/6 is `policies`, /4 `partitioning`;
 # gold_daily_load's columns are load_date, station_id, readings, mean_value, and a gold delay on
-# load_date makes it a timestamp(6) with time zone first (access.delay-type); expectations/1 is the delayed
+# load_date makes it a timestamp(6) with time zone first (access.delay-type); a case not about the
+# delay names that column read_at, silver's read_at passed through, which carries the delay
+# (derived is not equal: access.inherit-delay); expectations/1 is the delayed
 # reader's row, /3 the silver base denial, /5 bronze, /6 landing_files, /9 SET SESSION,
 # /10 the builder's view replace, /16 svc.platform's, /19 the foreign view, /20 the session header.
 cases:
@@ -155,9 +157,10 @@ cases:
     changes:
       - {file: contracts/sensor-net/station-readings/silver_readings.odcs.yaml, set: customProperties/6/value/delayed_reader, value: {delay: {column: read_at, minutes: 20}, mask: [operator_note]}}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: roles, value: {role: delayed_reader, access: read}}
-      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: policies, value: {delayed_reader: {delay: {column: load_date, minutes: 20}}}}}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: policies, value: {delayed_reader: {delay: {column: read_at, minutes: 20}}}}}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/physicalType, value: timestamp(6) with time zone}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.read_at]}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/name, value: read_at}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/1/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.station_id]}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/2/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.operator_note]}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/3/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.value]}
@@ -166,37 +169,70 @@ cases:
     changes:
       - {file: contracts/sensor-net/station-readings/silver_readings.odcs.yaml, set: customProperties/6/value/delayed_reader, value: {delay: {column: read_at, minutes: 20}, mask: [operator_note]}}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: roles, value: {role: delayed_reader, access: read}}
-      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: policies, value: {delayed_reader: {delay: {column: load_date, minutes: 20}}}}}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: policies, value: {delayed_reader: {delay: {column: read_at, minutes: 20}}}}}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/physicalType, value: timestamp(6) with time zone}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.read_at]}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/name, value: read_at}
   - name: no row scope where the input scopes the role
     code: access.inherit-row-scope
     changes:
       - {file: contracts/sensor-net/station-readings/silver_readings.odcs.yaml, set: customProperties/6/value/delayed_reader, value: {delay: {column: read_at, minutes: 20}, rowScope: {column: region, values: [north, south]}}}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: roles, value: {role: delayed_reader, access: read}}
-      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: policies, value: {delayed_reader: {delay: {column: load_date, minutes: 20}}}}}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: policies, value: {delayed_reader: {delay: {column: read_at, minutes: 20}}}}}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/physicalType, value: timestamp(6) with time zone}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.read_at]}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/name, value: read_at}
   - name: a row scope wider than the input's
     code: access.inherit-row-scope
     changes:
       - {file: contracts/sensor-net/station-readings/silver_readings.odcs.yaml, set: customProperties/6/value/delayed_reader, value: {delay: {column: read_at, minutes: 20}, rowScope: {column: region, values: [north, south]}}}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: roles, value: {role: delayed_reader, access: read}}
-      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: policies, value: {delayed_reader: {delay: {column: load_date, minutes: 20}, rowScope: {column: station_id, values: [north, south, east]}}}}}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: policies, value: {delayed_reader: {delay: {column: read_at, minutes: 20}, rowScope: {column: station_id, values: [north, south, east]}}}}}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/physicalType, value: timestamp(6) with time zone}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: partitioning, value: [station_id]}}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.read_at]}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/name, value: read_at}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/1/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.region]}
   - name: a row scope on a column not derived from the input's scope column
     code: access.inherit-row-scope
     changes:
       - {file: contracts/sensor-net/station-readings/silver_readings.odcs.yaml, set: customProperties/6/value/delayed_reader, value: {delay: {column: read_at, minutes: 20}, rowScope: {column: region, values: [north, south]}}}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: roles, value: {role: delayed_reader, access: read}}
-      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: policies, value: {delayed_reader: {delay: {column: load_date, minutes: 20}, rowScope: {column: station_id, values: [north]}}}}}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: policies, value: {delayed_reader: {delay: {column: read_at, minutes: 20}, rowScope: {column: station_id, values: [north]}}}}}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/physicalType, value: timestamp(6) with time zone}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: partitioning, value: [station_id]}}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.read_at]}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/name, value: read_at}
       - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/1/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.station_id]}
+  # derived is not equal (the 2026-11-29 review): candles' window_start derives from trade_ts too
+  - name: a delay on a column derived from the input's delay column, not passing it through, with no neverEarlierThan
+    code: access.inherit-delay
+    changes:
+      - {file: contracts/sensor-net/station-readings/silver_readings.odcs.yaml, set: customProperties/6/value/delayed_reader, value: {delay: {column: read_at, minutes: 20}}}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: roles, value: {role: delayed_reader, access: read}}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: policies, value: {delayed_reader: {delay: {column: load_date, minutes: 20}}}}}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/physicalType, value: timestamp(6) with time zone}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.read_at]}
+  - name: a row scope on a column derived from the input's scope column, not passing it through
+    code: access.inherit-row-scope
+    changes:
+      - {file: contracts/sensor-net/station-readings/silver_readings.odcs.yaml, set: customProperties/6/value/delayed_reader, value: {delay: {column: read_at, minutes: 20}, rowScope: {column: region, values: [north, south]}}}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: roles, value: {role: delayed_reader, access: read}}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: policies, value: {delayed_reader: {delay: {column: read_at, minutes: 20}, rowScope: {column: station_id, values: [north]}}}}}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/physicalType, value: timestamp(6) with time zone}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, append: customProperties, value: {property: partitioning, value: [station_id]}}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.read_at]}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/0/name, value: read_at}
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/1/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.station_id, sensor-net.station-readings.silver_readings.region]}
+  # lineage: what the inherit-* rules follow names real columns
+  - name: a derivation from a misspelt input column, which would leave a column computed from a masked one shown
+    code: access.lineage-unknown
+    changes:
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/2/transformSourceObjects, value: [sensor-net.station-readings.silver_readings.operator_note, sensor-net.station-readings.silver_readings.statoin_id]}
+  - name: a derivation from a table the output neither reads nor shares a product with
+    code: access.lineage-unknown
+    changes:
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/1/transformSourceObjects, value: [sensor-net.station-readings.bronze_readings.station_id]}
   # coverage: tests/access/expectations.yaml
   - name: no read row for a role with a policy
     code: access.expectation-missing

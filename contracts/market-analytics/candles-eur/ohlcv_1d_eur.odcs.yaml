@@ -1,0 +1,137 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: market-analytics.candles-eur.ohlcv_1d_eur
+name: ohlcv_1d_eur
+version: 1.0.0
+domain: market-analytics
+description:
+  purpose: >-
+    One row per row of market-analytics.candles.ohlcv_1d: the candle's open, high, low and close in
+    euros, with the instrument's quote asset as at window_end, its currency, and the ECB rate the
+    values were divided by, the newest published by window_end; rate_missing where there is none.
+team:
+  name: analytics-team
+schema:
+  - id: ohlcv_1d_eur
+    name: ohlcv_1d_eur
+    physicalName: candles_eur.ohlcv_1d_eur
+    physicalType: table
+    properties:
+      - name: venue
+        physicalType: varchar
+        transformSourceObjects: [market-analytics.candles.ohlcv_1d.venue]
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 1
+        description: The venue the candle's trades happened on.
+      - name: instrument_id
+        physicalType: varchar
+        transformSourceObjects: [market-analytics.candles.ohlcv_1d.instrument_id]
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 2
+        description: The security master's instrument the candle is of.
+        relationships:
+          - type: foreignKey
+            to: reference-data/security-master/instrument.odcs.yaml#/schema/instrument/properties/instrument_id
+            customProperties:
+              - {property: asOf, value: valid}
+              - {property: asOfColumn, value: window_end}
+      - name: window_start
+        physicalType: timestamp(6) with time zone
+        transformSourceObjects: [market-analytics.candles.ohlcv_1d.window_start]
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 3
+        description: The day's first instant, inclusive, in UTC, at midnight.
+        customProperties:
+          - property: time
+            value: event
+      - name: window_end
+        physicalType: timestamp(6) with time zone
+        transformSourceObjects: [market-analytics.candles.ohlcv_1d.window_end]
+        required: true
+        description: >-
+          The day's end, exclusive, in UTC: the next midnight. The instant the instrument is read
+          as of (valid time) and the rate known by (knowledge time); the delayed_reader's delay is
+          on it, as on the candle's.
+        customProperties:
+          - property: time
+            value: event
+      - name: quote_asset
+        physicalType: varchar
+        # the instrument version holding at window_end: valid_from <= window_end < valid_to
+        transformSourceObjects: [reference-data.security-master.instrument.quote_asset, reference-data.security-master.instrument.valid_from, reference-data.security-master.instrument.valid_to, market-analytics.candles.ohlcv_1d.window_end]
+        description: >-
+          The asset the instrument is priced in, from its version that held at window_end; null
+          when no version did, which the security master's unbroken history rules out.
+        relationships:
+          - type: foreignKey
+            to: reference-data/security-master/asset.odcs.yaml#/schema/asset/properties/asset_code
+      - name: quote_currency
+        physicalType: varchar
+        transformSourceObjects: [market-analytics.candles-eur.ohlcv_1d_eur.quote_asset, reference-data.security-master.asset.asset_code, reference-data.security-master.asset.kind]
+        description: >-
+          The quote asset's ISO 4217 code when the security master's asset table says it is fiat;
+          null for a stablecoin or crypto quote, which has no currency.
+      - name: rate_date
+        physicalType: date
+        # the newest rate of the currency known at window_end: recorded_at <= window_end < known_to
+        transformSourceObjects: [fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate_date, fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate, fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate_available_at, fx-reference.ecb-fx-rates.gold_eur_rates_daily.currency, market-analytics.candles-eur.ohlcv_1d_eur.quote_currency, market-analytics.candles.ohlcv_1d.window_end]
+        description: >-
+          The TARGET day of the fx-reference.ecb-fx-rates.gold_eur_rates_daily row eur_rate is,
+          the newest one known at window_end and at most six days before window_start's day; null
+          for a euro quote, which needs none, and where rate_missing.
+      - name: eur_rate
+        physicalType: decimal(20,10)
+        transformSourceObjects: [fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate, fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate_date, fx-reference.ecb-fx-rates.gold_eur_rates_daily.rate_available_at, fx-reference.ecb-fx-rates.gold_eur_rates_daily.currency, market-analytics.candles-eur.ohlcv_1d_eur.quote_currency, market-analytics.candles.ohlcv_1d.window_end]
+        description: >-
+          Units of the quote currency per one euro, the ECB's reference rate of rate_date (carried
+          by the ECB product for up to five TARGET days where the day had none); 1 for a euro
+          quote; null where rate_missing.
+      - name: open_eur
+        physicalType: decimal(38,18)
+        transformSourceObjects: [market-analytics.candles.ohlcv_1d.open, market-analytics.candles-eur.ohlcv_1d_eur.eur_rate]
+        description: The candle's open divided by eur_rate, rounded half up to 18 fractional digits; null where rate_missing.
+      - name: high_eur
+        physicalType: decimal(38,18)
+        transformSourceObjects: [market-analytics.candles.ohlcv_1d.high, market-analytics.candles-eur.ohlcv_1d_eur.eur_rate]
+        description: The candle's high divided by eur_rate, as open_eur.
+      - name: low_eur
+        physicalType: decimal(38,18)
+        transformSourceObjects: [market-analytics.candles.ohlcv_1d.low, market-analytics.candles-eur.ohlcv_1d_eur.eur_rate]
+        description: The candle's low divided by eur_rate, as open_eur.
+      - name: close_eur
+        physicalType: decimal(38,18)
+        transformSourceObjects: [market-analytics.candles.ohlcv_1d.close, market-analytics.candles-eur.ohlcv_1d_eur.eur_rate]
+        description: The candle's close divided by eur_rate, as open_eur.
+      - name: rate_missing
+        physicalType: boolean
+        transformSourceObjects: [market-analytics.candles-eur.ohlcv_1d_eur.eur_rate]
+        required: true
+        description: >-
+          True where the candle has no euro value: a stablecoin or crypto quote, or a currency with
+          no rate known at window_end (the ECB input paused, the currency not fixed, its rate null
+          in the ECB product after five TARGET days carried, or its newest fixing seven days or more
+          before the candle's day). A later build with a rate values the row.
+roles:
+  - role: full_reader
+    access: read
+  - role: delayed_reader
+    access: read
+customProperties:
+  - property: layer
+    value: gold
+  - property: build
+    value: dbt
+  - property: backup
+    value: rebuild  # recomputed from its three inputs (make rebuild on the chain, past the seven days a build rewrites)
+  - property: partitioning
+    value: [year(window_start)]
+  - property: policies
+    value:
+      delayed_reader:
+        # candles delays window_end 20 minutes for this role; this table's window_end is the
+        # candle's (access.inherit-delay). candles masks through_load_seq, which reaches no column
+        # here: every column declares what it derives from (access.inherit-mask).
+        delay: {column: window_end, minutes: 20}

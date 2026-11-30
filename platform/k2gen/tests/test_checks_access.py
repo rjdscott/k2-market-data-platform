@@ -18,7 +18,7 @@ CODES = {"principal-duplicate", "principal-collides", "role-undeclared", "policy
          "role-requirement-unmet", "grant-unknown-principal", "grant-unknown-role", "grant-role-not-offered", "grant-two-roles",
          "grant-to-platform", "inherit-role", "inherit-delay", "inherit-mask", "inherit-row-scope", "inherit-undeclared",
          "expectation-missing", "expectation-weak", "expectation-unknown-principal", "delay-type", "row-scope-unpartitioned",
-         "connector-role", "input-undeclared", "role-within-invalid"}
+         "connector-role", "input-undeclared", "role-within-invalid", "lineage-unknown"}
 SILVER = "contracts/sensor-net/station-readings/silver_readings.odcs.yaml"
 GOLD = "contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml"
 
@@ -115,34 +115,82 @@ def _derived(column: int, *sources: str) -> dict[str, Any]:
             "value": [f"sensor-net.station-readings.silver_readings.{s}" for s in sources]}
 
 
+def _column(name: str, physical: str, *sources: str) -> dict[str, Any]:
+    return {"file": GOLD, "append": "schema/0/properties", "value": {
+        "name": name, "physicalType": physical, "description": "x",
+        "transformSourceObjects": [f"sensor-net.station-readings.silver_readings.{s}" for s in sources]}}
+
+
+NEVER_EARLIER = {"file": GOLD, "append": "schema/0/properties/0/customProperties", "value": {
+    "property": "neverEarlierThan", "value": {"input": "sensor-net.station-readings.silver_readings.read_at", "latest": "last_read_at"}}}
+# gold delays delayed_reader 30 minutes on load_date, derived from silver's read_at (20 minutes) and
+# declared never earlier than it through last_read_at; scope [north] within [north, south] on
+# silver's region passed through; operator_note reaches no column of the output.
+STRICT = [
+    {"file": SILVER, "set": "customProperties/6/value/delayed_reader",
+     "value": {"delay": {"column": "read_at", "minutes": 20}, "mask": ["operator_note"],
+               "rowScope": {"column": "region", "values": ["north", "south"]}}},
+    {"file": GOLD, "append": "roles", "value": {"role": "delayed_reader", "access": "read"}},
+    {"file": GOLD, "append": "customProperties", "value": {"property": "policies", "value": {"delayed_reader": {
+        "delay": {"column": "load_date", "minutes": 30}, "rowScope": {"column": "region", "values": ["north"]}}}}},
+    {"file": GOLD, "set": "schema/0/properties/0/physicalType", "value": "timestamp(6) with time zone"},
+    {"file": GOLD, "append": "customProperties", "value": {"property": "partitioning", "value": ["region"]}},
+    _derived(0, "read_at"), _derived(1, "station_id"), _derived(2, "station_id"), _derived(3, "value"),
+    _column("region", "varchar", "region"), _column("last_read_at", "timestamp(6) with time zone", "read_at"), NEVER_EARLIER,
+]
+
+
 def test_an_output_at_least_as_strict_on_every_dimension_passes() -> None:
-    # delay 30 >= 20 on a column derived from read_at; scope [north] within [north, south] on a
-    # column derived from region; operator_note reaches no column of the output.
-    steps = [
-        {"file": SILVER, "set": "customProperties/6/value/delayed_reader",
-         "value": {"delay": {"column": "read_at", "minutes": 20}, "mask": ["operator_note"],
-                   "rowScope": {"column": "region", "values": ["north", "south"]}}},
-        {"file": GOLD, "append": "roles", "value": {"role": "delayed_reader", "access": "read"}},
-        {"file": GOLD, "append": "customProperties", "value": {"property": "policies", "value": {"delayed_reader": {
-            "delay": {"column": "load_date", "minutes": 30}, "rowScope": {"column": "station_id", "values": ["north"]}}}}},
-        {"file": GOLD, "set": "schema/0/properties/0/physicalType", "value": "timestamp(6) with time zone"},
-        {"file": GOLD, "append": "customProperties", "value": {"property": "partitioning", "value": ["station_id"]}},
-        _derived(0, "read_at"), _derived(1, "station_id", "region"), _derived(2, "station_id"), _derived(3, "value"),
-    ]
-    assert codes(changed(steps)) == set()
+    assert codes(changed(STRICT)) == set()
+
+
+@pytest.mark.parametrize("step", [
+    {"file": GOLD, "set": "schema/0/properties/0/customProperties/1/value/input",
+     "value": "sensor-net.station-readings.silver_readings.region"},  # another input column
+    {"file": GOLD, "set": "schema/0/properties/0/customProperties/1/value/latest", "value": "load_date"},  # itself: proves nothing
+    {"file": GOLD, "set": "schema/0/properties/0/customProperties/1/value/latest", "value": "readings"},  # not derived from read_at
+    {"file": GOLD, "set": "schema/0/properties/0/customProperties/1/value/latest", "value": "last_seen"},  # no such column
+    {"file": GOLD, "set": "customProperties/1/value", "value": {"code": "daily_load@1"}},  # no dbt test runs on a transform
+    {"file": GOLD, "remove": "schema/0/properties/0/customProperties/1"},  # no declaration: derived is not equal
+], ids=["input", "itself", "underived", "unknown", "transform", "undeclared"])
+def test_a_delay_on_a_derived_column_holds_only_with_a_proof_that_runs(step: dict[str, Any]) -> None:
+    found = access.check(docset(changed([*STRICT, step])), None)
+    assert {f.code for f in found} == {"access.inherit-delay"}, [f.message for f in found]
+    assert "derives from sensor-net.station-readings.silver_readings.read_at" in found[0].message
+
+
+REGION = "schema/0/properties/4"  # appended by STRICT, after gold's four
+
+
+@pytest.mark.parametrize("steps", [
+    [{"file": GOLD, "set": f"{REGION}/name", "value": "region_code"},  # one entry, another name: upper(region), say
+     {"file": GOLD, "set": "customProperties/3/value/delayed_reader/rowScope/column", "value": "region_code"},
+     {"file": GOLD, "set": "customProperties/4/value", "value": ["region_code"]}],
+    [{"file": GOLD, "set": f"{REGION}/transformLogic", "value": "upper(region)"}],  # its own name, but said transformed
+    [{"file": GOLD, "set": f"{REGION}/transformDescription", "value": "The region, upper case."}],
+], ids=["renamed", "logic", "description"])
+def test_a_row_scope_holds_only_on_the_input_column_passed_through(steps: list[dict[str, Any]]) -> None:
+    found = access.check(docset(changed([*STRICT, *steps])), None)
+    assert {f.code for f in found} == {"access.inherit-row-scope"}, [f.message for f in found]
+    assert "does not pass it through" in found[0].message
+
+
+# gold offers delayed_reader over silver's, which masks operator_note; readings derives from it,
+# masked; the delay is on silver's read_at, passed through as gold's first column
+MASKED = [
+    {"file": SILVER, "set": "customProperties/6/value/delayed_reader",
+     "value": {"delay": {"column": "read_at", "minutes": 20}, "mask": ["operator_note"]}},
+    {"file": GOLD, "append": "roles", "value": {"role": "delayed_reader", "access": "read"}},
+    {"file": GOLD, "append": "customProperties", "value": {"property": "policies", "value": {"delayed_reader": {
+        "delay": {"column": "read_at", "minutes": 20}, "mask": ["readings"]}}}},
+    {"file": GOLD, "set": "schema/0/properties/0/physicalType", "value": "timestamp(6) with time zone"},
+    {"file": GOLD, "set": "schema/0/properties/0/name", "value": "read_at"},
+    _derived(0, "read_at"), _derived(1, "station_id"), _derived(2, "operator_note"), _derived(3, "value"),
+]
 
 
 def test_a_masked_input_column_may_reach_the_output_masked() -> None:
-    steps = [
-        {"file": SILVER, "set": "customProperties/6/value/delayed_reader",
-         "value": {"delay": {"column": "read_at", "minutes": 20}, "mask": ["operator_note"]}},
-        {"file": GOLD, "append": "roles", "value": {"role": "delayed_reader", "access": "read"}},
-        {"file": GOLD, "append": "customProperties", "value": {"property": "policies", "value": {"delayed_reader": {
-            "delay": {"column": "load_date", "minutes": 20}, "mask": ["readings"]}}}},
-        {"file": GOLD, "set": "schema/0/properties/0/physicalType", "value": "timestamp(6) with time zone"},
-        _derived(0, "read_at"), _derived(1, "station_id"), _derived(2, "operator_note"), _derived(3, "value"),
-    ]
-    assert codes(changed(steps)) == set()
+    assert codes(changed(MASKED)) == set()
 
 
 def test_an_output_may_offer_a_role_within_one_its_input_offers() -> None:
@@ -230,6 +278,7 @@ def test_an_expression_k2gen_cannot_read_stands_for_every_input_port() -> None:
 
 CURRENCY = "contracts/reference-data/currency-master/currency.odcs.yaml"
 ASSET = "contracts/reference-data/security-master/asset.odcs.yaml"
+CANDLES_EUR = "contracts/market-analytics/candles-eur/"  # reads asset, so it came after the decision
 
 
 def _no_currency_role() -> dict[str, bytes]:
@@ -238,7 +287,14 @@ def _no_currency_role() -> dict[str, bytes]:
     from test_repository_documents import repository_set
 
     assert access.check(repository_set(), None) == []
-    return changed([{"file": CURRENCY, "remove": "roles"}, {"file": ASSET, "remove": "roles"}], repository_set().documents)
+    before = {p: b for p, b in repository_set().documents.items() if not p.startswith(CANDLES_EUR)}
+    # its builder's declaration and rows go with it: a dbt_<fence> with no product collides
+    principals, rows = "contracts/access/principals.yaml", "tests/access/expectations.yaml"
+    declared = before[principals].decode()
+    start = declared.index("  - id: dbt_candles_eur\n")
+    before[principals] = (declared[:start] + declared[declared.index("  #", start):]).encode()
+    before[rows] = b"".join(line for line in before[rows].splitlines(keepends=True) if b"dbt_candles_eur" not in line)
+    return changed([{"file": CURRENCY, "remove": "roles"}, {"file": ASSET, "remove": "roles"}], before)
 
 
 def test_the_reviewers_exploit_on_the_security_master_is_refused() -> None:
@@ -284,6 +340,68 @@ def test_public_reader_within_full_reader_would_offer_internal_data_publicly() -
     assert codes(changed([{"file": "contracts/access/roles.yaml", "set": "roles/full_reader/within", "value": ["public_reader"]}])) == set()
 
 
+def test_a_registered_transform_is_held_to_every_input_port() -> None:
+    """Plan 005: a registered transform as strict as any input. k2gen reads no code, so gold as a
+    transform reads every input port: over bronze, which its port omits and which offers no role,
+    it is refused twice, where the dbt model reading silver alone is no finding."""
+    code = {"file": GOLD, "set": "customProperties/1/value", "value": {"code": "daily_load@1"}}
+    assert codes(changed([code])) == set()
+    found = access.check(docset(changed([code, BRONZE_PORT])), None)
+    assert {f.code for f in found} == {"access.input-undeclared", "access.inherit-role"}, [f.message for f in found]
+    (undeclared,) = [f for f in found if f.code == "access.input-undeclared"]
+    assert "build {code: daily_load@1}, a registered transform k2gen cannot read" in undeclared.message
+
+
+WEEKLY = "contracts/ops-insight/daily-load/gold_weekly.odcs.yaml"
+
+
+def _weekly(masked: bool) -> set[str]:
+    """MASKED with a sibling of gold, gold_weekly, each column derived from gold's of its name,
+    delayed 20 minutes on read_at, readings masked or not: the inherit-* and lineage codes
+    `access.check` reports."""
+    documents = changed(MASKED)
+    weekly = model.parse(GOLD, documents[GOLD])
+    weekly |= {"id": "ops-insight.daily-load.gold_weekly", "name": "gold_weekly"}
+    weekly["schema"][0] |= {"id": "gold_weekly", "name": "gold_weekly", "physicalName": "daily_load.gold_weekly"}
+    for c in weekly["schema"][0]["properties"]:
+        c["transformSourceObjects"] = [f"ops-insight.daily-load.gold_daily_load.{c['name']}"]
+    if not masked:
+        del next(p for p in weekly["customProperties"] if p["property"] == "policies")["value"]["delayed_reader"]["mask"]
+    assert model.schema_errors("contract", weekly) == []
+    port = {"name": "gold_weekly", "version": "1.0.0", "contractId": "ops-insight.daily-load.gold_weekly",
+            "inputContracts": [{"id": "ops-insight.daily-load.gold_daily_load", "version": "1.0.0"}]}
+    documents = changed([{"file": WEEKLY, "text": yaml.safe_dump(weekly, sort_keys=False)},
+                         {"file": DAILY, "append": "outputPorts", "value": port}], documents)
+    return {c for c in codes(documents) if c.startswith(("access.inherit", "access.lineage"))}
+
+
+def test_a_column_derived_through_a_sibling_is_held_to_the_input_column_it_comes_from() -> None:
+    """Lineage naming the product's own table is followed to the input's columns: weekly's readings
+    come from silver's operator_note through gold's, so shown it is refused; weekly's delay on
+    gold's read_at is on silver's read_at passed through twice, so it passes. Renamed on the way,
+    it no longer passes silver's through."""
+    assert _weekly(masked=False) == {"access.inherit-mask"}
+    assert _weekly(masked=True) == set()
+    own = {"d.p.a": {"schema": [{"properties": [{"name": "ts", "transformSourceObjects": ["d.q.i.ts"]},
+                                                {"name": "at", "transformSourceObjects": ["d.q.i.ts"]}]}]}}
+    assert access._passes({"name": "ts", "transformSourceObjects": ["d.p.a.ts"]}, own) == "d.q.i.ts"
+    assert access._passes({"name": "at", "transformSourceObjects": ["d.p.a.at"]}, own) is None
+
+
+def test_lineage_through_own_tables_is_none_where_any_step_declares_none() -> None:
+    """The safe side: a column on the way with no derivation, one its table lacks, or a cycle makes
+    the whole derivation undeclared (access.inherit-undeclared then asks for it), never partial."""
+    def table(**columns: list[str] | None) -> dict[str, Any]:
+        return {"schema": [{"properties": [{"name": n, **({} if s is None else {"transformSourceObjects": s})}
+                                           for n, s in columns.items()]}]}
+
+    own = {"d.p.a": table(x=["d.q.i.x"], y=None, z=["d.p.a.z"]),
+           "d.p.b": table(w=["d.p.a.x", "d.q.i.v"], u=["d.p.a.y", "d.q.i.v"], t=["d.p.a.nope"], s=["d.p.a.z"])}
+    column = {c["name"]: c for c in own["d.p.b"]["schema"][0]["properties"]}
+    assert access._lineage(column["w"], own) == {"d.q.i.x", "d.q.i.v"}
+    assert [access._lineage(column[n], own) for n in ("u", "t", "s")] == [None, None, None]
+
+
 ENRICHED = FIXTURES / "enriched"
 EUR = "contracts/market-analytics/enriched-candles/ohlcv_1d_eur.odcs.yaml"
 EUR_PRODUCT = "contracts/market-analytics/enriched-candles/product.odps.yaml"
@@ -320,7 +438,7 @@ def test_the_enriched_fixture_delayed_10_minutes_over_candles_20_fails() -> None
 def test_the_enriched_fixture_over_an_input_offering_no_role_fails() -> None:
     """Plan 005's exit, the role: with the security master's asset offering no role (it offers
     full_reader since 2026-11-28), nothing stands in for it, so an output reading it offers neither
-    full_reader nor delayed_reader."""
+    full_reader nor delayed_reader: the fixture, and the real candles-eur, which reads asset too."""
     asset = "reference-data.security-master.asset"
     found = enriched(
         {"file": ASSET, "remove": "roles"},
@@ -328,8 +446,9 @@ def test_the_enriched_fixture_over_an_input_offering_no_role_fails() -> None:
                                                                 "customProperties": [{"property": "required", "value": True},
                                                                                      {"property": "maxLagMinutes", "value": None}]}},
         {"file": EUR_PRODUCT, "append": "outputPorts/0/inputContracts", "value": {"id": asset, "version": "1.0.0"}})
-    assert sorted((f.code, f.message.split(" offers ")[1].split(",")[0]) for f in found) == [
-        ("access.inherit-role", "delayed_reader"), ("access.inherit-role", "full_reader")], [f.message for f in found]
+    real = CANDLES_EUR + "ohlcv_1d_eur.odcs.yaml"
+    assert sorted((f.path, f.code, f.message.split(" offers ")[1].split(",")[0]) for f in found) == sorted(
+        (path, "access.inherit-role", role) for path in (EUR, real) for role in ("delayed_reader", "full_reader")), [f.message for f in found]
     assert all(f"its input {asset} offers neither" in f.message for f in found)
 
 
@@ -342,3 +461,27 @@ def test_the_enriched_fixture_joins_the_type_2_instrument_only_as_of_a_time() ->
     (unexpected,) = enriched({"file": EUR, "set": "schema/0/properties/4/relationships/0/customProperties",
                               "value": [{"property": "asOf", "value": "known"}, {"property": "asOfColumn", "value": "window_end"}]})
     assert unexpected.code == "docs.relationship-as-of-unexpected"
+
+
+CANDLES_1D = "contracts/market-analytics/candles/ohlcv_1d.odcs.yaml"
+
+
+def test_candles_delayed_on_window_start_is_refused() -> None:
+    """The 2026-11-29 review's case on the real documents: window_start derives from trade_ts as
+    truly as window_end, and a delay on it shows today's candle while its trades are seconds old.
+    window_end holds because it declares neverEarlierThan trade_ts through last_trade_at, whose dbt
+    test the model carries; window_start declares none, so moved there the delay is refused."""
+    from test_repository_documents import repository_set
+
+    documents = dict(repository_set().documents)
+    (table,) = [t for p in model.load(repository_set()).products for t in p.tables if t.path == CANDLES_1D]
+    (proof,) = [q for q in table.quality if q.name == "window_end_never_earlier_than_last_trade_at"]
+    assert proof.query == 'select count(*) from ${table} where not coalesce("window_end" >= "last_trade_at", false)'
+    assert proof.thresholds == {"mustBe": 0}
+    doc = model.parse(CANDLES_1D, documents[CANDLES_1D])
+    at = next(i for i, p in enumerate(doc["customProperties"]) if p["property"] == "policies")
+    found = access.check(docset(changed([{"file": CANDLES_1D, "set": f"customProperties/{at}/value/delayed_reader/delay/column",
+                                          "value": "window_start"}], documents)), None)
+    assert (CANDLES_1D, "access.inherit-delay") in {(f.path, f.code) for f in found}, [f.message for f in found]
+    (refused,) = [f for f in found if f.path == CANDLES_1D]
+    assert "on window_start, which derives from market-analytics.canonical-trades.trades.trade_ts" in refused.message

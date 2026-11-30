@@ -814,6 +814,7 @@ class OutputPort:
 class Relationship:
     to: str  # <domain>/<product>/<table>.odcs.yaml#/schema/<table>/properties/<column>
     as_of: AsOf | None
+    as_of_column: str | None = None  # with as_of: the referring table's column the join is as of
 
 
 @dataclass(frozen=True)
@@ -890,6 +891,27 @@ def quality_of(entry: Mapping[str, Any]) -> Quality:
     return Quality(entry.get("name"), entry.get("type", "library"), entry.get("engine"), entry.get("description"),
                    entry.get("implementation"), entry.get("query"), entry.get("metric"), entry.get("arguments"),
                    entry.get("unit"), {k: entry[k] for k in QUALITY_OPERATORS if k in entry})
+
+
+# A column property, {input: <contract id>.<column>, latest: <column>}: the column is never earlier
+# than the input column, which `latest`, another column of its table, holds the latest value of
+# among each row's input rows. checks.access accepts a delay on it for the input's on that alone.
+NEVER_EARLIER = "neverEarlierThan"
+
+
+def never_earlier_proof(column: Mapping[str, Any]) -> Quality | None:
+    """The sql rule proving a column's neverEarlierThan, a dbt test of its table like any quality
+    rule: on every row the column is at or after `latest`, a null on either side failing. None for
+    a column that declares none."""
+    declared = next((p["value"] for p in column.get("customProperties", ()) if p["property"] == NEVER_EARLIER), None)
+    if declared is None:
+        return None
+    name, latest = column["name"], declared["latest"]
+    return Quality(f"{name}_never_earlier_than_{latest}", "sql", None,
+                   f"{name} is never earlier than {latest}, the latest {declared['input']} among the row's input rows: "
+                   f"a delay on {name} is at least as strict as one on {declared['input']} (k2gen check, access.inherit-delay).",
+                   None, query=f"select count(*) from ${{table}} where not coalesce({quote_ident(name)} >= {quote_ident(latest)}, false)",
+                   thresholds={"mustBe": 0})
 
 
 @dataclass(frozen=True)
@@ -1346,16 +1368,17 @@ def _column(c: Mapping[str, Any], where: str, errors: list[str]) -> Column:
     props = _props(c.get("customProperties"), f"{where}/customProperties", errors)
     if "quality" in c:  # ODCS allows it; the model, the emitters and S05 read the table's only
         errors.append(f"{where}/quality: K2 reads quality on the table, schema/0/quality; move it there")
-    relationships = tuple(
-        Relationship(r["to"], _props(r.get("customProperties"), f"{where}/relationships/{i}/customProperties", errors).get("asOf"))
-        for i, r in enumerate(c.get("relationships", ())))
+    relationships = []
+    for i, r in enumerate(c.get("relationships", ())):
+        rel = _props(r.get("customProperties"), f"{where}/relationships/{i}/customProperties", errors)
+        relationships.append(Relationship(r["to"], rel.get("asOf"), rel.get("asOfColumn")))
     return Column(
         name=c["name"], physical_type=c["physicalType"], logical_type=c.get("logicalType"),
         pattern=c.get("logicalTypeOptions", {}).get("pattern"), description=c.get("description"),
         required=c.get("required", False), primary_key=c.get("primaryKey", False),
         primary_key_position=c.get("primaryKeyPosition"), unique=c.get("unique", False),
         classification=c.get("classification"), unit=props.get("unit"), time=props.get("time"),
-        relationships=relationships)
+        relationships=tuple(relationships))
 
 
 def _table(path: str, doc: Mapping[str, Any], errors: list[str]) -> Table:
@@ -1377,7 +1400,8 @@ def _table(path: str, doc: Mapping[str, Any], errors: list[str]) -> Table:
         columns=tuple(_column(c, f"{path}#/schema/0/properties/{i}", errors) for i, c in enumerate(schema["properties"])),
         roles=tuple(TableRole(r["role"], r.get("firstLevelApprovers")) for r in doc.get("roles", ())),
         policies=policies,
-        quality=tuple(quality_of(q) for q in schema.get("quality", ())),
+        quality=(*(quality_of(q) for q in schema.get("quality", ())),
+                 *filter(None, map(never_earlier_proof, schema["properties"]))),
         sla=tuple(Sla(s["property"], s.get("value"), s.get("unit"), s.get("element")) for s in doc.get("slaProperties", ())))
 
 

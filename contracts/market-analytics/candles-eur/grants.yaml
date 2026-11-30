@@ -1,0 +1,6 @@
+# Owner-only, as candles is: the candles are Kraken's trades, whose terms are not recorded, so
+# nobody holds a role (docs.terms-missing refuses a grant outside the team until they are, on this
+# product and every one upstream of it). ohlcv_1d_eur offers full_reader and delayed_reader
+# (window_end delayed 20 minutes, as the candles are), the roles a consumer is granted once the
+# owner records the terms; k2gen check then wants a read row of the table by each holder.
+grants: []

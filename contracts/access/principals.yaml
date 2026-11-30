@@ -52,6 +52,10 @@ principals:
     kind: service
     owner: analytics-team
     description: Builds market-analytics.candles from canonical-trades' tested trades.
+  - id: dbt_candles_eur
+    kind: service
+    owner: analytics-team
+    description: Builds market-analytics.candles-eur from candles' tested ohlcv_1d, the security master and the ECB's rates.
   # The access canary's readers, one per role (contracts/governance/access-canary/grants.yaml).
   - id: p.canary-full
     kind: person

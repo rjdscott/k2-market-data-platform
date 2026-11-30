@@ -2,7 +2,7 @@ apiVersion: v3.2.0
 kind: DataContract
 id: market-analytics.candles.ohlcv_5m
 name: ohlcv_5m
-version: 1.0.0
+version: 1.0.1
 domain: market-analytics
 description:
   purpose: >-
@@ -52,6 +52,10 @@ schema:
         customProperties:
           - property: time
             value: event
+          # last_trade_at is the latest trade_ts counted: k2gen compiles this into a dbt test of
+          # window_end >= last_trade_at on every row, so the delay on window_end holds for trade_ts's
+          - property: neverEarlierThan
+            value: {input: market-analytics.canonical-trades.trades.trade_ts, latest: last_trade_at}
       - name: open
         physicalType: decimal(38,18)
         # The price of the first (last) trade by trade_ts; the venue row's key only breaks a tie

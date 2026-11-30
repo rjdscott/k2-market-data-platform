@@ -6,6 +6,9 @@ container: /work is the lake's state, /work/rp the run's files, /work/backup the
     restore_path_probe.py where <table>                  the table's location as <bucket>/<prefix>/, for the script's wipe
     restore_path_probe.py data-file <table>              one data file of the table's main snapshot, as <bucket>/<key>
     restore_path_probe.py touch-holds                    an operator hold and its release: a commit since the run
+    restore_path_probe.py touch-runs <n>                 n run-record rows as svc.runs, one INSERT (one snapshot) each
+    restore_path_probe.py history <release id> <label>   each restore table's snapshots, refs and objects to rp/history-<label>.json
+    restore_path_probe.py dangle <release id> [<table>...]  the manifest list, as <bucket>/<key>, of each snapshot no ref names
     restore_path_probe.py claim <name> <release id> ...  one PASS or FAIL line; exit 1 on a FAIL
 
 Only `plant` writes, the damage claim 13 needs; the restore itself is scripts/restore.py."""
@@ -30,6 +33,9 @@ ROWS = {"k2.ecb_fx_rates.bronze_daily": ("dbt_ecb_fx_rates", "lake.ecb_fx_rates.
 # The access canary: a product whose own dbt output is a rebuild table (not in the backup), which the drill destroys
 AC, CANARY, CANARY_VIEW = "governance.access-canary", "governance.access_canary__base.events", "governance.access_canary.events"
 CANARY_BUILD = "governance_build.access_canary__base.events"  # as the wrapper names it, and its run records
+# What the drill leaves for rebuild, in the order the restore prints: the owners of the rebuild tables it destroys (the
+# canary's output, kraken-trades' bronze) and every product downstream of one (candles-eur, phase 005, reads candles)
+LEFT = [AC, "market-capture.kraken-trades", "market-analytics.canonical-trades", "market-analytics.candles", "market-analytics.candles-eur"]
 cmd, args = sys.argv[1], sys.argv[2:]
 
 
@@ -90,6 +96,45 @@ def state(rid):
     return out
 
 
+def restore_tables(rid):
+    return [e["table"] for e in backup_set(rid)["entries"] if e["kind"] == "table" and e["mode"] == "restore"]
+
+
+def history(rid):
+    """Per restore table, as the catalog serves it and as the store holds it (the backup key): its
+    snapshots, the snapshots its metadata file lists, those whose manifest list is not in the store, its
+    refs, every object at its location, and main's lineage as [snapshot, a Kafka resume point]."""
+    import backup_lake as bl
+    out = {}
+    for t in restore_tables(rid):
+        d = load(t)
+        if d is None:
+            out[t] = None
+            continue
+        meta = d["metadata"]
+        bucket, key = bl.split(meta["location"].rstrip("/") + "/x")
+        objects = {f"s3://{bucket}/{k}": n for k, n in bl.ls(bucket, key[:-1])}
+        snaps = {s["snapshot-id"]: s for s in meta.get("snapshots") or []}
+        lineage, at = [], (meta.get("refs") or {}).get("main", {}).get("snapshot-id")
+        while at in snaps and len(lineage) < 50:
+            summary = snaps[at].get("summary") or {}
+            lineage.append([at, bl.RESUME in summary and summary.get(bl.JOB) == bl.CONNECTOR])
+            at = snaps[at].get("parent-snapshot-id")
+        out[t] = {"metadata": d["metadata-location"], "snapshots": sorted(snaps),
+                  "file_snapshots": sorted(s["snapshot-id"] for s in json.loads(bl.plain(bl.get(d["metadata-location"]))).get("snapshots") or []),
+                  "lost": sorted(i for i, s in snaps.items() if s["manifest-list"] not in objects),
+                  "refs": {k: r["snapshot-id"] for k, r in (meta.get("refs") or {}).items()}, "objects": sorted(objects), "lineage": lineage}
+    return out
+
+
+def backup_snapshots(t):
+    """The snapshot ids the run's copy of a table's metadata file lists: what the restore registers."""
+    import backup_lake as bl
+    run = sorted(p for p in (BACKUP / "runs").iterdir() if p.is_dir() and not p.name.startswith("."))[-1]
+    meta = json.loads(bl.plain((run / ("objects/" + "/".join(bl.split(t["metadata_location"])))).read_bytes()))
+    return sorted(s["snapshot-id"] for s in meta.get("snapshots") or [])
+
+
 def open_restore(rows, kind="restore"):
     """{product: reason} of each open hold of the kind: a hold row no release row of its held_at follows."""
     ended = {(p, k, h) for p, k, h, r, _ in rows if r is not None}
@@ -132,11 +177,11 @@ def claim(name, rid):
         what = "Postgres down: the catalog's answer is an error, not a loss: the restore fails (exit 1), nothing dropped or replayed, every table as it was"
     elif name == "rebuild-order":
         first = text("rb-ct-first.err")
-        left = [AC, "market-capture.kraken-trades", "market-analytics.canonical-trades", "market-analytics.candles"]
+        left = LEFT
         b, rb_, cy = s["built"]["chain"], s["rebuilt"]["chain"], s["cycle"]["chain"]
         checks = [(text("rb-ct-first.rc").strip() == "2" and "make rebuild PRODUCT=market-capture.kraken-trades" in first,
                    f"canonical-trades before kraken-trades: exit {text('rb-ct-first.rc').strip()}: {first.strip()[-200:]}"),
-                  (all(text(f"rb-{x}.rc").strip() == "0" for x in ("ac", "kt", "ct", "ca")), f"rebuilds: {[text(f'rb-{x}.rc').strip() for x in ('ac', 'kt', 'ct', 'ca')]}"),
+                  (all(text(f"rb-{x}.rc").strip() == "0" for x in ("ac", "kt", "ct", "ca", "ce")), f"rebuilds: {[text(f'rb-{x}.rc').strip() for x in ('ac', 'kt', 'ct', 'ca', 'ce')]}"),
                   (not open_restore(s["rebuilt"]["holds"] or []), f"holds still open: {sorted(open_restore(s['rebuilt']['holds'] or []))}"),
                   (rb_ == b, f"after the rebuilds {rb_}, before the damage {b}"),
                   (cy["canonical"] == cy["candles"] == b["canonical"] + 1, f"one more trade, a scheduled cycle: {cy}")]
@@ -195,17 +240,20 @@ def claim(name, rid):
         what = ("the drill empties the catalog database and each restore table's, landing's and rebuildable rebuild table's "
                 "location, and restores: " + " | ".join(took))
     elif name == "restored":
-        bad = []
+        bad, h = [], json.loads(text("history-after.json") or "{}")
         for t in m["tables"]:
             got = (s["after"]["tables"].get(t["table"]) or {})
             if t["table"] == "governance.run_records.holds":  # the restore's own holds commit to it after its register (claim 11)
                 continue
-            if got.get("metadata") != t["metadata_location"]:
+            # the backup's metadata, or (claim 24) a later one of the backup's snapshot that lists fewer snapshots: its history cut
+            cut = got.get("refs", {}).get("main") == t["snapshot_id"] and set(h.get(t["table"], {}).get("snapshots", [0])) < set(backup_snapshots(t))
+            if got.get("metadata") != t["metadata_location"] and not cut:
                 bad.append(f"{t['table']} at {got.get('metadata')}, the backup's {t['metadata_location']}")
         rows = {k: (s["built"]["rows"][k], s["after"]["rows"][k]) for k in ROWS}
         checks = [(not bad, "; ".join(bad[:3])),
                   (all(a == b and a for a, b in rows.values()), f"rows before and after: {rows}")]
-        what = f"every restore table registered at the backup's metadata; rows as before the damage: {rows}"
+        what = (f"every restore table back at the backup's snapshot, at the backup's metadata or one that only cut its history; "
+                f"rows as before the damage: {rows}")
     elif name == "landings":
         checks = [(s["after"]["landings"] == s["built"]["landings"] and any(s["built"]["landings"].values()),
                    f"after {s['after']['landings']}, before {s['built']['landings']}")]
@@ -222,7 +270,7 @@ def claim(name, rid):
         what = (f"rebuild tables whose files went recreated empty with their columns ({', '.join(gone)}); the whole ones kept with "
                 f"their refs ({len(kept)}, {spared} among them)")
     elif name == "holds":
-        left = [AC, "market-capture.kraken-trades", "market-analytics.canonical-trades", "market-analytics.candles"]
+        left = LEFT
         still = open_restore(s["after"]["holds"] or [])
         held = [x.split()[1] for x in out.splitlines() if x.startswith("  held ")]
         order = [x.split("PRODUCT=")[1].split()[0] for x in out.splitlines() if x.startswith("restore: rebuild ")]
@@ -322,6 +370,62 @@ def claim(name, rid):
         what = (f"after it {CANARY}'s audited tag is main and its newest audited run record (the rebuild's run); the reader view, made "
                 f"again by publish, owned by {spec['view'].owner} with the release's generated SQL at that tag; p.canary-full reads its "
                 f"{seed_rows} rows; catalog_drift.py --runs clean")
+    elif name == "history":
+        h, lines = json.loads(text("history-after.json")), [x for x in out.splitlines() if x.strip().startswith("table ")]
+        before = {t["table"]: len(backup_snapshots(t)) for t in m["tables"]}
+        removed = {x.split()[1].rstrip(":"): int(x.split("history: removed ")[1].split()[0]) for x in lines if "history: removed " in x}
+        mains = {t["table"]: t["snapshot_id"] for t in m["tables"] if t["table"] != "governance.run_records.holds"}  # holds: claim 11
+        landing = next(t for t in h if t.endswith(".kraken_trades.landing"))
+        checks = [(all(v and not v["lost"] for v in h.values()), f"a snapshot without its manifest list: {[(t, v and v['lost'][:3]) for t, v in h.items() if not v or v['lost']]}"),
+                  (all(h[t]["refs"].get("main") == sid for t, sid in mains.items()), "a restore table's main is not the backup's snapshot"),
+                  (all(v["snapshots"] == v["file_snapshots"] for v in h.values()), "the catalog's snapshots are not its metadata file's"),
+                  (max(before.values()) >= 3 and removed and all(removed.get(t, 0) == n - len(h[t]["snapshots"]) for t, n in before.items()
+                                                                  if t != "governance.run_records.holds"),
+                   f"snapshots in the backup's metadata {before}, removed {removed}"),
+                  ([r for _, r in h[landing]["lineage"][:2]] == [False, True], f"{landing}'s main lineage {h[landing]['lineage'][:3]}")]
+        what = (f"after the drill no snapshot of a restore table lacks its manifest list: the backup's metadata listed {sum(before.values())} "
+                f"snapshot(s) of {len(before)} tables (at most {max(before.values())}), the restore removed those it does not hold "
+                f"({sum(removed.values())}, from the catalog, which agrees with each metadata file); main the backup's; {landing} at its "
+                "compaction with the connector commit it resumes from")
+    elif name == "maintained":
+        runs = ("m-ecb-1", "m-kt-1", "m-qr-1")
+        checks = [(all(text(f"{x}.maintain.rc").strip() == "0" for x in runs),
+                   "; ".join(f"{x} exit {text(f'{x}.maintain.rc').strip()}: {text(f'{x}.maintain.err').strip()[-200:]}" for x in runs)),
+                  ("maintain: governance_build.run_records.run_record: " in text("m-qr-1.maintain.out"), "the run records were not in the pass")]
+        what = ("maintain.py as the factory runs it exits 0 on the restored lake: ECB (a restored product), kraken-trades (its "
+                "continuity check) and governance.quality-results (the run records' expiry and orphans)")
+    elif name == "resumed":
+        frames = sum(len(text(f).splitlines()) for f in ("frames.jsonl", "more.jsonl"))
+        cont = [x for x in text("m-kt-1.maintain.out").splitlines() if "pass offset_continuity" in x]
+        checks = [(len(cont) == 1 and f": {frames} rows over " in cont[0] and cont[0].endswith("each unbroken"), f"offset_continuity: {cont} want {frames} rows")]
+        what = f"kraken-trades' load after the restore resumed where the restored landing left: {frames} frames, {frames} landing rows, each partition unbroken"
+    elif name == "repaired":
+        h = {k: json.loads(text(f"history-{k}.json") or "{}") for k in ("restored", "dangled", "probed", "dry", "repaired")}
+        lost = {t: len(v["lost"]) for t, v in h["probed"].items() if v and v["lost"]}  # as the repair finds them, after the failed passes
+        dry, wet = text("prune-dry.out"), text("prune.out")
+        added = {t: sorted(set(h["repaired"][t]["objects"]) - set(h["dry"][t]["objects"])) for t in h["dry"]}
+        checks = [(len(lost) >= 3 and all(not v["lost"] for v in h["restored"].values()) and
+                   all(v and v["lost"] for t, v in h["dangled"].items() if t in lost), f"dangled {lost}"),
+                  (all(text(f"{x}.maintain.rc").strip() == "1" and "NoSuchKey" in text(f"{x}.maintain.err") for x in ("m-kt-2", "m-qr-2")),
+                   f"maintain on the dangled lake: {[(x, text(f'{x}.maintain.rc').strip()) for x in ('m-kt-2', 'm-qr-2')]}"),
+                  (text("prune-dry.rc").strip() == "0" and "restore-prune: a dry run, nothing changed" in dry
+                   and all(f"table {t}: history: would remove {n} of" in dry for t, n in lost.items())
+                   and all(h["dry"][t]["metadata"] == h["probed"][t]["metadata"] for t in h["probed"]),
+                   f"the dry run: exit {text('prune-dry.rc').strip()}: {dry.strip()[-300:]}"),
+                  (text("prune.rc").strip() == "0" and "restore-prune: done" in wet and all(f"table {t}: history: removed {n} of" in wet for t, n in lost.items()),
+                   f"the repair: exit {text('prune.rc').strip()}: {wet.strip()[-300:]}"),
+                  (all(not v["lost"] and v["snapshots"] == v["file_snapshots"] and v["refs"] == h["dry"][t]["refs"] for t, v in h["repaired"].items()),
+                   "after the repair a snapshot without its manifest list, or a ref moved"),
+                  (all(set(h["dry"][t]["objects"]) <= set(h["repaired"][t]["objects"]) and all(u.endswith(".metadata.json") for u in a)
+                       for t, a in added.items()), f"objects deleted or other than metadata files added: {[(t, a[:2]) for t, a in added.items() if a]}"),
+                  (all(text(f"{x}.maintain.rc").strip() == "0" for x in ("m-kt-3", "m-qr-3", "m-ecb-3")),
+                   f"maintain after: {[(x, text(f'{x}.maintain.rc').strip(), text(f'{x}.maintain.err').strip()[-150:]) for x in ('m-kt-3', 'm-qr-3', 'm-ecb-3')]}")]
+        what = (f"a lake left as the old restore left it (the manifest lists of {sum(lost.values())} snapshot(s) no ref names deleted, "
+                f"{len(lost)} tables): maintain fails on it (NoSuchKey); make restore-prune's dry run names each count and changes "
+                "nothing; CONFIRM repairs it from the metadata alone (no object deleted, only metadata files added; refs unmoved); "
+                "maintain exits 0 after")
+        if (x := text("expiry.out").strip()):
+            print(f"INFO expiry two hours on, each run-records table with snapshots lost: {x.splitlines()[-1][:600]}")
     else:
         raise SystemExit(f"no claim {name}")
     failed = [why for ok, why in checks if not ok]
@@ -336,6 +440,13 @@ if cmd == "touch-holds":  # a commit to a restore table since the run: an operat
         a = trino.run("svc.operator", sql)
         assert not a.error, a.says()
     print("touched the holds: a hold and its release")
+elif cmd == "touch-runs":  # history on the run record, one snapshot per row, as every run writes it (k2runs.record)
+    for i in range(int(args[0])):
+        a = trino.run("svc.runs", "INSERT INTO governance_build.run_records.run_record (run_id, product_id, release_id, task, event, "
+                      f"recorded_at) VALUES ('quality_results/rp-{i}', 'governance.quality-results', 'restore-path', 'record', 'passed', "
+                      "current_timestamp)")
+        assert not a.error, a.says()
+    print(f"touched the run record: {args[0]} row(s)")
 elif cmd == "state":
     (RP / f"restore-{args[1]}.json").write_text(json.dumps(state(args[0]), indent=1, default=str))
 elif cmd == "plant":
@@ -353,5 +464,14 @@ elif cmd == "data-file":
 elif cmd == "where":
     loc = urllib.parse.urlsplit(load(args[0])["metadata"]["location"])
     print(f"{loc.netloc}/{loc.path.strip('/')}/")
+elif cmd == "history":
+    (RP / f"history-{args[1]}.json").write_text(json.dumps(history(args[0]), indent=1))
+elif cmd == "dangle":  # what the restore before 2026-11-29 left: the manifest lists of the snapshots it did not put back
+    for t in args[1:] or restore_tables(args[0]):
+        meta = load(t)["metadata"]
+        named = {r["snapshot-id"] for r in (meta.get("refs") or {}).values()}
+        for snap in meta.get("snapshots") or []:
+            if snap["snapshot-id"] not in named:
+                print(snap["manifest-list"].removeprefix("s3://"))
 elif cmd == "claim":
     sys.exit(claim(args[0], args[1]))

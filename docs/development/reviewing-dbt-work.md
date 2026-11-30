@@ -40,6 +40,7 @@ comment is not ready, however green its checks.
 | Money, prices and rates are `decimal(p, s)`, cast from the published string, never `double` | a float rounds: `1.1` is not exactly representable. The cast's precision and scale equal the contract's type (`decimal(20, 10)` in silver) |
 | `current_timestamp`, `now()` or random values only where the comment says why | they make two builds of the same inputs differ, so a test cannot pin them; the access canary uses the clock on purpose and says so |
 | Window functions and joins state their order and their match | `row_number()` without a full tie-break may pick a different row among ties on each run; `silver_rates` breaks a tie on the sha256 "only so the choice is repeatable" |
+| A join to another product's history is `k2_as_of(fact_time, alias, mode)`, and its `mode` and `fact_time` are the contract relationship's `asOf` and `asOfColumn` | a plain join to a history fans out or looks ahead without an error. k2gen checks the macro's arguments (`sql.as-of`) and the relationship's (`docs.relationship-as-of-*`), and nothing compares the two, so the reviewer does ([lab 6](dbt-labs/lab-6-point-in-time-joins.md)) |
 
 ## The contract and the YAML
 

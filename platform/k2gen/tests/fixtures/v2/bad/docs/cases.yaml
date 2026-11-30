@@ -19,6 +19,9 @@ cases:
   - code: docs.schema-invalid
     changes:
       - {file: contracts/ops-insight/daily-load/product.odps.yaml, remove: status}
+  - code: docs.schema-invalid
+    changes:  # a relationship's `to` is host-less, <domain>/<product>/<table>.odcs.yaml#..., never a URL
+      - {file: contracts/ops-insight/daily-load/gold_daily_load.odcs.yaml, set: schema/0/properties/1/relationships/0/to, value: "https://k2.example/sensor-net/station-readings/silver_readings.odcs.yaml#/schema/silver_readings/properties/station_id"}
   # places
   - code: docs.property-repeated
     changes:
@@ -153,6 +156,9 @@ cases:
   - code: docs.quality-unsupported
     changes:  # a bronze audit on a dbt table, which has none
       - {file: contracts/sensor-net/station-readings/silver_readings.odcs.yaml, set: schema/0/quality/3, value: {type: custom, engine: k2-connector, implementation: value_parses}}
+  - code: docs.quality-unsupported
+    changes:  # a neverEarlierThan on bronze: its proof is a dbt test, and no dbt test reads bronze
+      - {file: contracts/sensor-net/station-readings/bronze_readings.odcs.yaml, set: schema/0/properties/1/customProperties/1, value: {property: neverEarlierThan, value: {input: sensor-net.station-readings.bronze_readings.read_at, latest: station_id}}}
   - code: docs.dbt-model-name-taken
     changes:  # a seed named as a dbt table of the product: both would be station_readings__silver_readings
       - {file: contracts/sensor-net/station-readings/product.odps.yaml, set: customProperties/4, value: {property: seeds, value: [{path: seeds/silver_readings.csv, synthetic: true}]}}
@@ -257,6 +263,9 @@ cases:
   - code: docs.column-unknown
     changes:
       - {file: contracts/sensor-net/station-readings/silver_readings.odcs.yaml, set: slaProperties/0/element, value: silver_readings.read_time}
+  - code: docs.column-unknown
+    changes:  # a neverEarlierThan whose latest the table does not have: its dbt test could not run
+      - {file: contracts/sensor-net/station-readings/silver_readings.odcs.yaml, set: schema/0/properties/1/customProperties/1, value: {property: neverEarlierThan, value: {input: sensor-net.station-readings.bronze_readings.read_at, latest: last_read_at}}}
   # layers
   - code: docs.layer-build-mismatch
     changes:  # a dbt table claiming bronze, the connector's layer

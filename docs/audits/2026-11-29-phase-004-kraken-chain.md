@@ -214,3 +214,24 @@ Run by the orchestrator, on rc.4, after the owner moved the 48-hour soak to the 
   that was registered or re-pointed with its data, which `make rebuild` could then refuse as recreated
   empty.
 
+### A restored table's history (2026-11-29 UTC, appended)
+
+Found on the live stack after the drill above, a finding this audit did not have. Lines are at
+`74ac261` and `c546bbb`:
+
+| # | Severity | File | Claim | Reality | Fix | Resolved in |
+|---|----------|------|-------|---------|-----|-------------|
+| E7 | HIGH | `scripts/restore.py` (`restore_table`) | the restore puts back "its metadata file, and every manifest list, manifest, data and delete file of its main and audited snapshots" (its header), and the drill proves it | the metadata it registers, or that the catalog's replay already holds, lists every snapshot the table had, and the run holds its ref's snapshot's files alone. After the drill 4106 of 10909 catalog snapshots named a manifest list that is not in the store, every one older than the drill, on seven restore tables, and `maintain` failed on them: `kraken_trades` at 04:05, `kraken_instruments` at 06:17, `quality_results` at 06:51, `NoSuchKeyException` from `AllManifestsTable$ManifestListReadTask.file` (Iceberg's expiry reads the manifest list of every snapshot it keeps and of every one it expires). `restore-path.sh` checked rows, refs and the current state, never history | each restore table's history cut after its files are back: every snapshot not whole removed from its metadata by one commit through Lakekeeper (`remove-snapshots`, the table's uuid and every ref asserted; no file deleted), with any other ref at one; a table whole at the backup's snapshot is `same`, so a second restore does not bring the history back; the backup copies a Kafka landing compacted at its head back to its resume point; `make restore-prune` cuts a lake restored before. `tests/test_restore.py` and `tests/test_backup_lake.py`, mutation-checked; on a throwaway lake `bash scripts/verify/restore-path.sh <release dir>`: `restore-path: 27 PASS, 0 FAIL in 981 s` (claims 24 to 27) | `74ac261`, `c546bbb`; the live repair not yet run |
+
+- Why `holds` passed and `run_record` did not at 06:51: neither did. Iceberg 1.8.1's expiry commits its
+  cut before it reads a manifest list, then reads those of the snapshots it keeps and of those it expired.
+  `maintain` expires its tables in order (`holds`, then `run_record`) and stops at the first failure. The
+  06:51 pass cut `holds` from 39 snapshots to 1, failed reading the expired ones, and never reached
+  `run_record`, whose count rose from 6567 to 6969 by its appends. On the throwaway (claim 27's INFO line)
+  the expiry two hours on, each table alone with the snapshots it would expire lost, failed with
+  `NoSuchKey` on both and cut both, `holds` 3 to 1 and `run_record` 4 to 1. The kraken products' tables,
+  whose 7 days keep every lost snapshot, fail every daily pass until the repair, or until a pass after
+  those 7 days cuts them, failing once more.
+- The same proof run found that since phase 005 the drill also leaves `candles-eur` for rebuild
+  (downstream of candles), which claims 14 and 17 did not expect; resolved in `c546bbb`.
+- E7 on the live stack: `make restore-prune CONFIRM=v3.0.0-alpha.7-rc.3-17bce1cb6732`, 2026-11-29 23:44 UTC, after `make backup`: 278 snapshot entries removed from 8 restore tables, metadata only; a second dry run found none; no catalog snapshot's manifest list is missing from the store.
