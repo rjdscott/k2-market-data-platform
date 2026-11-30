@@ -17,6 +17,10 @@ through re.escape (Trino matches a rule's regex against the whole name), so `t` 
   sets (`SET TIME ZONE`, the X-Trino-Time-Zone header), and on `time(6)` it fails. A connector
   table offers no role: SELECT on an Iceberg table reads every ref and snapshot of it, the bronze
   audit branch's unaudited rows included, so readers reach bronze through a dbt output only.
+- A day slot's view (I-9, `<view>__asof_<i>`): each rule on a dbt or code output's reader view (its
+  readers', the publisher's, PLATFORM_READS') is followed by one copy per slot, in slot order, on
+  that slot's view by exact name (_slotted), so a slot view's principals, privileges, row filter and
+  masks are its view's, evaluated at each read, and nobody else's.
 - A builder `dbt_<fence>` owns `<fence>__base` in its domain's `_build` catalog (every privilege but
   GRANT_SELECT) and reads exactly its own bronze in `lake` and its input ports' tables
   (model.input_relation) through read-only catalogs: SELECT on a table in a writable catalog is the
@@ -89,6 +93,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from k2gen.model import (
+    ASOF_SLOTS,
     HOLDS_WRITER,
     LAKE,
     LAKE_BUILDS,
@@ -115,6 +120,7 @@ from k2gen.model import (
     reader_catalog,
     reader_namespace,
     reader_relation,
+    slot_view_relation,
     sql_literal,
     test_results_writers,
 )
@@ -188,6 +194,15 @@ def _filter(t: Table, policy: RolePolicy) -> str | None:
         minutes = sql_literal(str(int(policy.delay.minutes)))
         parts.append(f"{quote_ident(policy.delay.column)} < current_timestamp - INTERVAL {minutes} MINUTE")
     return " AND ".join(f"({p})" for p in parts) if parts else None
+
+
+def _slotted(rule: dict[str, Any], tables: list[str]) -> list[dict[str, Any]]:
+    """`rule`, on views named `tables` by exact name, then a copy on each of their day-slot views
+    (I-9, model.slot_view_relation), one per slot in slot order, adjacent: the same principals,
+    privileges, row filter and column masks, so a slot view is read and served under its view's
+    policy, evaluated at the read. A slot view's name holds `__`, which no table's does, so a copy
+    matches no other relation and no earlier rule can match a slot view first."""
+    return [rule, *({**rule, "table": exact([slot_view_relation(n, i) for n in tables])} for i in range(ASOF_SLOTS))]
 
 
 def _reader_rule(p: Product, t: Table, role: str) -> dict[str, Any]:
@@ -282,7 +297,8 @@ def emit(model: Model) -> dict[str, str]:
                 raise ValueError(f"{t.path}: policies for {stray}, which the table does not offer")
             catalog = reader_relation(t).split(".")[0]
             for r in sorted({r.role for r in t.roles}):
-                readers.append(_reader_rule(p, t, r))
+                rule = _reader_rule(p, t, r)
+                readers += _slotted(rule, [t.name]) if t.build.kind in ("dbt", "code") else [rule]
                 group_catalogs[catalog].add(group(p.name, r))
                 members[group(p.name, r)] |= {u for u, role in roles.items() if role == r}
         built = _built(p)
@@ -309,8 +325,10 @@ def emit(model: Model) -> dict[str, str]:
                 owned.append({"user": exact([dbt]), **_split(relation), "privileges": ["SELECT"]})
         schemas.append({"user": exact([pub]), "catalog": exact([build_catalog(p.domain)]), "schema": exact([reader_namespace(p.name)]), "owner": True})
         names = [t.name for t in built]
-        owned.append({"user": exact([pub]), "catalog": exact([build_catalog(p.domain)]), "schema": exact([reader_namespace(p.name)]),
-                      "table": exact(names), "privileges": ["SELECT", "OWNERSHIP"]})
+        # OWNERSHIP on each slot view's name too: deploy's views steps and the wrapper create, replace
+        # and drop them through the build catalog as the publisher (I-9), as they do its views.
+        owned += _slotted({"user": exact([pub]), "catalog": exact([build_catalog(p.domain)]), "schema": exact([reader_namespace(p.name)]),
+                           "table": exact(names), "privileges": ["SELECT", "OWNERSHIP"]}, names)
         owned.append({"user": exact([pub]), "catalog": exact([reader_catalog(p.domain)]), "schema": exact([base_namespace(p.name)]),
                       "table": exact([*names, *(f"{n}$refs" for n in names)]), "privileges": ["SELECT", "GRANT_SELECT"]})
 
@@ -352,7 +370,8 @@ def emit(model: Model) -> dict[str, str]:
     for relation, services in platform_reads:
         for u in services:
             reach(relation.split(".")[0], u, "read-only")
-    catalog_reads = [{"user": exact(services), **_split(r), "privileges": ["SELECT"]} for r, services in platform_reads]
+    catalog_reads = [x for r, services in platform_reads
+                     for x in _slotted({"user": exact(services), **_split(r), "privileges": ["SELECT"]}, [r.split(".")[2]])]
 
     reader_groups = sorted({g for gs in group_catalogs.values() for g in gs})
     system_tables: list[dict[str, Any]] = []

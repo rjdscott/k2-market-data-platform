@@ -72,13 +72,13 @@ def test_the_good_sets_readers_and_policies_by_name() -> None:
     assert groups == {"daily_load__full_reader": ["svc.load-dashboard"],
                       "station_readings__delayed_reader": ["p.analyst-delayed"],
                       "station_readings__full_reader": ["p.analyst-full"]}
-    (delayed,) = [r for r in rules["tables"] if r.get("group") == "station_readings__delayed_reader"]
+    (delayed,) = [r for r in rules["tables"] if r.get("group") == "station_readings__delayed_reader" and r["table"] == "silver_readings"]
     assert delayed == {
         "group": "station_readings__delayed_reader", "catalog": "sensor_net", "schema": "station_readings",
         "table": "silver_readings", "privileges": ["SELECT"],
         "filter": "(\"region\" IN ('north', 'south')) AND (\"read_at\" < current_timestamp - INTERVAL '20' MINUTE)",
         "columns": [{"name": "operator_note", "mask": "CAST(NULL AS varchar)"}]}
-    (full,) = [r for r in rules["tables"] if r.get("group") == "station_readings__full_reader"]
+    (full,) = [r for r in rules["tables"] if r.get("group") == "station_readings__full_reader" and r["table"] == "silver_readings"]
     assert "filter" not in full and "columns" not in full
 
 
@@ -238,8 +238,9 @@ def test_the_quality_builder_alone_reads_every_writers_results_and_svc_catalog_i
     assert len(want) == 14 and _relations(results) == want and len(results) == len(want)
     assert {r["user"] for r in results} == {"dbt_quality_results"} and all(r["privileges"] == ["SELECT"] for r in results)
     catalog = [r for r in rules["tables"] if "svc.catalog" in unescape(r.get("user", "")) and "$refs" not in r.get("table", "")]
-    assert _relations(catalog) == {"governance.run_records.run_record", "governance.run_records.holds", "governance.quality_results.test_results",
-                                   "governance.query_usage.query_usage", "governance.lineage_events.run_event"}
+    views = {"governance.quality_results.test_results", "governance.query_usage.query_usage", "governance.lineage_events.run_event"}
+    assert _relations(catalog) == {"governance.run_records.run_record", "governance.run_records.holds", *views,
+                                   *(model.slot_view_relation(v, i) for v in views for i in range(model.ASOF_SLOTS))}
     assert all(r["privileges"] == ["SELECT"] for r in catalog)
     # A retired writer drops out; without the quality product, nobody reads any results table.
     retired = dataclasses.replace(m, products=tuple(dataclasses.replace(p, status="retired") if p.name == "access-canary" else p
@@ -329,7 +330,7 @@ def test_a_policy_value_is_one_literal_and_a_name_one_identifier() -> None:
         t, policies={"delayed_reader": RolePolicy(model.Delay("read_at", 20), (), model.RowScope("region", (attack, 7)))})
         if t.name == "silver_readings" else t)
     rules, _ = emitted(m)
-    (rule,) = [r for r in rules["tables"] if r.get("group") == "station_readings__delayed_reader"]
+    (rule,) = [r for r in rules["tables"] if r.get("group") == "station_readings__delayed_reader" and r["table"] == "silver_readings"]
     assert rule["filter"] == ("(\"region\" IN ('north'') OR (1=1', 7)) AND "
                               "(\"read_at\" < current_timestamp - INTERVAL '20' MINUTE)")
 
@@ -416,6 +417,7 @@ def universe(m: Model) -> set[str]:
         names |= {model.group(p.name, r) for r in ("full_reader", "delayed_reader", "public_reader")}
         for t in p.tables:
             names |= {t.name} | {f"{t.name}${x}" for x in META}
+            names |= {model.slot_view_relation(t.name, i) for i in range(model.ASOF_SLOTS + 1)}  # asof_8: past the slots
     near = set()
     for n in names:
         near |= {n + "x", n + "_x", n[:-1], n.replace(".", "x"), "x" + n, n + "$files"}
@@ -456,6 +458,16 @@ def test_properties_hold_over_random_valid_sets(m: Model) -> None:
     readers = [r for r in rules["tables"] if "group" in r and r["catalog"] != "system"]
     offered = {(model.group(p.name, r.role), model.reader_relation(t)): (p, t, r.role)
                for p in m.products if p.status != "retired" for t in p.tables if t.build.kind in model.LAKE_BUILDS for r in t.roles}
+    # A day slot's reader rule is its view's rule on the slot's name (I-9), adjacent after it in slot order.
+    slots = {(g, model.slot_view_relation(rel, i)): (g, rel) for (g, rel), (_p, t, _r) in offered.items()
+             if t.build.kind in ("dbt", "code") for i in range(model.ASOF_SLOTS)}
+    for k, r in enumerate(readers):
+        key = (r["group"], f"{r['catalog']}.{r['schema']}.{r['table']}")
+        if key in slots:
+            g, rel = slots[key]
+            i = int(r["table"].rsplit("_", 1)[1])
+            assert readers[k - 1 - i] == {**r, "table": re.escape(rel.split(".")[2])}, (r, readers[k - 1 - i])
+    readers = [r for r in readers if (r["group"], f"{r['catalog']}.{r['schema']}.{r['table']}") not in slots]
 
     # Every regex is an alternation of exact, escaped names and matches exactly those names.
     for section, _rule, field, pattern in name_rules(rules):
@@ -508,8 +520,9 @@ def test_properties_hold_over_random_valid_sets(m: Model) -> None:
     # svc.platform holds nothing in a dbt or code product's reader namespace, in any catalog, but
     # SELECT on the views trino_rules.PLATFORM_READS gives it (the usage's, I-2).
     reader_ns = {model.reader_namespace(p.name) for p in m.products if any(t.build.kind in ("dbt", "code") for t in p.tables)}
-    granted = {model.reader_relation(t) for p in m.products if "svc.platform" in trino_rules.PLATFORM_READS.get(p.id, ())
-               for t in p.tables if t.build.kind in ("dbt", "code")}
+    granted = {r for p in m.products if "svc.platform" in trino_rules.PLATFORM_READS.get(p.id, ())
+               for t in p.tables if t.build.kind in ("dbt", "code")
+               for r in (model.reader_relation(t), *(model.slot_view_relation(model.reader_relation(t), i) for i in range(model.ASOF_SLOTS)))}
     for r in rules["tables"] + rules["schemas"]:
         if "svc.platform" not in unescape(r.get("user", "")) or r.get("catalog") == "system":
             continue
@@ -620,3 +633,142 @@ def test_a_status_changes_exactly_its_own_products_rules() -> None:
     rules, groups = emitted(m)
     assert not groups and not [r for r in rules["tables"] if "group" in r and r["catalog"] != "system"]
     assert not re.search(r"station_readings|daily_load", json.dumps(rules)), json.dumps(rules)[:400]
+
+
+# ---- the day slots' views (I-9, B1-S2) ------------------------------------------------------------
+
+
+def decider(rules: dict[str, Any], groups: dict[str, list[str]]) -> Any:
+    """decide(user, relation): what Trino 484's file access control gives `user` on `relation`: the
+    first table rule whose user (or one of the user's groups) and names all match, its privileges,
+    row filter and masks; None when no rule matches, which refuses everything."""
+    compiled = [(r, {k: re.compile(r[k]) for k in ("user", "group", "catalog", "schema", "table") if k in r}) for r in rules["tables"]]
+    member = {u for us in groups.values() for u in us}
+    of = {u: [g for g, us in groups.items() if u in us] for u in member}
+    cache: dict[str, list[Any]] = {}
+
+    def decide(user: str, relation: str) -> tuple[Any, ...] | None:
+        if user not in cache:  # the rules a user could ever match, in order
+            mine = of.get(user, [])
+            cache[user] = [(r, c) for r, c in compiled if ("user" not in c or c["user"].fullmatch(user))
+                           and ("group" not in c or any(c["group"].fullmatch(g) for g in mine))]
+        names = dict(zip(("catalog", "schema", "table"), relation.split(".", 2), strict=True))
+        for r, c in cache[user]:
+            if all(c[k].fullmatch(v) for k, v in names.items() if k in c):
+                return tuple(r["privileges"]), r.get("filter"), json.dumps(r.get("columns"), sort_keys=True)
+        return None
+    return decide
+
+
+def objects(m: Model) -> set[str]:
+    """Every relation a statement could name in the set, and every slot view's name in every
+    namespace and its near misses: each reader relation and base, their build-catalog names and `$`
+    tables, the bronze and landing tables, the platform tables, `system`, a view planted under a name
+    no table has, each slot's name, slot 8 and a slot name with a suffix."""
+    out = {f"system.{s}.{t}" for s, ts in trino_rules.SYSTEM_TABLES.items() for t in ts} | {"system.runtime.queries"}
+    for d in m.domains:
+        out |= {f"{c}.run_records.{t}" for c in (model.reader_catalog(d.name), model.build_catalog(d.name)) for t in ("run_record", "holds")}
+    for p in m.products:
+        reader, base, build = model.reader_namespace(p.name), model.base_namespace(p.name), model.build_catalog(p.domain)
+        catalog = model.reader_catalog(p.domain)
+        out |= {f"{catalog}.{reader}.foreign_view", f"{build}.{reader}.foreign_view", f"{catalog}.{base}.{model.TEST_RESULTS}",
+                f"lake.{reader}.landing_files", f"lake.{reader}.landing", f"lake.{reader}.audit_checks"}
+        for t in p.tables:
+            for ns in (f"{catalog}.{reader}", f"{catalog}.{base}", f"{build}.{reader}", f"{build}.{base}", f"lake.{reader}"):
+                out |= {f"{ns}.{t.name}", f"{ns}.{t.name}__asof_8", f"{ns}.{t.name}__asof_3x", *(f"{ns}.{t.name}${x}" for x in META),
+                        *(f"{ns}.{model.slot_view_relation(t.name, i)}" for i in range(model.ASOF_SLOTS))}
+    return out
+
+
+def slot_names(m: Model) -> dict[str, str]:
+    """Each day slot's view of a live dbt or code output, in the reader and the build catalog, to its view's name there."""
+    out = {}
+    for p in m.products:
+        if p.status == "retired":
+            continue
+        for t in p.tables:
+            if t.build.kind in ("dbt", "code"):
+                for view in (model.reader_relation(t), model.view_build_relation(p.domain, p.name, t.name)):
+                    out |= {model.slot_view_relation(view, i): view for i in range(model.ASOF_SLOTS)}
+    return out
+
+
+@pytest.mark.parametrize("name", SETS)
+def test_no_slot_rule_shadows_or_widens_any_earlier_decision(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rules with the day slots against the same set's rules without them (ASOF_SLOTS 0: the
+    emitter before B1-S2, whose output is the slot rules taken out, in order): for every principal
+    the rules know, every person and stranger, and every relation of the set but the slot views
+    themselves (the next test's), a slot's name in any other namespace, slot 8 and a suffixed slot
+    name among them, the decision is the same. Every other section is equal."""
+    m = loaded(name)
+    after, groups = emitted(m)
+    with monkeypatch.context() as patch:
+        patch.setattr(trino_rules, "ASOF_SLOTS", 0)
+        before, before_groups = emitted(m)
+    assert before_groups == groups and {s: v for s, v in after.items() if s != "tables"} == {s: v for s, v in before.items() if s != "tables"}
+    assert [r for r in after["tables"] if "__asof_" not in r.get("table", "")] == before["tables"]
+    old, new = decider(before, groups), decider(after, groups)
+    users = {*trino_rules.known_principals(m), *(p.id for p in m.principals), *(u for us in groups.values() for u in us),
+             "p.stranger", "svc.platformx", "pub_x"}
+    relations = objects(m) - set(slot_names(m))
+    assert len(relations) > 100 and len(users) > 10 and any("__asof_3" in r for r in relations)
+    for user in sorted(users):
+        for relation in sorted(relations):
+            assert new(user, relation) == old(user, relation), (user, relation)
+
+
+@pytest.mark.parametrize("name", SETS)
+def test_each_slot_view_is_decided_exactly_as_its_view_in_both_catalogs(name: str) -> None:
+    """For every principal, a slot view's decision is its view's (its readers with their filter and
+    masks, U6's platform readers, the publisher's SELECT and OWNERSHIP through the build catalog,
+    which deploy and the wrapper create, replace and drop it with), and slot 8 is nobody's."""
+    m = loaded(name)
+    rules, groups = emitted(m)
+    decide = decider(rules, groups)
+    users = {*trino_rules.known_principals(m), *(u for us in groups.values() for u in us), "p.stranger"}
+    slots = slot_names(m)
+    assert len(slots) == 16 * len([t for p in m.products if p.status != "retired" for t in p.tables if t.build.kind in ("dbt", "code")])
+    for user in sorted(users):
+        for slot, view in slots.items():
+            assert decide(user, slot) == decide(user, view), (user, slot)
+    for p in m.products:
+        for t in p.tables:
+            if t.build.kind in ("dbt", "code") and p.status != "retired":
+                owner = model.publisher(p.name)
+                build = model.view_build_relation(p.domain, p.name, t.name)
+                assert decide(owner, model.slot_view_relation(build, 3))[0] == ("SELECT", "OWNERSHIP")
+                assert all(decide(u, model.slot_view_relation(model.reader_relation(t), 8)) is None for u in users)
+
+
+def test_the_governance_outputs_slot_views_are_u6s_readers_alone() -> None:
+    m = loaded("repository")
+    rules, groups = emitted(m)
+    decide = decider(rules, groups)
+    users = {*trino_rules.known_principals(m), *(u for us in groups.values() for u in us)}
+    for view, readers in (("governance.query_usage.query_usage", {"svc.catalog", "svc.platform"}),
+                          ("governance.lineage_events.run_event", {"svc.catalog"})):
+        for i in range(model.ASOF_SLOTS):
+            got = {u for u in users if (d := decide(u, model.slot_view_relation(view, i))) and "SELECT" in d[0]}
+            assert got == readers, (view, i, got)
+
+
+@pytest.mark.parametrize("kind", ["mask", "rowScope", "delay"])
+def test_a_slot_view_carries_each_kind_of_its_views_policy(kind: str) -> None:
+    """silver's delayed_reader with one kind of policy alone: each of its eight slot views' rules,
+    adjacent after the view's in slot order, is that rule on the slot's name, the mask a typed null,
+    the scope an IN list, the delay against current_timestamp: evaluated at the read, never at the slot's day."""
+    policy = {"mask": RolePolicy(None, ("operator_note",), None), "rowScope": RolePolicy(None, (), model.RowScope("region", ("north",))),
+              "delay": RolePolicy(model.Delay("read_at", 20), (), None)}[kind]
+    m = edit_table(loaded("good"), "station-readings",
+                   lambda t: dataclasses.replace(t, policies={"delayed_reader": policy}) if t.name == "silver_readings" else t)
+    rules, _ = emitted(m)
+    on = [r for r in rules["tables"] if r.get("group") == "station_readings__delayed_reader"]
+    main, *copies = on
+    assert main["table"] == "silver_readings" and [r["table"] for r in copies] == [f"silver_readings__asof_{i}" for i in range(8)]
+    k = rules["tables"].index(main)
+    assert rules["tables"][k + 1:k + 9] == copies  # adjacent, in slot order
+    assert all(r == {**main, "table": r["table"]} for r in copies)
+    want = {"mask": ("columns", [{"name": "operator_note", "mask": "CAST(NULL AS varchar)"}]),
+            "rowScope": ("filter", "(\"region\" IN ('north'))"),
+            "delay": ("filter", "(\"read_at\" < current_timestamp - INTERVAL '20' MINUTE)")}[kind]
+    assert all(r[want[0]] == want[1] for r in on)
