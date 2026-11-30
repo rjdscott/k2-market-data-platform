@@ -1200,9 +1200,10 @@ services:
   # the etc here, and so probes plain HTTP 8080, which is off: the check below
   # asks HTTPS 8443 itself.
   #
-  # Heap 2816M (etc/jvm.config) under the 5G limit leaves 2.25 GiB for
+  # Heap 2816M (etc/jvm.config) under the 7G limit leaves 4.25 GiB for
   # metaspace, code cache, thread stacks and direct buffers, which jvm.config
-  # does not cap. The 2026-11-25 spike ran every single query at 1 CPU / 2 GiB;
+  # does not cap: under the phase 006 chain the resident set passed 5 GiB in a
+  # day at that fixed heap (ADR-010 Outcome, 2026-12-01). The 2026-11-25 spike ran every single query at 1 CPU / 2 GiB;
   # the rest is for concurrent dbt threads. 4G until the dbt marts' first
   # builds left the cgroup's anon memory 0.2 GiB under it (ADR-035 Outcome).
   trino:
@@ -1244,7 +1245,7 @@ services:
       resources:
         limits:
           cpus: '2.0'
-          memory: 5G
+          memory: 7G
         reservations:
           cpus: '0.5'
           memory: 1G
@@ -1707,7 +1708,7 @@ services:
 # airflow-statsd        | 0.1       | 64M          | Airflow statsd to Prometheus (:9102)
 # spark-iceberg         | 3.0       | 8G           | Lake batch engine (its old ingest jobs retired, ADR-056)
 # lakekeeper            | 0.25      | 512M         | Iceberg REST catalog (v3, ADR-018); k2-catalog only, no host port
-# trino                 | 2.0       | 5G           | SQL over the lake, dbt's engine (ADR-035; HTTPS, 127.0.0.1:8443)
+# trino                 | 2.0       | 7G           | SQL over the lake, dbt's engine (ADR-035; HTTPS, 127.0.0.1:8443)
 # capture-binance       | 0.25      | 256M         | Rust capture, Binance (12 pairs, trades + L2)
 # capture-kraken        | 0.25      | 256M         | Rust capture, Kraken (11 pairs, trades + L2)
 # capture-coinbase      | 0.25      | 512M         | Rust capture, Coinbase (11 pairs, trades + L2)
@@ -1733,14 +1734,14 @@ services:
 #   ----------------------------------------------------------------------------
 #   one-shot subtotal  1.5  | 1.625G
 #
-# Bootstrap peak: 17.30 CPU / 29.625 GiB, all 23 default-profile services,
+# Bootstrap peak: 17.30 CPU / 31.625 GiB, all 23 default-profile services,
 # against the 25 CPU / 48 GiB ceiling ADR-045 sets at the bootstrap peak
 # (superseding ADR-034's 20 CPU / 36 GiB, which superseded ADR-010's 16 CPU /
 # 40 GB). scripts/check-budget.py fails CI over it. Headroom: 7.70 CPU and
-# 18.375 GiB. With `--profile hot-gold` (clickhouse, paused by ADR-057) the
-# peak is 21.30 CPU / 37.625 GiB over 24 services; the script reports that line
+# 16.375 GiB. With `--profile hot-gold` (clickhouse, paused by ADR-057) the
+# peak is 21.30 CPU / 39.625 GiB over 24 services; the script reports that line
 # and gates only the default, as it does for the one-shot profiles tools (18.30 /
-# 31.625 GiB), fetch (17.80 / 30.125 GiB) and build (18.30 / 31.125 GiB). The
+# 33.625 GiB), fetch (17.80 / 32.125 GiB) and build (18.30 / 33.125 GiB). The
 # host gives Docker 28 CPU / 49.5 GiB; 3 cores and 1.5 GiB stay outside the ceiling for the OS and the engine (ADR-045 says why that is enough).
 #
 # History: retiring the three Kotlin feed handlers (ADR-019) gave back the
