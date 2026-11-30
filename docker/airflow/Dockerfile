@@ -57,6 +57,12 @@ RUN cd /tmp/dbt-deps && K2_DBT_PACKAGES=/opt/k2/dbt_packages DBT_SEND_ANONYMOUS_
       /opt/k2/dbt-venv/bin/dbt deps --log-path /tmp/dbt-deps/logs \
     && cp package-lock.yml /opt/k2/dbt-env/ \
     && rm -rf /tmp/dbt-deps && ls /opt/k2/dbt_packages/dbt_expectations /opt/k2/dbt_packages/dbt_date >/dev/null
+# The OpenLineage spool (phase-001-interfaces.md, "Lineage"): airflow-scheduler mounts volume
+# k2-openlineage here, and a new named volume takes this directory's content, owner and mode.
+# events/ must exist, group 0 writable, for the scheduler's uid (the host user, group 0): the file
+# transport does not create it, and a write it cannot make is only logged.
+RUN mkdir -p /var/lib/k2/openlineage/events && chown -R airflow:0 /var/lib/k2/openlineage \
+    && chmod -R 775 /var/lib/k2/openlineage
 USER airflow
 
 COPY docker/airflow/init-db.sh /opt/k2/init-db.sh
