@@ -1087,7 +1087,7 @@ producer's retry) keeps the row of its lowest (`kafka_partition`, `kafka_offset`
 | `query_state` | varchar | no | `metadata.queryState`: `FINISHED` or `FAILED` |
 | `session_user` | varchar | no | `context.user`: the session user, the caller for a k2-api read |
 | `principal` | varchar | yes | `context.principal`: the authenticated identity, `svc.api` for a k2-api read |
-| `source` | varchar | yes | `context.source` (`k2-api`, `services/k2-api/k2api/db.py:68`; `k2site`, `platform/catalog-site/k2site.py:75`) |
+| `source` | varchar | yes | `context.source` (`k2-api`, `services/k2-api/k2api/db.py:68`; `k2site`, `platform/catalog-site/k2site.py:83`) |
 | `error_code` | integer | yes | `failureInfo.errorCode.code`; null for `FINISHED` |
 | `error_name` | varchar | yes | `failureInfo.errorCode.name` (`PERMISSION_DENIED`) |
 | `error_type` | varchar | yes | `failureInfo.errorCode.type` (`USER_ERROR`) |
@@ -1265,7 +1265,7 @@ site refused):
    "jobs": [{"namespace": "k2", "name": "<job name>", "runId": "<uuid>", "eventType": "COMPLETE", "eventTime": "<UTC>"}]}}}
 ```
 
-`lastRun` is `read_facts`' (`platform/catalog-site/k2site.py:134-145`), null for a product with no run
+`lastRun` is `read_facts`' (`platform/catalog-site/k2site.py:142-153`), null for a product with no run
 in its window. `inputsRead` is the newest build run's `started` rows' `inputs` (`k2_dbt.py:833-837`),
 each snapshot a decimal string or null, `lagMinutes` a number or null; null for a product with no
 build. `jobs` is, for the run `lastRun` names, the newest event of each (namespace, name) among the
@@ -1459,3 +1459,63 @@ refused: the key record could not be written`, so no change goes unrecorded.
 the new key's 200, and from `make api-key-revoke`'s exit to the key's 401. k2-api stats
 `keys.json` on every authenticated request (`services/k2-api/k2api/keys.py:27-49`); the bound is the
 file share's lag. `scripts/verify/key-rotation.sh` (W3-5a) polls every 0.25 s and prints each delay.
+
+## The catalog site's additions, 2026-11-30 (phases 006 and 007, step I-6)
+
+Frozen for W2-2 to W2-7 and W2-6b, from D5, D6 and plan 006; the generator's docstring states it
+(`platform/catalog-site/k2site.py`). The site stays generated, read-only and static, rendered by
+`render` (pure: one release, one facts dict and one time give one set of bytes) and written by
+`publish` as one tree (`k2site.py:608-641`).
+
+**Files `render` adds**, beside `index.html` and each `<domain>/<product>/index.html`:
+
+| Path in the tree | What | Built by |
+|---|---|---|
+| `search.html` | every product, every output table (its reader relation), every column (`<relation>.<column>`, its type and description) and every join key (`from` to `to`), each an `<li>` linking to its product page (a column to `#<table>`), carrying `data-k2-search`: its words, lower case, space separated; an `<input id="k2-search" type="search">` outside any form. Whole and usable with script off | W2-3, `platform/catalog-site/search.py` |
+| `search.js` | the site's one script, from a string constant in `search.py` (a release ships only `.py` of `platform/catalog-site/`, `platform/k2gen/k2gen/model.py:80-87`): on the input's `input` event it hides each `<li>` whose `data-k2-search` lacks a typed word; no `eval`, no inline code or handler, no network, no storage, no URL read | W2-4 |
+| `run-facts.json` | I-4's file, from the same facts | W2-5b |
+
+`search.html` loads it with `<script src="search.js" defer></script>`; no other page loads a script.
+Every page's nav links to `search.html` beside "All products".
+
+**Sections each product page gains** (W2-6a), each one `_sec_*` function, in this order after the
+tables: lineage, quality, usage.
+
+- **Lineage:** one inline SVG per closure (`up`, then `down`) from `lineage_svg.svg(closure,
+  product_id) -> str` (W2-2): nodes layered by their distance from the product's tables, each
+  labelled by contract id and linked to its product's page; `declared` edges solid, `read` dashed,
+  `model` dotted, with a legend; every text through `html.escape`; no script, style attribute or
+  external reference. A document without closures says "lineage not compiled for this release".
+- **Quality:** the newest build invocation's tests by name (`test_name`, `status`, `failures`, from
+  `governance.quality_results.test_results`, `platform/k2gen/k2gen/model.py:1300-1312`), and the
+  last five build runs' outcomes (`runId`, `at`, `ok` and failed tasks, from the run records). A
+  test's `message` is never shown (a unit test's diff holds rows).
+- **Usage:** queries of the product over the 30 days before generation, I-2's count (counted
+  principals, distinct `query_id`), in total and per output table. A count only: no principal, no
+  source, no query time.
+- **The snapshots the newest build read:** each input's contract id, snapshot, state and lag, as
+  the run-facts file's `inputsRead` (W2-5b), in the status section.
+
+**The facts `read_facts` adds** (W2-5a, W2-5b), all read as `svc.catalog` with bound values, each
+under `facts["products"][<product id>]` beside today's keys (`k2site.py:125`):
+
+| Key | Value |
+|---|---|
+| `testsByName` | `[{"name", "status", "failures"}]` of the newest invocation, sorted by name; `[]` without tests |
+| `builds` | the newest five build runs, newest first: `[{"runId", "at", "ok", "failedTasks"}]` |
+| `inputsRead` | as in I-4's file, or null |
+| `usage` | `{"queries30d": <n>, "byTable": {"<contract id>": <n>}}`, or null when `governance.query_usage.query_usage` is not readable yet (`NOT_YET`) |
+| `jobs` | as in I-4's file |
+
+`svc.catalog`'s reads gain exactly two relations, each SELECT on the reader view and nothing else
+(the rules of B1-U6): `governance.query_usage.query_usage` and `governance.lineage_events.run_event`.
+
+**The CSP** (W2-6b), on `/catalog/` only: `default-src 'none'; script-src 'self'; style-src
+'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`
+(`services/k2-api/k2api/app.py:47` today, without `script-src`). `/dbt-docs/` unchanged (`:51-53`).
+
+**The check** (W2-7), `scripts/verify/catalog-site.sh`: every product and every column of the
+release in `search.html`; each product page with its lineage, quality and readers sections;
+exactly one `.js` file in the tree, `search.js`, byte for byte `search.py`'s string; no `<script`
+in any page but `search.html`'s one tag; `run-facts.json` valid JSON of I-4's shape with no
+principal id, base name or query text in it.
