@@ -794,7 +794,7 @@ def test_only_the_pages_that_changed_land_and_every_page_is_listed(web, tmp_path
     web.pages[f"{API}?page=2"] = answer(["P2", "P2B"])
     assert run("run-b") == 0
     entry = spool(tmp_path, "run-b")
-    assert sorted(p.name for p in entry.iterdir()) == ["audits.json", "fetch.json", "raw.2.json", "rows.jsonl"]
+    assert sorted(p.name for p in entry.iterdir()) == ["audits.json", "fetch.json", "raw.2.json", "rows.2.jsonl", "rows.jsonl"]
     assert [p["raw"] for p in pages_of(tmp_path, "run-b")] == [None, "raw.2.json", None]
     assert rows_of(tmp_path, "run-b") == [{"pair": "P2"}, {"pair": "P2B"}]
 
@@ -943,3 +943,28 @@ def test_pagination_none_never_reads_records(web, tmp_path, clock):
 def test_an_auth_header_is_refused_not_ignored(web, tmp_path, clock):
     api(tmp_path, authHeaderEnv="K2_SOME_TOKEN")
     assert run() == F.EXIT_ERROR and web.connects == []
+
+
+def test_a_page_run_writes_each_kept_pages_rows_beside_the_whole_and_none_writes_only_the_whole(web, tmp_path, clock):
+    """B1-P3: the connector stages each page's rows at that page's sha256 and fetchedAt, so a
+    `page` run says which rows came from which page: rows.<n>.jsonl per kept page, the stop page's
+    empty, and rows.jsonl their concatenation as before. `none` (kraken-instruments) is unchanged."""
+    paged(tmp_path)
+    urls = [f"{WB}?format=json&page={n}" for n in (1, 2, 3)]
+    web.pages[urls[0]], web.pages[urls[1]], web.pages[urls[2]] = wb_page(1, ["A", "B"]), wb_page(2, ["C"]), wb_page(3, [])
+    assert run() == F.EXIT_OK
+    entry = spool(tmp_path)
+    per_page = [(entry / f"rows.{n}.jsonl").read_text() for n in (1, 2, 3)]
+    assert per_page == ['{"id": "A"}\n{"id": "B"}\n', '{"id": "C"}\n', ""]
+    assert (entry / "rows.jsonl").read_text() == "".join(per_page)
+    assert sorted(p.name for p in entry.iterdir()) == [
+        "audits.json", "fetch.json", "raw.1.json", "raw.2.json", "raw.3.json",
+        "rows.1.jsonl", "rows.2.jsonl", "rows.3.jsonl", "rows.jsonl"]
+
+
+def test_a_page_run_whose_parse_fails_writes_no_rows_file(web, tmp_path, clock):
+    paged(tmp_path, parser="def parse(data):\n    if b'C' in data:\n        raise ValueError('bad page')\n    return []\n")
+    urls = [f"{WB}?format=json&page={n}" for n in (1, 2, 3)]
+    web.pages[urls[0]], web.pages[urls[1]], web.pages[urls[2]] = wb_page(1, ["A", "B"]), wb_page(2, ["C"]), wb_page(3, [])
+    assert run() == F.EXIT_PARSE_FAILED
+    assert not [p.name for p in spool(tmp_path).iterdir() if p.name.startswith("rows")]  # all or nothing
