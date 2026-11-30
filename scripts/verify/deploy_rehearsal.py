@@ -867,9 +867,10 @@ def phase004() -> None:
         for d in old.values():  # the operator's unpause of each DAG, as live has them
             sh("docker", "exec", SCHED, "airflow", "dags", "unpause", d, "-y")
         code_at(None)
-        partners = ps.known()[3]
+        known = ps.known()
         for pid in newer:  # the operator's step before deploying new principals (preflight requires them)
-            password(pid, partners)
+            if pid in known[0]:  # not 7c's trial product's, which this checkout never declared
+                password(pid, known[3])
         target = cut("v0.0.1-rehearsal.11", "R11: this checkout's code and documents: the holds, Kafka and public-API "
                      "connector products, derived products, svc.operator")
         new = dag_ids(target)
