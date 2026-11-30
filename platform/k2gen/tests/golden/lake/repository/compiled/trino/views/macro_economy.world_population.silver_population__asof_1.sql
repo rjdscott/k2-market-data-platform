@@ -1,0 +1,1 @@
+SELECT "economy_id", "year", "economy_iso3", "economy_name", "population", "obs_status", "last_updated", "fetched_at", "source_file_sha256" FROM "macro_economy"."world_population__base"."silver_population" FOR VERSION AS OF 'asof_1' WHERE EXISTS (SELECT 1 FROM "macro_economy"."world_population__base"."silver_population$refs" WHERE "name" = 'asof_1' AND "type" = 'TAG')

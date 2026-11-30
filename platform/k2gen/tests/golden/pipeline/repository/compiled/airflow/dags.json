@@ -234,6 +234,24 @@
         "record",
         "maintain"
       ]
+    },
+    {
+      "dagId": "world_population",
+      "pipeline": "compiled/products/macro-economy.world-population/pipeline.json",
+      "product": "macro-economy.world-population",
+      "schedule": "34 6 * * *",
+      "status": "active",
+      "tasks": [
+        "resolve",
+        "fetch",
+        "load",
+        "audit",
+        "publish",
+        "build",
+        "expire",
+        "record",
+        "maintain"
+      ]
     }
   ]
 }

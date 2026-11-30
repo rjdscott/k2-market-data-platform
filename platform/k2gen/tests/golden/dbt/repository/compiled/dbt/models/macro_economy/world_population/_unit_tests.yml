@@ -1,0 +1,42 @@
+# dbt unit tests: each runs one model's SQL on the rows written here instead of its real inputs,
+# and compares the result with the expected rows, on the columns the expectation lists. They prove
+# the logic, not the data. Every economy and value is invented (A1, B2, Z9, round numbers); a
+# sha256 is a two-letter stand-in for a landed page's.
+unit_tests:
+  - name: silver_population_newest_fetch_wins
+    model: world_population__silver_population  # the dbt name, <fence>__<table> (k2gen.model.dbt_model)
+    description: >-
+      Fetch aa landed both years of A1; a later release changed 2020 alone, so fetch bb landed only
+      the page holding it. 2020 comes from bb, revised; 2021 stays as aa landed it; each
+      (economy_id, year) comes out once.
+    given:
+      - input: source('world_population', 'bronze_observations')
+        # format sql, every column typed: dbt reads a dict fixture's column types from the input
+        # relation in the warehouse, and a bronze table may not exist where the unit test runs.
+        format: sql
+        rows: |
+          select cast('SP.POP.TOTL' as varchar) as indicator_id, cast('A1' as varchar) as economy_id, cast('AAA' as varchar) as economy_iso3, cast('Economy Alpha' as varchar) as economy_name, cast(2021 as integer) as year, cast('2000' as varchar) as value, cast(null as varchar) as obs_status, date '2026-01-15' as last_updated, cast(1 as integer) as page, cast(4 as integer) as per_page, cast(6 as integer) as publisher_total, cast(timestamp '2026-01-16 06:34:00 UTC' as timestamp(6) with time zone) as fetched_at, cast('aa' as varchar) as source_file_sha256
+          union all select 'SP.POP.TOTL', 'A1', 'AAA', 'Economy Alpha', 2020, '1000', null, date '2026-01-15', 1, 4, 6, timestamp '2026-01-16 06:34:00 UTC', 'aa'
+          union all select 'SP.POP.TOTL', 'A1', 'AAA', 'Economy Alpha', 2020, '1100', 'E', date '2026-04-01', 2, 4, 6, timestamp '2026-04-02 06:34:00 UTC', 'bb'
+    expect:
+      rows:
+        - {economy_id: A1, year: 2020, population: 1100, obs_status: E, last_updated: "2026-04-01", source_file_sha256: bb}
+        - {economy_id: A1, year: 2021, population: 2000, obs_status: null, last_updated: "2026-01-15", source_file_sha256: aa}
+
+  - name: silver_population_casts_the_published_text
+    model: world_population__silver_population
+    description: >-
+      The page's number text becomes a whole number whether written with an exponent (2.5E+7) or
+      without (3500000); a null value stays null, and an aggregate's missing ISO code stays null.
+    given:
+      - input: source('world_population', 'bronze_observations')
+        format: sql  # every column typed, as above
+        rows: |
+          select cast('SP.POP.TOTL' as varchar) as indicator_id, cast('B2' as varchar) as economy_id, cast('BBB' as varchar) as economy_iso3, cast('Economy Bravo' as varchar) as economy_name, cast(2021 as integer) as year, cast('2.5E+7' as varchar) as value, cast(null as varchar) as obs_status, date '2026-01-15' as last_updated, cast(1 as integer) as page, cast(4 as integer) as per_page, cast(6 as integer) as publisher_total, cast(timestamp '2026-01-16 06:34:00 UTC' as timestamp(6) with time zone) as fetched_at, cast('aa' as varchar) as source_file_sha256
+          union all select 'SP.POP.TOTL', 'B2', 'BBB', 'Economy Bravo', 2020, null, null, date '2026-01-15', 1, 4, 6, timestamp '2026-01-16 06:34:00 UTC', 'aa'
+          union all select 'SP.POP.TOTL', 'Z9', null, 'Region Zulu', 2021, '3500000', null, date '2026-01-15', 2, 4, 6, timestamp '2026-01-16 06:34:00 UTC', 'aa'
+    expect:
+      rows:
+        - {economy_id: B2, year: 2020, economy_iso3: BBB, population: null}
+        - {economy_id: B2, year: 2021, economy_iso3: BBB, population: 25000000}
+        - {economy_id: Z9, year: 2021, economy_iso3: null, population: 3500000}

@@ -36,6 +36,10 @@ select 'governance.query-usage' as "product_id", "run_id", "dbt_invocation_id", 
 union all
 select 'macro-economy.world-gdp' as "product_id", "run_id", "dbt_invocation_id", "release_id", "run_started_at", "writer", "unique_id", "test_name", "tested", "status", "failures", "execution_time", "message" from "macro_economy"."world_gdp__base"."dq_test_results" where "writer" = 'dbt_world_gdp'
 {%- endif %}
+{%- if k2_test_results_exist('macro_economy', 'world_population__base') %}
+union all
+select 'macro-economy.world-population' as "product_id", "run_id", "dbt_invocation_id", "release_id", "run_started_at", "writer", "unique_id", "test_name", "tested", "status", "failures", "execution_time", "message" from "macro_economy"."world_population__base"."dq_test_results" where "writer" = 'dbt_world_population'
+{%- endif %}
 {%- if k2_test_results_exist('market_analytics', 'candles__base') %}
 union all
 select 'market-analytics.candles' as "product_id", "run_id", "dbt_invocation_id", "release_id", "run_started_at", "writer", "unique_id", "test_name", "tested", "status", "failures", "execution_time", "message" from "market_analytics"."candles__base"."dq_test_results" where "writer" = 'dbt_candles'

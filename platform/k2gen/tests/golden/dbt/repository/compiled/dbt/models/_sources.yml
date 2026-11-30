@@ -736,3 +736,57 @@ sources:
     - name: source_file_sha256
       data_type: varchar
       description: The landed page's sha256, set by the connector on every row (its lineage).
+- name: world_population
+  database: lake
+  schema: world_population
+  tables:
+  - name: bronze_observations
+    description: One row per economy and year of one landed page of the World Bank's SP.POP.TOTL answer, the value the number's
+      text as the page writes it, with the page's own statement of its place (page, per_page, publisher_total) for the completeness
+      audit. Each landed page adds its own rows, so an economy and year appear once per landed page that holds them.
+    meta:
+      k2:
+        contract: macro-economy.world-population.bronze_observations
+        tested_ref: main
+    columns:
+    - name: indicator_id
+      data_type: varchar
+      description: The World Bank's indicator code, SP.POP.TOTL (population, total).
+    - name: economy_id
+      data_type: varchar
+      description: The World Bank's own id for the economy or aggregate (country.id), present on every record.
+    - name: economy_iso3
+      data_type: varchar
+      description: The economy's ISO 3166-1 alpha-3 code (countryiso3code); null where the page gives none, as for some aggregates.
+    - name: economy_name
+      data_type: varchar
+      description: The World Bank's name for the economy or aggregate (country.value).
+    - name: year
+      data_type: integer
+      description: The year the value is for (the record's date).
+    - name: value
+      data_type: varchar
+      description: The value as the page writes the number, its text (2.5E+12 stays as written); null where the World Bank
+        publishes none. Typed in silver.
+    - name: obs_status
+      data_type: varchar
+      description: The observation's status as the World Bank marks it; null where the page gives none.
+    - name: last_updated
+      data_type: date
+      description: The page's lastupdated, the date of the World Bank release the value is from.
+    - name: page
+      data_type: integer
+      description: The page the row came from, as the page's metadata numbers it.
+    - name: per_page
+      data_type: integer
+      description: The page size the page's metadata states.
+    - name: publisher_total
+      data_type: integer
+      description: The number of records in the whole answer, as the page's metadata states it (total).
+    - name: fetched_at
+      data_type: timestamp(6) with time zone
+      description: 'When the fetch that brought the page ran (fetch.json''s fetchedAt), in UTC: lineage set by the connector
+        on every row, as source_file_sha256 is, never by the parser.'
+    - name: source_file_sha256
+      data_type: varchar
+      description: The landed page's sha256, set by the connector on every row (its lineage).

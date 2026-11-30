@@ -4,6 +4,7 @@
     "prefixes": [
       "fx-reference/ecb-fx-rates/",
       "macro-economy/world-gdp/",
+      "macro-economy/world-population/",
       "market-capture/kraken-instruments/",
       "reference-data/currency-master/"
     ]
@@ -43,7 +44,8 @@
         "kraken_trades",
         "lineage_events",
         "query_usage",
-        "world_gdp"
+        "world_gdp",
+        "world_population"
       ],
       "remoteSigningEnabled": false
     },
@@ -51,7 +53,9 @@
       "name": "macro_economy",
       "namespaces": [
         "world_gdp",
-        "world_gdp__base"
+        "world_gdp__base",
+        "world_population",
+        "world_population__base"
       ],
       "remoteSigningEnabled": false
     },

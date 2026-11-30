@@ -1,0 +1,99 @@
+# Total population (the World Bank's indicator SP.POP.TOTL) for every economy and year the World
+# Bank Indicators API answers: the same source, connector, parser and terms as
+# macro-economy.world-gdp, one row per economy and year by dbt (silver_population). No reader is
+# granted it: its documents change no one's access.
+apiVersion: v1.1.0
+kind: DataProduct
+id: macro-economy.world-population
+name: world-population
+version: 1.0.0
+status: active
+domain: macro-economy
+type: sourceAligned
+description:
+  purpose: >-
+    The total population of every economy and aggregate the World Bank reports (its indicator
+    SP.POP.TOTL, from the World Development Indicators), one row per economy and year, the
+    value the World Bank published in its newest release that this platform fetched.
+  limitations: >-
+    Midyear estimates of everyone resident, whatever their legal status or citizenship. The World
+    Bank revises past years at each release; a revision replaces the value from the fetch that
+    brought it, and history starts at the first fetch landed. Aggregates (regions, income groups,
+    the world) are rows beside countries; an aggregate may have no ISO code (economy_iso3 null).
+    An economy and year the World Bank stops answering stays as last fetched, since a run lands
+    only the pages that changed. population is null where the World Bank publishes none.
+    Terms of reuse: as macro-economy.world-gdp records them (the licence links below, read by
+    the owner on 2026-11-30), CC BY 4.0 with the World Bank's additional terms; this indicator's
+    own metadata labels it CC BY-4.0, so the terms' exception for third-party data does not
+    apply. silver_population keeps each published value unchanged (typed only), the newest
+    fetched release winning.
+  usage: >-
+    Read macro_economy.world_population.silver_population, keyed by (economy_id, year);
+    economy_iso3 joins other country-coded data. Attribute as the terms property states, which
+    links the terms.
+team:
+  name: macro-economy-team
+authoritativeDefinitions:
+  - type: licence
+    url: https://www.worldbank.org/ext/en/legal/terms-conditions/datasets
+    description: >-
+      The World Bank's "Terms of Use for Datasets" (last updated 23 March 2018), read by the owner
+      on 2026-11-30 and quoted in macro-economy.world-gdp's product file: the Datasets "are
+      provided to you under a Creative Commons Attribution 4.0 International License (CC BY 4.0),
+      with the additional terms below"; attribution "in the following format: The World Bank:
+      Dataset name: Data source (if known)", the same requirement passed on to anyone the data is
+      shared with, which "You may meet ... by providing the uniform resource locator (URL) of these
+      terms of use"; no claim of the World Bank's endorsement. SP.POP.TOTL's metadata (the API's
+      sources/2/series metadata, read the same day) states License_Type "CC BY-4.0".
+  - type: baseLicence
+    url: https://creativecommons.org/licenses/by/4.0/
+    description: >-
+      CC BY 4.0, the licence the dataset terms name, read on 2026-11-30: share and adapt for any
+      purpose, giving appropriate credit, a link to the licence and an indication of any change.
+outputPorts:
+  - name: bronze_observations
+    version: 1.0.0
+    contractId: macro-economy.world-population.bronze_observations
+  - name: silver_population
+    version: 1.0.0
+    contractId: macro-economy.world-population.silver_population
+    inputContracts:  # a sibling, not an input port: the catalog's lineage edge bronze to silver
+      - id: macro-economy.world-population.bronze_observations
+        version: 1.0.0
+customProperties:
+  - property: connector
+    value:
+      kind: public-api
+      url: "https://api.worldbank.org/v2/country/all/indicator/SP.POP.TOTL"
+      allowHosts: [api.worldbank.org]
+      params:
+        format: json
+        per_page: "1000"
+      # As world-gdp's: page=1, 2, ... until a page holds [] at /1, some 18 pages of 1000 and the
+      # stop page for every economy and year since 1960; a run that needs more than 30 fails.
+      pagination: page
+      maxPages: 30
+      minIntervalS: 1
+      records: "/1"
+      parser: world_bank_indicator
+  - property: schedule
+    value:
+      # Daily at 06:34 UTC, eight minutes after world-gdp's, so the two never fetch at once. The
+      # timeout is world-gdp's, not yet measured for either.
+      cron: "34 6 * * *"
+      timeoutMinutes: 10
+  - property: terms
+    value:
+      # The World Bank's Terms of Use for Datasets (the licence link above), read 2026-11-30.
+      # Attribution in its form, "The World Bank: Dataset name: Data source (if known)", the data
+      # sources as the indicator's metadata names them, and the terms' URL.
+      redistribution: allowed
+      attribution: >-
+        The World Bank: World Development Indicators (Population, total, SP.POP.TOTL): World
+        Population Prospects, United Nations (UN); national statistical offices; Eurostat:
+        Demographic Statistics; Population and Vital Statistics Report, United Nations (UN).
+        Terms: https://www.worldbank.org/ext/en/legal/terms-conditions/datasets
+  - property: examples
+    value:
+      - description: Each economy's population for one year, largest first.
+        sql: "SELECT economy_name, population FROM macro_economy.world_population.silver_population WHERE year = 2020 ORDER BY population DESC"

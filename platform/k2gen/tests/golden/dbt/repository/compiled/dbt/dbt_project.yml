@@ -64,6 +64,9 @@ models:
       world_gdp:
         +database: macro_economy_build
         +schema: world_gdp__base
+      world_population:
+        +database: macro_economy_build
+        +schema: world_population__base
     market_analytics:
       candles:
         +database: market_analytics_build

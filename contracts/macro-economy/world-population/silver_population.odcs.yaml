@@ -1,0 +1,71 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: macro-economy.world-population.silver_population
+name: silver_population
+version: 1.0.0
+domain: macro-economy
+description:
+  purpose: >-
+    One row per economy and year: the total population as the World Bank published it, taken
+    from the newest fetch that holds that economy and year, however many landed pages repeat it.
+team:
+  name: macro-economy-team
+schema:
+  - id: silver_population
+    name: silver_population
+    physicalName: world_population.silver_population
+    physicalType: table
+    properties:
+      - name: economy_id
+        physicalType: varchar
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 1
+        description: The World Bank's own id for the economy or aggregate.
+      - name: year
+        physicalType: integer
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 2
+        description: The year the value is for.
+      - name: economy_iso3
+        physicalType: varchar
+        description: The economy's ISO 3166-1 alpha-3 code; null for an aggregate the World Bank gives none.
+      - name: economy_name
+        physicalType: varchar
+        required: true
+        description: The World Bank's name for the economy or aggregate.
+      - name: population
+        physicalType: bigint
+        description: >-
+          The total population, a count of people, the published number read as a double (the
+          type the World Bank serves it as, an exponent included) and cast to a whole number;
+          null where the World Bank publishes none.
+      - name: obs_status
+        physicalType: varchar
+        description: The observation's status as the World Bank marks it; null where it gives none.
+      - name: last_updated
+        physicalType: date
+        required: true
+        description: The date of the World Bank release the value is from (the page's lastupdated).
+        customProperties:
+          - property: time
+            value: publication
+      - name: fetched_at
+        physicalType: timestamp(6) with time zone
+        required: true
+        description: When the fetch that brought the value ran, in UTC.
+        customProperties:
+          - property: time
+            value: known
+      - name: source_file_sha256
+        physicalType: varchar
+        required: true
+        description: The landed page the value was taken from.
+customProperties:
+  - property: layer
+    value: silver
+  - property: build
+    value: dbt
+  - property: backup
+    value: rebuild  # rebuilt from bronze

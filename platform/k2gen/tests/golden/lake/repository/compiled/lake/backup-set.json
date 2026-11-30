@@ -13,6 +13,11 @@
     {
       "bucket": "k2-landing",
       "kind": "landing",
+      "prefix": "macro-economy/world-population/"
+    },
+    {
+      "bucket": "k2-landing",
+      "kind": "landing",
       "prefix": "market-capture/kraken-instruments/"
     },
     {
@@ -202,9 +207,33 @@
     },
     {
       "kind": "table",
+      "mode": "restore",
+      "ref": "main",
+      "table": "k2.world_population.audit_checks"
+    },
+    {
+      "kind": "table",
+      "mode": "restore",
+      "ref": "main",
+      "table": "k2.world_population.bronze_observations"
+    },
+    {
+      "kind": "table",
+      "mode": "restore",
+      "ref": "main",
+      "table": "k2.world_population.landing_files"
+    },
+    {
+      "kind": "table",
       "mode": "rebuild",
       "ref": "audited",
       "table": "macro_economy.world_gdp__base.silver_gdp"
+    },
+    {
+      "kind": "table",
+      "mode": "rebuild",
+      "ref": "audited",
+      "table": "macro_economy.world_population__base.silver_population"
     },
     {
       "kind": "table",

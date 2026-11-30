@@ -1169,6 +1169,150 @@
       "slotOf": "macro_economy.world_gdp.silver_gdp"
     },
     {
+      "base": "macro_economy.world_population__base.silver_population",
+      "columns": [
+        "economy_id",
+        "year",
+        "economy_iso3",
+        "economy_name",
+        "population",
+        "obs_status",
+        "last_updated",
+        "fetched_at",
+        "source_file_sha256"
+      ],
+      "owner": "pub_world_population",
+      "relation": "macro_economy.world_population.silver_population__asof_0",
+      "slot": 0,
+      "slotOf": "macro_economy.world_population.silver_population"
+    },
+    {
+      "base": "macro_economy.world_population__base.silver_population",
+      "columns": [
+        "economy_id",
+        "year",
+        "economy_iso3",
+        "economy_name",
+        "population",
+        "obs_status",
+        "last_updated",
+        "fetched_at",
+        "source_file_sha256"
+      ],
+      "owner": "pub_world_population",
+      "relation": "macro_economy.world_population.silver_population__asof_1",
+      "slot": 1,
+      "slotOf": "macro_economy.world_population.silver_population"
+    },
+    {
+      "base": "macro_economy.world_population__base.silver_population",
+      "columns": [
+        "economy_id",
+        "year",
+        "economy_iso3",
+        "economy_name",
+        "population",
+        "obs_status",
+        "last_updated",
+        "fetched_at",
+        "source_file_sha256"
+      ],
+      "owner": "pub_world_population",
+      "relation": "macro_economy.world_population.silver_population__asof_2",
+      "slot": 2,
+      "slotOf": "macro_economy.world_population.silver_population"
+    },
+    {
+      "base": "macro_economy.world_population__base.silver_population",
+      "columns": [
+        "economy_id",
+        "year",
+        "economy_iso3",
+        "economy_name",
+        "population",
+        "obs_status",
+        "last_updated",
+        "fetched_at",
+        "source_file_sha256"
+      ],
+      "owner": "pub_world_population",
+      "relation": "macro_economy.world_population.silver_population__asof_3",
+      "slot": 3,
+      "slotOf": "macro_economy.world_population.silver_population"
+    },
+    {
+      "base": "macro_economy.world_population__base.silver_population",
+      "columns": [
+        "economy_id",
+        "year",
+        "economy_iso3",
+        "economy_name",
+        "population",
+        "obs_status",
+        "last_updated",
+        "fetched_at",
+        "source_file_sha256"
+      ],
+      "owner": "pub_world_population",
+      "relation": "macro_economy.world_population.silver_population__asof_4",
+      "slot": 4,
+      "slotOf": "macro_economy.world_population.silver_population"
+    },
+    {
+      "base": "macro_economy.world_population__base.silver_population",
+      "columns": [
+        "economy_id",
+        "year",
+        "economy_iso3",
+        "economy_name",
+        "population",
+        "obs_status",
+        "last_updated",
+        "fetched_at",
+        "source_file_sha256"
+      ],
+      "owner": "pub_world_population",
+      "relation": "macro_economy.world_population.silver_population__asof_5",
+      "slot": 5,
+      "slotOf": "macro_economy.world_population.silver_population"
+    },
+    {
+      "base": "macro_economy.world_population__base.silver_population",
+      "columns": [
+        "economy_id",
+        "year",
+        "economy_iso3",
+        "economy_name",
+        "population",
+        "obs_status",
+        "last_updated",
+        "fetched_at",
+        "source_file_sha256"
+      ],
+      "owner": "pub_world_population",
+      "relation": "macro_economy.world_population.silver_population__asof_6",
+      "slot": 6,
+      "slotOf": "macro_economy.world_population.silver_population"
+    },
+    {
+      "base": "macro_economy.world_population__base.silver_population",
+      "columns": [
+        "economy_id",
+        "year",
+        "economy_iso3",
+        "economy_name",
+        "population",
+        "obs_status",
+        "last_updated",
+        "fetched_at",
+        "source_file_sha256"
+      ],
+      "owner": "pub_world_population",
+      "relation": "macro_economy.world_population.silver_population__asof_7",
+      "slot": 7,
+      "slotOf": "macro_economy.world_population.silver_population"
+    },
+    {
       "base": "market_analytics.candles__base.ohlcv_1d",
       "columns": [
         "venue",
@@ -3987,6 +4131,22 @@
       ],
       "owner": "pub_world_gdp",
       "relation": "macro_economy.world_gdp.silver_gdp"
+    },
+    {
+      "base": "macro_economy.world_population__base.silver_population",
+      "columns": [
+        "economy_id",
+        "year",
+        "economy_iso3",
+        "economy_name",
+        "population",
+        "obs_status",
+        "last_updated",
+        "fetched_at",
+        "source_file_sha256"
+      ],
+      "owner": "pub_world_population",
+      "relation": "macro_economy.world_population.silver_population"
     },
     {
       "base": "market_analytics.candles__base.ohlcv_1d",

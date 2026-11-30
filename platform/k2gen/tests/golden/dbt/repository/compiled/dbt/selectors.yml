@@ -42,6 +42,12 @@ selectors:
   definition:
     method: fqn
     value: k2.macro_economy.world_gdp
+- name: world_population
+  description: 'macro-economy.world-population: its seeds and models, with their tests and unit tests; built as dbt_world_population
+    (the wrapper''s dbt build --selector).'
+  definition:
+    method: fqn
+    value: k2.macro_economy.world_population
 - name: candles
   description: 'market-analytics.candles: its seeds and models, with their tests and unit tests; built as dbt_candles (the
     wrapper''s dbt build --selector).'

@@ -1,0 +1,71 @@
+# Compiled by k2gen (platform/k2gen/k2gen/emit/dbt.py) from the release's documents. Never edit it: change the documents.
+version: 2
+models:
+- name: world_population__silver_population
+  description: 'One row per economy and year: the total population as the World Bank published it, taken from the newest fetch
+    that holds that economy and year, however many landed pages repeat it.'
+  config:
+    alias: silver_population
+    meta:
+      k2:
+        contract: macro-economy.world-population.silver_population
+        reader: macro_economy.world_population.silver_population
+  columns:
+  - name: economy_id
+    description: The World Bank's own id for the economy or aggregate.
+    data_type: varchar
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: year
+    description: The year the value is for.
+    data_type: integer
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: economy_iso3
+    description: The economy's ISO 3166-1 alpha-3 code; null for an aggregate the World Bank gives none.
+    data_type: varchar
+  - name: economy_name
+    description: The World Bank's name for the economy or aggregate.
+    data_type: varchar
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: population
+    description: The total population, a count of people, the published number read as a double (the type the World Bank serves
+      it as, an exponent included) and cast to a whole number; null where the World Bank publishes none.
+    data_type: bigint
+  - name: obs_status
+    description: The observation's status as the World Bank marks it; null where it gives none.
+    data_type: varchar
+  - name: last_updated
+    description: The date of the World Bank release the value is from (the page's lastupdated).
+    data_type: date
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: fetched_at
+    description: When the fetch that brought the value ran, in UTC.
+    data_type: timestamp(6) with time zone
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  - name: source_file_sha256
+    description: The landed page the value was taken from.
+    data_type: varchar
+    constraints:
+    - type: not_null
+    data_tests:
+    - not_null
+  data_tests:
+  - k2_unique_key:
+      arguments:
+        columns:
+        - economy_id
+        - year

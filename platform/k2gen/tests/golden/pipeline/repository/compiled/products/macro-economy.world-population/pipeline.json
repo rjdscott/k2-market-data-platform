@@ -1,0 +1,77 @@
+{
+  "bronze": [
+    {
+      "audits": [
+        "complete_against_total",
+        "no_future_year"
+      ],
+      "branch": "audit",
+      "checks": "lake.world_population.audit_checks",
+      "decimal": [],
+      "key": [
+        "economy_id",
+        "year",
+        "fetched_at",
+        "source_file_sha256"
+      ],
+      "patterns": {
+        "indicator_id": "^SP\\.POP\\.TOTL$"
+      },
+      "table": "lake.world_population.bronze_observations",
+      "values": [
+        "indicator_id",
+        "economy_iso3",
+        "economy_name",
+        "value",
+        "obs_status",
+        "last_updated",
+        "page",
+        "per_page",
+        "publisher_total"
+      ]
+    }
+  ],
+  "build": {
+    "engine": "dbt",
+    "outputs": [
+      "macro_economy_build.world_population__base.silver_population"
+    ],
+    "publisher": "pub_world_population",
+    "selector": "world_population",
+    "writer": "dbt_world_population"
+  },
+  "connector": {
+    "allowHosts": [
+      "api.worldbank.org"
+    ],
+    "kind": "public-api",
+    "maxPages": 30,
+    "minIntervalS": 1,
+    "pagination": "page",
+    "params": {
+      "format": "json",
+      "per_page": "1000"
+    },
+    "parser": "world_bank_indicator",
+    "records": "/1",
+    "url": "https://api.worldbank.org/v2/country/all/indicator/SP.POP.TOTL"
+  },
+  "dagId": "world_population",
+  "domain": "macro-economy",
+  "fence": "world_population",
+  "inputs": [],
+  "landing": {
+    "bucket": "k2-landing",
+    "log": "lake.world_population.landing_files",
+    "prefix": "macro-economy/world-population/"
+  },
+  "maintain": {
+    "cron": "46 3 * * *"
+  },
+  "product": "macro-economy.world-population",
+  "schedule": {
+    "cron": "34 6 * * *",
+    "timeoutMinutes": 10
+  },
+  "status": "active"
+}
