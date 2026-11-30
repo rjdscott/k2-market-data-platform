@@ -25,6 +25,9 @@ container (scripts/lib/throwaway-lake.sh py).
   columns that the tagged snapshot holds (ADR-061 part 5; while a publish is between its two
   statements, the columns main holds as well), and `trino.run-as-owner` (a definer view) equal to
   the product's publisher; nothing else, so a planted view is named whatever owner it claims;
+- each day-slot view of views.json's `slots` (I-9) held to the same, over the columns its slot's
+  tag `asof_<i>` holds; PENDING while its base holds no such tag (the view then fails closed at
+  its guard: a base a full refresh or a restore recreated has lost its slots);
 - each such view's base carrying an `audited` tag (a tag, not a branch) on a snapshot that was
   once the table's own main (in its snapshot log) and whose manifest list lies under the table's
   own location, so a snapshot grafted from another table is named. A product whose outputs have
@@ -274,14 +277,20 @@ def expected(release: Path) -> dict[str, Any]:
                 tables[key].add(path.removesuffix(".csv"))
                 pending_tables[key].add(path.removesuffix(".csv"))
     views: dict[tuple[str, str], dict[str, Any]] = defaultdict(dict)
-    for v in compiled[model.VIEWS]["views"]:
-        view = model.View(v["relation"], v["base"], tuple(v["columns"]), v["owner"])
-        catalog, ns, name = view.relation.split(".")
-        _, base_ns, base_t = view.base.split(".")
-        record = f"{model.build_catalog(catalog)}.{base_ns}.{base_t}"  # where the builder writes it (catalog is a fence)
-        views[warehouse_of[catalog], ns][name] = {"view": view, "base": (base_ns, base_t), "record": record}
-        pending_tables[warehouse_of[catalog], base_ns].add(base_t)
-    return {"namespaces": namespaces, "tables": tables, "views": views, "pending_tables": pending_tables,
+    slots: dict[tuple[str, str], dict[str, Any]] = defaultdict(dict)  # I-9's day-slot views, keyed as views are
+    listed = compiled[model.VIEWS]
+    for out, entries in ((views, listed["views"]), (slots, listed.get("slots", []))):  # a release before I-9 has no slots
+        for v in entries:
+            view = model.View(v["relation"], v["base"], tuple(v["columns"]), v["owner"], v.get("slot"), v.get("slotOf"))
+            catalog, ns, name = view.relation.split(".")
+            _, base_ns, base_t = view.base.split(".")
+            record = f"{model.build_catalog(catalog)}.{base_ns}.{base_t}"  # where the builder writes it (catalog is a fence)
+            out[warehouse_of[catalog], ns][name] = {"view": view, "base": (base_ns, base_t), "record": record}
+            if view.slot is None:
+                pending_tables[warehouse_of[catalog], base_ns].add(base_t)
+            else:
+                out[warehouse_of[catalog], ns][name]["tag"] = model.slot_tag(view.slot)
+    return {"namespaces": namespaces, "tables": tables, "views": views, "slots": slots, "pending_tables": pending_tables,
             "results": results, "sql": generated_sql, "release": release.name, "reached": rule_reach(release)}
 
 
@@ -313,8 +322,9 @@ def left_by(release: Path) -> dict[str, Any]:
 
     if not (release / "manifest.json").is_file():
         raise ValueError(f"--left-by {release}: not a release directory")
-    views = read(model.VIEWS, {"views": []})["views"]
-    namespaces = {(w["name"], ns) for w in read(model.STORAGE_PLAN, {"warehouses": []})["warehouses"] for ns in w["namespaces"]}
+    listed = read(model.VIEWS, {"views": []})
+    views = listed["views"] + listed.get("slots", [])  # a day slot's view (I-9) is LEFT as a reader view is
+    namespaces ={(w["name"], ns) for w in read(model.STORAGE_PLAN, {"warehouses": []})["warehouses"] for ns in w["namespaces"]}
     tables = {tuple(x.split(".")) for x in read(model.RETENTION, {})} | {tuple(v["base"].split(".")) for v in views}
     tables |= {(w, ns, RESULTS_TABLE) for w, ns in namespaces if ns.endswith(model.BASE_SUFFIX)}
     return {"id": release.name, "namespaces": namespaces, "tables": tables,
@@ -368,6 +378,27 @@ def drift(uri: str, want: dict[str, Any], newest_audited: Callable[[str], int | 
     def mine(w: str, ns: str) -> bool:
         return only is None or (w, ns) in only
 
+    def definer(view: Any, s: dict[str, Any]) -> None:
+        if s["owner"] != view.owner:
+            diff(f"DRIFT view {view.relation}: {OWNER_PROPERTY} {s['owner']!r}, the release says {view.owner!r}"
+                 + ("" if s["owner"] else " (an invoker view, or none)"))
+        if s["dialects"] != ["trino"]:
+            diff(f"DRIFT view {view.relation}: representations {s['dialects']}, the release says one, ['trino']")
+
+    def sql_matches(view: Any, s: dict[str, Any], meta: dict[str, Any], sid: int) -> None:
+        """The view's SQL is the release's over the contract's columns snapshot `sid` (its tag's)
+        holds, or, while a publish is between its two statements, those main holds as well."""
+        tagged = columns_at(meta, sid)
+        main = (meta.get("refs") or {}).get("main")
+        allowed = [want["sql"](view, [c for c in view.columns if c in tagged], sid)]
+        if main:
+            on_main = columns_at(meta, main["snapshot-id"])
+            mid = [c for c in view.columns if c in tagged and c in on_main]
+            if mid:
+                allowed.append(want["sql"](view, mid, sid))
+        if not any(tokens(sql) == tokens(a) for sql in s["sql"][:1] for a in allowed) or len(s["sql"]) != 1:
+            diff(f"DRIFT view {view.relation}: SQL {' | '.join(s['sql'])!r}, the release says {allowed[0]!r}")
+
     for w in sorted(want["namespaces"]):
         if only is not None and w not in {x for x, _ in only}:
             continue
@@ -411,7 +442,8 @@ def drift(uri: str, want: dict[str, Any], newest_audited: Callable[[str], int | 
                 else:
                     diff(f"DRIFT table {w}.{ns}.{t}: missing; the release declares it")
             expect_views = want["views"].get((w, ns), {})
-            for v in sorted(listed - expect_views.keys() - expect):
+            expect_slots = want.get("slots", {}).get((w, ns), {})
+            for v in sorted(listed - expect_views.keys() - expect_slots.keys() - expect):
                 meta = cat.view(ns, v) or {}
                 owner = (meta.get("properties") or {}).get(OWNER_PROPERTY)
                 diff(f"DRIFT view {w}.{ns}.{v}: the release declares no such view (it claims owner {owner!r})")
@@ -424,26 +456,38 @@ def drift(uri: str, want: dict[str, Any], newest_audited: Callable[[str], int | 
                         diff(f"DRIFT view {view.relation} ({w}.{ns}.{name}): missing; its product has published")
                     continue
                 s = view_state(cat.view(ns, name) or {})
-                if s["owner"] != view.owner:
-                    diff(f"DRIFT view {view.relation}: {OWNER_PROPERTY} {s['owner']!r}, the release says {view.owner!r}"
-                         + ("" if s["owner"] else " (an invoker view, or none)"))
-                if s["dialects"] != ["trino"]:
-                    diff(f"DRIFT view {view.relation}: representations {s['dialects']}, the release says one, ['trino']")
+                definer(view, s)
                 meta = metas.get((base_ns, base_t))
                 tag = ((meta or {}).get("refs") or {}).get("audited")
                 if not meta or not tag:
                     diff(f"DRIFT view {view.relation}: its base {w}.{base_ns}.{base_t} has no audited tag to read")
                     continue
-                tagged = columns_at(meta, tag["snapshot-id"])
-                main = (meta.get("refs") or {}).get("main")
-                allowed = [want["sql"](view, [c for c in view.columns if c in tagged], tag["snapshot-id"])]
-                if main:
-                    on_main = columns_at(meta, main["snapshot-id"])
-                    mid = [c for c in view.columns if c in tagged and c in on_main]
-                    if mid:
-                        allowed.append(want["sql"](view, mid, tag["snapshot-id"]))
-                if not any(tokens(sql) == tokens(a) for sql in s["sql"][:1] for a in allowed) or len(s["sql"]) != 1:
-                    diff(f"DRIFT view {view.relation}: SQL {' | '.join(s['sql'])!r}, the release says {allowed[0]!r}")
+                sql_matches(view, s, meta, tag["snapshot-id"])
+            # A day slot's view (I-9): checked as a reader view is, over its own tag. Without the tag it
+            # fails closed at its guard (a base a full refresh or a restore recreated has lost its slots).
+            for name, spec in sorted(expect_slots.items()):
+                view, (base_ns, base_t) = spec["view"], spec["base"]
+                meta = metas.get((base_ns, base_t))
+                tag = ((meta or {}).get("refs") or {}).get(spec["tag"])
+                if not meta or not tag:
+                    found["pending"].append(f"PENDING view {view.relation}: its base {w}.{base_ns}.{base_t} holds no "
+                                            f"{spec['tag']} tag, so the view fails closed at its guard")
+                    continue
+                if not any(c in columns_at(meta, tag["snapshot-id"]) for c in view.columns):
+                    # No view of the contract can read this snapshot (create_view refuses one of no column), and a
+                    # view standing here selects only columns the release's rules no longer name.
+                    why = f"{spec['tag']}'s snapshot {tag['snapshot-id']} holds no column of the contract"
+                    if name in listed:
+                        diff(f"DRIFT view {view.relation}: {why}, so no view of that slot may stand")
+                    else:
+                        found["pending"].append(f"PENDING view {view.relation}: {why}; the slot's next publish moves it")
+                    continue
+                if name not in listed:
+                    diff(f"DRIFT view {view.relation} ({w}.{ns}.{name}): missing; its base holds its slot's tag {spec['tag']}")
+                    continue
+                s = view_state(cat.view(ns, name) or {})
+                definer(view, s)
+                sql_matches(view, s, meta, tag["snapshot-id"])
         for base_ns, outs in sorted(products.items()):
             for _, _, spec in outs:
                 meta, (_, base_t) = metas[spec["base"]], spec["base"]

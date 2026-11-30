@@ -1,0 +1,1 @@
+SELECT "calendar_date", "is_target_day", "closing_reason" FROM "reference_data"."calendars__base"."target_days" FOR VERSION AS OF 'asof_0' WHERE EXISTS (SELECT 1 FROM "reference_data"."calendars__base"."target_days$refs" WHERE "name" = 'asof_0' AND "type" = 'TAG')

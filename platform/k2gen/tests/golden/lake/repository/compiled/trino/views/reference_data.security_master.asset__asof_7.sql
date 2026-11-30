@@ -1,0 +1,1 @@
+SELECT "asset_code", "kind", "first_seen_at" FROM "reference_data"."security_master__base"."asset" FOR VERSION AS OF 'asof_7' WHERE EXISTS (SELECT 1 FROM "reference_data"."security_master__base"."asset$refs" WHERE "name" = 'asof_7' AND "type" = 'TAG')
