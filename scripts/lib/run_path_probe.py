@@ -10,9 +10,11 @@ throwaway lake's tools container: /work is the lake's state, /work/rp the run's 
     run_path_probe.py wait-started <run id>         until the wrapper's started row of the run is in
     run_path_probe.py wait-trino                    until Trino answers again
     run_path_probe.py usage-query <run>             the canary's reader queries its view; its event waited for in the usage topic
+    run_path_probe.py post-lineage <release id> <run> <label>   the build's result events, each by the release's factory.post
+    run_path_probe.py lineage-state <label>         lineage-events' bronze count and run_event's rows, to lineage-state-<label>.json
     run_path_probe.py claim <name> [args]           one PASS or FAIL line; exit 1 on a FAIL
 
-`seed` and `seed-api` write the spool; nothing else here writes the lake."""
+`seed` and `seed-api` write the spool and `post-lineage` the lineage topic; nothing else here writes the lake."""
 import hashlib
 import json
 import os
@@ -29,7 +31,7 @@ from pathlib import Path
 sys.path[:0] = ["/src/scripts", "/src/scripts/verify", "/src/scripts/lib"]
 import access_verify as av  # noqa: E402
 import catalog_drift as cd  # noqa: E402
-import governance_probe as gp  # noqa: E402  claim 23's pure parts
+import governance_probe as gp  # noqa: E402  claims 23 and 24, their pure parts
 from k2gen import model  # noqa: E402
 from k2gen.model import sql_literal  # noqa: E402
 
@@ -66,11 +68,13 @@ ENRICHED = {"gold": (BUILDER, GOLD),
             "asset": ("dbt_security_master", "reference_data_build.security_master__base.asset"),
             "eur": ("dbt_candles_eur", "market_analytics_build.candles_eur__base.ohlcv_1d_eur")}
 CE, GOLD_ID = "market-analytics.candles-eur", f"{ECB}.gold_eur_rates_daily"
-# The governance product (run-path.sh claim 23, usage-tick.sh): the test principal and the view it
+# The governance products (run-path.sh claims 23 and 24, usage-tick.sh): the test principal and the view it
 # reads (the canary's: a read row of tests/access/expectations.yaml), each product's tables read as its builder
 CANARY_READER, CANARY_VIEW, CANARY_PRODUCT = "p.canary-full", "governance.access_canary.events", "access-canary"
 USAGE_BUILDER, USAGE_BRONZE = "dbt_query_usage", "lake.query_usage.bronze_query_event"
 QUERY_USAGE = "governance_build.query_usage__base.query_usage"
+LINEAGE_BUILDER, LINEAGE_BRONZE = "dbt_lineage_events", "lake.lineage_events.bronze_run_event"
+RUN_EVENT = "governance_build.lineage_events__base.run_event"
 USAGE_WAIT_S = 60  # the listener's request timeout is 10 s (emit/trino_etc.py); six times that, then the claim fails
 trino, env = av.connect(Path("/work/env.json"))
 LK = f"{env['lakekeeper']}/catalog"
@@ -224,6 +228,27 @@ elif cmd == "usage-query":  # usage-query <run>: the canary's full reader reads 
             q["proxy"] = f"{type(e).__name__}: {e}"
         time.sleep(1)
     (RP / f"{args[0]}.query.json").write_text(json.dumps(q))
+elif cmd == "post-lineage":  # post-lineage <release id> <run> <label>: each event of the build's result line, by factory.post
+    out, f = {"posted": 0, "errors": []}, RP / f"{args[1]}.build.out"
+    lines = [x for x in f.read_text().splitlines() if x.strip()] if f.exists() else []
+    try:
+        events = json.loads(lines[-1]).get("openlineage")
+    except (ValueError, IndexError, AttributeError):
+        events = None
+    if isinstance(events, list):
+        post = gp.factory_post(release(args[0]))  # the release's own helper, as its record task posts
+        for e in events:
+            why = post(e)
+            out["posted"] += why is None
+            out["errors"] += [why] if why else []
+    else:
+        out["errors"].append(f"the build's result has no event list: {json.dumps(events)[:200]}")
+    (RP / f"{args[2]}.json").write_text(json.dumps(out))
+elif cmd == "lineage-state":  # lineage-state <label>: bronze_run_event's records and run_event's rows, as lineage-events' builder
+    a = trino.run(LINEAGE_BUILDER, f"SELECT job_namespace, job_name, run_id, event_type, CAST(event_time AS varchar) FROM {RUN_EVENT}")
+    (RP / f"lineage-state-{args[0]}.json").write_text(json.dumps({
+        "bronze": count(LINEAGE_BUILDER, f"SELECT count(*) FROM {LINEAGE_BRONZE}"),
+        "rows": [] if a.error else sorted(a.rows), "error": a.says() if a.error else None}))
 elif cmd == "claim":  # claim <name> [release ids]: one PASS or FAIL line; exit 1 on a FAIL
     name = args[0]
 
@@ -1115,6 +1140,23 @@ elif cmd == "claim":  # claim <name> [release ids]: one PASS or FAIL line; exit 
             *gp.usage_checks(q, found, {"records": n, "with_query": with_q, "with_marker": with_m}, CANARY_VIEW, CANARY_READER, CANARY_PRODUCT)],
             f"{CANARY_READER}'s query {q.get('queryId')} in the topic {q.get('seen')} s after it ran, in {with_q} of {n} landed records, "
             f"{len(found)} query_usage row(s) reading {CANARY_VIEW} as {CANARY_PRODUCT}; its marker in none")
+    elif name == "lineage":  # claim <lineage> <release id> <run> <parent run id>: claim 24
+        run, parent = args[2], args[3]
+
+        def load(label):
+            f = RP / f"{label}.json"
+            return json.loads(f.read_text()) if f.exists() else {}
+        events = result(f"{run}.build").get("openlineage")
+        runs = [f"{run}-le1", f"{run}-le2"]
+        verdict("a build's lineage events, posted by the factory's helper, land in run_event once, a repost adding no row", [
+            (rc(f"{run}.build") == 0 and result(f"{run}.build").get("exit") == 0, f"{run} build exit {rc(f'{run}.build')}: {why(f'{run}.build')}"),
+            *(task(r, t) for r in runs for t in ("load", "audit", "publish")),
+            *((rc(f"{r}.build") == 0 and result(f"{r}.build").get("exit") == 0, f"{r} build exit {rc(f'{r}.build')}: {why(f'{r}.build')}") for r in runs),
+            *gp.lineage_checks(parent, events, load(f"{run}.post-1"), load(f"{run}.post-2"),
+                               load(f"lineage-state-{runs[0]}"), load(f"lineage-state-{runs[1]}"))],
+            f"{len(events) if isinstance(events, list) else 0} events under build run {parent}, each posted twice by factory.post; "
+            f"bronze {load(f'lineage-state-{runs[0]}').get('bronze')} then {load(f'lineage-state-{runs[1]}').get('bronze')} records, "
+            f"run_event {len(load(f'lineage-state-{runs[1]}').get('rows', []))} rows both times")
     else:
         sys.exit(f"no claim {name}")
 else:

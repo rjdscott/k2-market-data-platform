@@ -1,9 +1,11 @@
-"""scripts/lib/governance_probe.py: the pure parts of run-path.sh's claim 23 (usage) and usage-tick.sh.
-Every check is held to a passing case and to one failure each, so no claim passes vacuously."""
+"""scripts/lib/governance_probe.py: the pure parts of run-path.sh's claims 23 (usage) and 24 (lineage) and
+usage-tick.sh. The release's own factory.post is extracted from this tree's factory.py and run against a
+fake proxy. Every check is held to a passing case and to one failure each, so no claim passes vacuously."""
 
 import importlib.util
 import io
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -38,6 +40,42 @@ class Opener:
         return Answer(a)
 
 
+@pytest.fixture
+def post(tmp_path):
+    rel = tmp_path / "release"
+    (rel / gp.FACTORY).parent.mkdir(parents=True)
+    shutil.copy(ROOT / "docker/airflow/dags/factory.py", rel / gp.FACTORY)  # the release's copy is this file
+    return gp.factory_post(rel)
+
+
+def test_the_factory_post_runs_alone_and_posts_one_event_to_the_lineage_topic(post):
+    fake = Opener(json.dumps({"offsets": [{"partition": 0, "offset": 7}]}).encode())
+    post.__globals__["OPENER"] = fake
+    assert post({"eventType": "START"}) is None
+    (req,) = fake.requests
+    assert req.full_url == "http://redpanda:8082/topics/k2.governance.openlineage" and req.get_method() == "POST"
+    assert req.headers["Content-type"] == "application/vnd.kafka.json.v2+json"
+    assert json.loads(req.data) == {"records": [{"value": {"eventType": "START"}}]}
+
+
+@pytest.mark.parametrize("answer", [
+    json.dumps({"offsets": [{"partition": 0, "offset": -1, "error_code": 3}]}).encode(),
+    json.dumps({"error_code": 40401, "message": "topic not found"}).encode(),
+    OSError("connection refused"),
+])
+def test_a_post_the_proxy_did_not_take_says_why(post, answer):
+    post.__globals__["OPENER"] = Opener(answer)
+    assert post({"eventType": "START"})
+
+
+def test_a_factory_without_post_is_refused(tmp_path):
+    rel = tmp_path / "release"
+    (rel / gp.FACTORY).parent.mkdir(parents=True)
+    (rel / gp.FACTORY).write_text("PROXY = 'x'\n")
+    with pytest.raises(ValueError, match="defines no OPENER, POST_TIMEOUT_S, _int, post"):
+        gp.factory_post(rel)
+
+
 def test_consume_reads_every_page_from_offset_zero_after_the_last_offset_read():
     page = [{"offset": 10, "value": {"a": 1}}, {"offset": 11, "value": {"a": 2}}]  # retention took 0 to 9
     fake = Opener(json.dumps(page).encode(), json.dumps([{"offset": 12, "value": {"a": 3}}]).encode(), b"[]")
@@ -46,9 +84,11 @@ def test_consume_reads_every_page_from_offset_zero_after_the_last_offset_read():
     assert all(r.headers["Accept"] == "application/vnd.kafka.json.v2+json" and r.get_method() == "GET" for r in fake.requests)
 
 
-def test_query_of():
+def test_query_and_identity():
     assert gp.query_of({"eventPayload": {"metadata": {"queryId": "q1"}}, "eventMetadata": {}}) == "q1"
     assert gp.query_of({"metadata": {"queryId": "q1"}}) is None and gp.query_of("x") is None
+    e = {"job": {"namespace": "k2", "name": "calendars.build.dbt"}, "run": {"runId": "r"}, "eventType": "COMPLETE"}
+    assert gp.identity(e) == ("k2", "calendars.build.dbt", "r", "COMPLETE")
 
 
 def test_query_id_follows_the_protocol_and_keeps_the_first_id(monkeypatch):
@@ -89,6 +129,42 @@ def test_usage_passes_on_the_query_its_event_its_rows_and_no_marker():
 ])
 def test_usage_fails_on_each_missing_part(q, rows, landed, says):
     bad = [d for ok, d in gp.usage_checks(q, rows, landed, VIEW, READER, PRODUCT) if not ok]
+    assert bad and says in bad[0]
+
+
+PARENT = "5b1d2c3e-0000-4000-8000-000000000001"
+
+
+def ev(name, run, kind, parent=PARENT):
+    return {"eventType": kind, "eventTime": "2026-11-30T00:00:00Z", "job": {"namespace": "k2", "name": name},
+            "run": {"runId": run, "facets": {"parent": {"run": {"runId": parent}}}}}
+
+
+EVENTS = [ev("calendars.build.dbt", "r1", "START"), ev("calendars.build.dbt", "r1", "COMPLETE"),
+          ev("calendars.build.dbt.target_days", "r2", "COMPLETE", parent="r1")]
+STATE = {"bronze": 3, "rows": sorted([[*gp.identity(e), "2026-11-30 00:00:00.000000 UTC"] for e in EVENTS])}
+POSTED = {"posted": 3, "errors": []}
+
+
+def test_lineage_passes_on_the_events_posted_landed_once_and_a_repost_adding_no_row():
+    assert all(ok for ok, _ in gp.lineage_checks(PARENT, EVENTS, POSTED, POSTED, STATE, {**STATE, "bronze": 6}))
+
+
+@pytest.mark.parametrize("change, says", [
+    ({"events": None}, "openlineage"),
+    ({"events": []}, "openlineage"),
+    ({"events": {"dropped": 9, "bytes": 600000}}, "openlineage"),
+    ({"parent": "another"}, "names its build task's run"),
+    ({"first": {"posted": 2, "errors": ["URLError: refused"]}}, "the first posting"),
+    ({"s1": {**STATE, "bronze": 2}}, "after the first posting"),
+    ({"s1": {**STATE, "rows": STATE["rows"][:2]}}, "run_event"),
+    ({"second": {"posted": 0, "errors": ["x"]}}, "the repost"),
+    ({"s2": {**STATE, "bronze": 3}}, "after the repost"),
+    ({"s2": {"bronze": 6, "rows": STATE["rows"] + STATE["rows"][:1]}}, "run_event after the repost"),
+])
+def test_lineage_fails_on_each_missing_part(change, says):
+    a = {"parent": PARENT, "events": EVENTS, "first": POSTED, "second": POSTED, "s1": STATE, "s2": {**STATE, "bronze": 6}} | change
+    bad = [d for ok, d in gp.lineage_checks(a["parent"], a["events"], a["first"], a["second"], a["s1"], a["s2"]) if not ok]
     assert bad and says in bad[0]
 
 
