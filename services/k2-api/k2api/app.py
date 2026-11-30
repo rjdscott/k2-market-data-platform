@@ -580,7 +580,7 @@ def get_data(domain: str, product: str, table: str, request: Request) -> Respons
     if out["relation"] is None:
         raise Refused(404, "not_found", f"{out['contractId']} has no reader relation: only its serving copy holds it")
     fields, limit, filters, walk, day = parameters(request, out)
-    now = today()
+    now, slots = today(), {}
     if day is not None:  # I-5 steps 1 and 2, and an output whose release compiled no slot views
         slots = {s["slot"]: s["relation"] for s in read(rel, VIEWS).get("slots", []) if s["slotOf"] == out["relation"]}
         first, last = (now - timedelta(days=d) for d in ASOF_WINDOW)
@@ -595,9 +595,21 @@ def get_data(domain: str, product: str, table: str, request: Request) -> Respons
         values += [v for i in range(len(key)) for v in walk["key"][: i + 1]]
     # ponytail: a table that declares no key is read in Trino's order; give it a key to sort it
     order = ", ".join(map(ident, primary_key(out)))
-    sql = (f"SELECT {', '.join(map(ident, select))} FROM {quoted(out['relation'])}"
-           f"{' WHERE ' + ' AND '.join(where) if where else ''}{' ORDER BY ' + order if order else ''}"
-           f" LIMIT {limit + 1}")  # one row past the limit: a next page, or result_too_large with no cursor
+
+    def statement(relation: str) -> str:
+        """The one read as the caller: the reader view, or with as_of its day's slot view, never the
+        base and never a version clause (readers enter through views only, ADR-061)."""
+        return (f"SELECT {', '.join(map(ident, select))} FROM {quoted(relation)}"
+                f"{' WHERE ' + ' AND '.join(where) if where else ''}{' ORDER BY ' + order if order else ''}"
+                f" LIMIT {limit + 1}")  # one row past the limit: a next page, or result_too_large with no cursor
+
+    def pin() -> tuple[int | None, int | None, date | None]:
+        """(snapshot, slot, the slot's day) the rows are read at: the tested ref's, or as_of's slot's (I-5)."""
+        if day is None:
+            return tested_snapshot(rel, out), None, None
+        slot, published, snapshot = day_slot(rel, out, day, now)
+        return snapshot, slot, published
+
     # The caller first: a relation's publication state is told only to a caller Trino lets read it.
     try:
         probe(principal, out)
@@ -607,29 +619,29 @@ def get_data(domain: str, product: str, table: str, request: Request) -> Respons
         if not unpublished(e):
             log.error("probing %s failed: %s", out["relation"], e.name)
             raise Refused(503, "query_failed", "Trino could not run the read") from None
-    if day is not None:
-        day_slot(rel, out, day, now)
-        raise Refused(422, "as_of_unavailable", "the slot view is not read yet (W3-3b)")
-    snapshot = tested_snapshot(rel, out)
-    for _ in range(2):  # the tag read before and after; when it moved, once more
+    held = pin()
+    for _ in range(2):  # the tag (or the slot) read before and after; when it moved, once more
+        snapshot, slot, published = held
         if snapshot is None:
             raise Refused(404, "not_published", f"{out['contractId']} has no tested snapshot yet")
-        if walk is not None and str(snapshot) != walk["snapshot"]:  # a view is never read at an older snapshot (ADR-061)
-            raise Refused(422, "snapshot_moved", "a publish moved the tested snapshot since the walk began; start again from the first page")
-        rows = read_as(principal, sql, values, out)
-        after = tested_snapshot(rel, out)
-        if after == snapshot:
+        if walk is not None and (str(snapshot), slot) != (walk["snapshot"], walk["slot"]):  # a view is read only at its tag
+            raise Refused(422, "snapshot_moved", "a publish moved the snapshot since the walk began; start again from the first page")
+        rows = read_as(principal, statement(out["relation"] if slot is None else slots[slot]), values, out)
+        again = pin()
+        if again == held:
             break
-        snapshot = after
+        held = again
     else:
         raise Refused(503, "snapshot_moving", "the tested snapshot moved during two reads; try again")
+    as_of = None if day is None else day.isoformat()
     following = None
     if len(rows) > limit:
         if not key:
             raise Refused(422, "result_too_large", f"more than {limit} rows match and the output offers no cursor; narrow the filters")
         rows = rows[:limit]
-        following = next_cursor(snapshot, None, None, [rows[-1][select.index(k)] for k in key])
-    log.info("%s read %s at snapshot %s: %d rows", principal, out["contractId"], snapshot, len(rows))
+        following = next_cursor(snapshot, slot, as_of, [rows[-1][select.index(k)] for k in key])
+    log.info("%s read %s at snapshot %s (slot %s): %d rows", principal, out["contractId"], snapshot, slot, len(rows))
     page = {"release": rel.name, "snapshot": str(snapshot),
+            **({} if published is None else {"asOf": {"requested": as_of, "published": published.isoformat()}}),
             "rows": [dict(zip(fields, row[: len(fields)], strict=True)) for row in rows], "next": following}
     return Response(json.dumps(page, default=_json), media_type="application/json", headers=stated(request))

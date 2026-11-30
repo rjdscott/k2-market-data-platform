@@ -499,3 +499,74 @@ def test_as_of_reads_the_slots_only_after_the_caller_is_let_read_the_view(client
     days.calls.clear()
     client.get(SILVER, headers=bearer(FULL), params={"as_of": "2026-11-29"})
     assert days.calls[:2] == [probe(), TAGS]
+
+
+def slot_read(slot: int, where: str = "", params: list | None = None, limit: int = 10001) -> tuple:
+    """The caller's read of a day slot's view: the view beside the reader view, never the base."""
+    return ("p.analyst-full", f'SELECT {ALL} FROM "sensor_net"."station_readings"."silver_readings__asof_{slot}"{where}{ORDER} LIMIT {limit}',
+            params or [])
+
+
+SLOT0 = "sensor_net.station_readings.silver_readings__asof_0"
+
+
+def test_as_of_reads_the_days_slot_view_as_the_caller_at_its_snapshot(client: TestClient, days) -> None:
+    days.rows[SLOT0] = ROWS[:2]  # the rows of the publish of 11-27; the reader view's (ROWS) are never the answer
+    r = client.get(SILVER, headers=bearer(FULL), params={"as_of": "2026-11-28"})
+    assert r.status_code == 200 and r.headers["k2-product-state"] == "active"
+    assert r.json() | {"rows": None} == {"release": RELEASE_ID, "snapshot": "70", "rows": None, "next": None,
+                                         "asOf": {"requested": "2026-11-28", "published": "2026-11-27"}}
+    assert [row["station_id"] for row in r.json()["rows"]] == ["st-1", "st-2"]
+    assert days.calls == [probe(), TAGS, slot_read(0), TAGS]
+    reads = [(user, sql) for user, sql, _ in days.calls if "$refs" not in sql]
+    assert {user for user, _ in reads} == {"p.analyst-full"} and {user for user, sql, _ in days.calls if "$refs" in sql} == {"svc.api"}
+    assert not [sql for _, sql in reads if "__base" in sql or "FOR VERSION" in sql or "FOR TIMESTAMP" in sql]
+
+
+def test_a_slot_overwritten_during_the_read_is_never_answered(client: TestClient, days) -> None:
+    # as_of=11-23 is held by the marker of 11-22 (today - 8, slot 3); today's publish takes slot 3 meanwhile
+    days.tags[BASE] = [{"asof_3": 50, "asof_3_20261122": 50}, {"asof_3": 99, "asof_3_20261130": 99}]
+    days.rows["sensor_net.station_readings.silver_readings__asof_3"] = ROWS
+    r = client.get(SILVER, headers=bearer(FULL), params={"as_of": "2026-11-23"})
+    assert (r.status_code, r.json()["error"]) == (422, "as_of_unavailable")
+    assert days.calls == [probe(), TAGS, slot_read(3), TAGS]
+
+
+def test_a_slot_moved_during_the_read_is_read_once_more_then_503(client: TestClient, days) -> None:
+    moved = [{"asof_0": 70, "asof_0_20261127": 70}, {"asof_0": 71, "asof_0_20261127": 71}]
+    days.tags[BASE] = [*moved, moved[1]]
+    r = client.get(SILVER, headers=bearer(FULL), params={"as_of": "2026-11-28"})
+    assert r.status_code == 200 and r.json()["snapshot"] == "71"
+    assert days.calls == [probe(), TAGS, slot_read(0), TAGS, slot_read(0), TAGS]
+    days.tags[BASE] = [*moved, {"asof_0": 72, "asof_0_20261127": 72}]
+    r = client.get(SILVER, headers=bearer(FULL), params={"as_of": "2026-11-28"})
+    assert (r.status_code, r.json()["error"]) == (503, "snapshot_moving")
+
+
+def test_a_cursor_with_as_of_walks_its_slot_and_is_pinned_to_it(client: TestClient, days) -> None:
+    days.rows[SLOT0] = ROWS
+    first = client.get(SILVER, headers=bearer(FULL), params={"as_of": "2026-11-28", "limit": "2"}).json()
+    assert decode(first["next"]) == {"v": 1, "snapshot": "70", "slot": 0, "asOf": "2026-11-28",
+                                     "key": ["st-2", "2026-01-01T00:30:00.123456+00:00", "south"]}
+    days.calls.clear()
+    second = client.get(SILVER, headers=bearer(FULL), params={"as_of": "2026-11-28", "limit": "2", "cursor": first["next"]})
+    assert second.status_code == 200 and [row["station_id"] for row in second.json()["rows"]] == ["st-3"]
+    assert second.json()["next"] is None and second.json()["asOf"] == first["asOf"]
+    assert days.calls[2][1].startswith('SELECT ' + ALL + ' FROM "sensor_net"."station_readings"."silver_readings__asof_0" WHERE (("station_id" > ?)')
+    plain = client.get(SILVER, headers=bearer(FULL), params={"limit": "2"}).json()["next"]
+    for params in ({"cursor": first["next"]}, {"as_of": "2026-11-29", "cursor": first["next"]}, {"as_of": "2026-11-28", "cursor": plain}):
+        r = client.get(SILVER, headers=bearer(FULL), params={"limit": "2"} | params)
+        assert (r.status_code, r.json()["error"]) == (400, "bad_cursor"), params  # a cursor carries its as_of, and only it
+
+
+@pytest.mark.parametrize("tags, cursor", [
+    ({"asof_0": 71, "asof_0_20261127": 71}, None),  # the slot moved since the first page
+    (HELD, token(snapshot="70", slot=2, asOf="2026-11-28")),  # another slot than the one the day reads
+])
+def test_a_cursor_whose_slot_is_not_the_days_now_is_422_snapshot_moved(client: TestClient, days, tags: dict, cursor) -> None:
+    days.rows[SLOT0] = ROWS
+    cursor = cursor or client.get(SILVER, headers=bearer(FULL), params={"as_of": "2026-11-28", "limit": "1"}).json()["next"]
+    days.tags[BASE] = [tags]
+    days.calls.clear()
+    r = client.get(SILVER, headers=bearer(FULL), params={"as_of": "2026-11-28", "limit": "1", "cursor": cursor})
+    assert (r.status_code, r.json()["error"]) == (422, "snapshot_moved") and days.calls == [probe(), TAGS]
