@@ -493,6 +493,87 @@ sources:
     - name: conn_msg_seq
       data_type: bigint
       description: The frame's number within that connection, from the envelope.
+- name: lineage_events
+  database: lake
+  schema: lineage_events
+  tables:
+  - name: bronze_run_event
+    description: 'One row per record of k2.governance.openlineage, its value one OpenLineage event as a record task posted
+      it, as text (I-3): staged from lake.lineage_events.landing by offset, so a retry or a kill between the landing commit
+      and the stage adds no row twice and leaves no hole. The connector''s audit (accounting, parses, keys_unique) passes
+      before a batch publishes; parses fails a value that is not UTF-8 or not a JSON object, naming its partition and offset
+      and never a byte of it. That is all a Kafka bronze audit checks (I-3): whether an object is an OpenLineage run event
+      of the platform''s is run_event''s to decide.'
+    meta:
+      k2:
+        contract: governance.lineage-events.bronze_run_event
+        tested_ref: main
+    columns:
+    - name: kafka_partition
+      data_type: integer
+      description: The topic partition; with kafka_offset, the row's lineage to the landing and the topic.
+    - name: kafka_offset
+      data_type: bigint
+      description: The record's offset in its partition.
+    - name: kafka_timestamp
+      data_type: timestamp(6) with time zone
+      description: The record's Kafka timestamp, set when the HTTP proxy produced it.
+    - name: payload
+      data_type: varchar
+      description: The record value's bytes as text when they are valid UTF-8, one event; null otherwise and for a null value,
+        which the audit's parses fails.
+    - name: batch_id
+      data_type: varchar
+      description: The landing batch that landed the record, its k2.batch-id.
+    - name: landed_at
+      data_type: timestamp(6) with time zone
+      description: When that landing batch committed, UTC.
+    - name: run_id
+      data_type: varchar
+      description: The run that landed the record, <dag_id>/<run_id>.
+    - name: release_id
+      data_type: varchar
+      description: The release that run resolved at its start.
+- name: query_usage
+  database: lake
+  schema: query_usage
+  tables:
+  - name: bronze_query_event
+    description: 'One row per record of k2.governance.query-usage, its value Trino''s completed-query event as the listener
+      wrote it, {"eventPayload": ..., "eventMetadata": {}}, as text (I-3): staged from lake.query_usage.landing by offset,
+      so a retry or a kill between the landing commit and the stage adds no row twice and leaves no hole. The connector''s
+      audit (accounting, parses, keys_unique) passes before a batch publishes; parses fails a value that is not UTF-8 or not
+      a JSON object, naming its partition and offset and never a byte of it.'
+    meta:
+      k2:
+        contract: governance.query-usage.bronze_query_event
+        tested_ref: main
+    columns:
+    - name: kafka_partition
+      data_type: integer
+      description: The topic partition; with kafka_offset, the row's lineage to the landing and the topic.
+    - name: kafka_offset
+      data_type: bigint
+      description: The record's offset in its partition.
+    - name: kafka_timestamp
+      data_type: timestamp(6) with time zone
+      description: The record's Kafka timestamp, set by Trino's producer when it sent the event.
+    - name: payload
+      data_type: varchar
+      description: The record value's bytes as text when they are valid UTF-8, one event; null otherwise and for a null value,
+        which the audit's parses fails.
+    - name: batch_id
+      data_type: varchar
+      description: The landing batch that landed the record, its k2.batch-id.
+    - name: landed_at
+      data_type: timestamp(6) with time zone
+      description: When that landing batch committed, UTC.
+    - name: run_id
+      data_type: varchar
+      description: The run that landed the record, <dag_id>/<run_id>.
+    - name: release_id
+      data_type: varchar
+      description: The release that run resolved at its start.
 - name: security_master
   database: reference_data
   schema: security_master__base

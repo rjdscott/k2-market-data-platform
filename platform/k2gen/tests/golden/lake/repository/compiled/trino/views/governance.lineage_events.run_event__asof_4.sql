@@ -1,0 +1,1 @@
+SELECT "event_type", "event_time", "job_namespace", "job_name", "run_id", "parent_job_name", "parent_run_id", "inputs", "outputs", "producer", "kafka_partition", "kafka_offset" FROM "governance"."lineage_events__base"."run_event" FOR VERSION AS OF 'asof_4' WHERE EXISTS (SELECT 1 FROM "governance"."lineage_events__base"."run_event$refs" WHERE "name" = 'asof_4' AND "type" = 'TAG')

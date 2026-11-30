@@ -43,7 +43,19 @@
       "kind": "table",
       "mode": "rebuild",
       "ref": "audited",
+      "table": "governance.lineage_events__base.run_event"
+    },
+    {
+      "kind": "table",
+      "mode": "rebuild",
+      "ref": "audited",
       "table": "governance.quality_results__base.test_results"
+    },
+    {
+      "kind": "table",
+      "mode": "rebuild",
+      "ref": "audited",
+      "table": "governance.query_usage__base.query_usage"
     },
     {
       "kind": "table",
@@ -128,6 +140,42 @@
       "mode": "restore",
       "ref": "main",
       "table": "k2.kraken_trades.landing"
+    },
+    {
+      "kind": "table",
+      "mode": "restore",
+      "ref": "main",
+      "table": "k2.lineage_events.audit_checks"
+    },
+    {
+      "kind": "table",
+      "mode": "rebuild",
+      "ref": "main",
+      "table": "k2.lineage_events.bronze_run_event"
+    },
+    {
+      "kind": "table",
+      "mode": "restore",
+      "ref": "main",
+      "table": "k2.lineage_events.landing"
+    },
+    {
+      "kind": "table",
+      "mode": "restore",
+      "ref": "main",
+      "table": "k2.query_usage.audit_checks"
+    },
+    {
+      "kind": "table",
+      "mode": "rebuild",
+      "ref": "main",
+      "table": "k2.query_usage.bronze_query_event"
+    },
+    {
+      "kind": "table",
+      "mode": "restore",
+      "ref": "main",
+      "table": "k2.query_usage.landing"
     },
     {
       "kind": "table",
