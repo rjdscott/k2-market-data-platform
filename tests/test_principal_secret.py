@@ -12,6 +12,7 @@ root test environment carries none. The login a real Trino 484 accepts, and the 
 are in docs/runbooks/create-or-rotate-a-principal.md, run on a throwaway server.
 """
 
+import getpass
 import hashlib
 import json
 import os
@@ -33,10 +34,16 @@ CANARY = "k2_release_0123456789ab:$2y$10$" + "C" * 53 + "\n"  # a line deploy (S
 GONE = "dbt_gone:$2y$10$" + "D" * 53 + "\n"  # a builder whose product is gone, still matching dbt_.*
 
 
+def releases(secrets: Path) -> Path:
+    """The releases root a test's key record goes to, beside its secrets."""
+    return secrets.parent / "k2-releases"
+
+
 def run(secrets: Path, *args: str, tty: bool = False) -> tuple[int, str, str]:
     """`make <args>` with K2_SECRETS=secrets: (exit, stdout, stderr). With tty, stdout is a terminal."""
     env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PRINCIPAL", "ROTATE", "TO_FILE", "FORCE")}
     env["K2_SECRETS"] = str(secrets)
+    env["K2_RELEASES"] = str(releases(secrets))  # the key record's root: never the operator's own
     argv = ["make", "-s", "--no-print-directory", "-C", str(ROOT), *args]
     if not tty:
         p = subprocess.run(argv, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -230,6 +237,65 @@ def test_a_revocation_removes_the_key_alone(secrets: Path) -> None:
     assert code == 0 and "revoked 0 key(s)" in err and not (secrets / "api-keys/p.gone.key").exists()
 
 
+FIELDS = {"at", "principal", "kind", "action", "operator", "toFile"}  # I-5's key record line, exactly
+AT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z")
+
+
+def key_log(secrets: Path) -> list[dict]:
+    log = releases(secrets) / "key-log.jsonl"
+    rows = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    for r in rows:
+        assert set(r) == FIELDS and AT.fullmatch(r["at"]) and r["operator"] == getpass.getuser(), r
+        assert isinstance(r["toFile"], bool) and r["kind"] in ("api-key", "password"), r
+    return rows
+
+
+def test_every_change_appends_one_key_record_line_and_no_secret(secrets: Path) -> None:
+    seen: list[str] = []  # every password, key and hash the runs make: none may reach the record
+    steps = [(("password", "PRINCIPAL=svc.runs", "TO_FILE=1"), ("svc.runs", "password", "issue", True)),
+             (("password", "PRINCIPAL=svc.runs", "TO_FILE=1", "ROTATE=1"), ("svc.runs", "password", "rotate", True)),
+             (("password", "PRINCIPAL=p.canary-delayed"), ("p.canary-delayed", "password", "issue", False)),
+             (("api-key", "PRINCIPAL=p.canary-full", "TO_FILE=1"), ("p.canary-full", "api-key", "issue", True)),
+             (("api-key", "PRINCIPAL=p.canary-full", "ROTATE=1"), ("p.canary-full", "api-key", "rotate", False)),
+             (("api-key-revoke", "PRINCIPAL=p.canary-full"), ("p.canary-full", "api-key", "revoke", False)),
+             (("api-key", "PRINCIPAL=p.canary-full", "TO_FILE=1"), ("p.canary-full", "api-key", "issue", True)),
+             (("principal-remove", "PRINCIPAL=p.canary-full", "FORCE=1"), ("p.canary-full", "api-key", "remove", True)),
+             (("principal-remove", "PRINCIPAL=svc.runs", "FORCE=1"), ("svc.runs", "password", "remove", True))]
+    for args, _ in steps:
+        code, out, err = run(secrets, *args, tty="TO_FILE=1" not in args and args[0] in ("password", "api-key"))
+        assert code == 0, err
+        seen += SECRET.findall(out) + KEY.findall(out)
+        seen += [p.read_text() for p in secrets.rglob("*") if p.is_file() and p.suffix in (".password", ".key")]
+        seen += [h for line in (secrets / "trino/password.db").read_text().splitlines() if (h := line.partition(":")[2].strip())]
+        if (secrets / "api/keys.json").exists():
+            seen += list(json.loads((secrets / "api/keys.json").read_text()))
+    assert [(r["principal"], r["kind"], r["action"], r["toFile"]) for r in key_log(secrets)] == [w for _, w in steps]
+    text = (releases(secrets) / "key-log.jsonl").read_text()
+    seen += [sha(x) for x in seen] + [x[7:] for x in seen if x.startswith("$2y$")]  # a key's sha256; a bcrypt's salt and digest
+    assert len(seen) > 12 and not [x for x in seen if x and x in text]
+    assert mode(releases(secrets) / "key-log.jsonl") == 0o600
+
+
+def test_a_key_record_that_cannot_be_written_refuses_the_change(secrets: Path) -> None:
+    for args in (("password", "PRINCIPAL=svc.runs", "TO_FILE=1"), ("api-key", "PRINCIPAL=p.canary-full", "TO_FILE=1")):
+        assert run(secrets, *args)[0] == 0
+    log = releases(secrets) / "key-log.jsonl"
+    log.unlink()
+    log.mkdir()  # an append to it fails
+
+    def state() -> dict[str, bytes]:
+        return {p.relative_to(secrets).as_posix(): p.read_bytes() for p in sorted(secrets.rglob("*")) if p.is_file()}
+
+    before = state()
+    for args in (("password", "PRINCIPAL=svc.runs", "TO_FILE=1", "ROTATE=1"), ("password", "PRINCIPAL=svc.api", "TO_FILE=1"),
+                 ("api-key", "PRINCIPAL=p.canary-full", "TO_FILE=1", "ROTATE=1"), ("api-key", "PRINCIPAL=p.canary-delayed", "TO_FILE=1"),
+                 ("api-key-revoke", "PRINCIPAL=p.canary-full"), ("principal-remove", "PRINCIPAL=svc.runs", "FORCE=1"),
+                 ("principal-remove", "PRINCIPAL=p.canary-full", "FORCE=1")):
+        code, out, err = run(secrets, *args)
+        assert code != 0 and "secret change refused: the key record could not be written" in err, (args, err)
+        assert state() == before and out == "", args  # every file written back, byte for byte
+
+
 def test_status_marks_a_key_file_and_names_one_left_stale(secrets: Path) -> None:
     assert run(secrets, "api-key", "PRINCIPAL=p.canary-full", "TO_FILE=1")[0] == 0
     stored = secrets / "api-keys/p.canary-full.key"
@@ -285,7 +351,7 @@ def test_a_rotation_replaces_one_line_in_place_and_nothing_else(secrets: Path) -
 
 
 def test_concurrent_runs_serialise_on_the_file(secrets: Path) -> None:
-    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"} | {"K2_SECRETS": str(secrets)}
+    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"} | {"K2_SECRETS": str(secrets), "K2_RELEASES": str(releases(secrets))}
 
     def start(*args: str) -> subprocess.Popen:
         return subprocess.Popen(["make", "-s", "--no-print-directory", "-C", str(ROOT), "password", *args],
@@ -332,6 +398,7 @@ def test_a_refused_run_writes_nothing(secrets: Path, args: tuple[str, ...], why:
     code, out, err = run(secrets, *args)
     assert code != 0 and why in err and out == ""
     assert not secrets.exists() or [p for p in secrets.rglob("*") if p.is_file()] == []
+    assert not (releases(secrets) / "key-log.jsonl").exists()  # nothing changed, nothing recorded
 
 
 def test_secrets_inside_a_checkout_are_refused() -> None:

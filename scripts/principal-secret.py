@@ -51,6 +51,14 @@ trino/, api/, api-keys/ and principals/ back to mode 700, and each file it write
   line of password.db Trino would refuse (by line number and reason, never its content); never
   a hash or a secret. Exit 1 when any STALE or MALFORMED line is printed.
 
+Every issue, rotation, revocation and removal run from the command line appends one line to the key
+record, <releases root>/key-log.jsonl (${K2_RELEASES:-$HOME/k2-releases}, beside deploy-log.jsonl),
+with exactly I-5's fields: at, principal, kind (api-key or password), action (issue, rotate, revoke,
+remove), operator and toFile; never a key, a password, a hash or a file's content. It is appended
+under an exclusive flock and fsynced after the secret file is written and inside that file's flock;
+when it cannot be, the files are written back to what they held and the run exits 1. A caller of
+the functions themselves (the throwaway lake's scratch secrets) passes no log and writes no line.
+
 A principal is known when contracts/access/principals.yaml declares it or it is the builder or
 publisher of a dbt or code product (model.builder, model.publisher): anything else is refused,
 the release canary included (deploy writes its line, S19), and `remove` refuses a known one unless
@@ -84,14 +92,16 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import getpass
 import hashlib
 import json
 import os
 import re
 import secrets
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
+from datetime import datetime, timezone
 from pathlib import Path
 
 import bcrypt
@@ -101,6 +111,7 @@ from k2gen.emit import api
 PASSWORD_DB = "trino/password.db"
 API_KEYS = "api/keys.json"
 API_KEY_DIR = "api-keys"  # the operator's key files: never api/, which k2-api mounts whole
+KEY_LOG = "key-log.jsonl"  # under the releases root, beside deploy's log (I-5)
 assert {PASSWORD_DB, API_KEYS} <= {f.path for f in model.SECRET_FILES}
 MANAGED_DIRS = ("trino", "api", API_KEY_DIR, "principals")  # under ${K2_SECRETS}, kept at mode 700 on every run
 BCRYPT_COST = 10  # the secrets table's cost; Trino refuses below 8
@@ -331,8 +342,52 @@ def print_once(secret: str, what: str) -> None:
     print(f"principal-secret: that {what} is shown this once; store it now", file=sys.stderr)
 
 
-def password(root: Path, principal: str, rotate: bool, to_file: bool, held: frozenset[str] = frozenset()) -> None:
-    """`held`: the test principals whose password the platform holds (known()), who may take TO_FILE=1."""
+def snapshot(fds: tuple[int, ...] = (), paths: tuple[Path, ...] = ()) -> Callable[[], None]:
+    """What each file holds now, and how to write it back: a file this run holds locked by its fd, byte
+    for byte in place; any other by its path, rewritten, recreated or dropped under its own lock."""
+    held = [(fd, os.pread(fd, os.fstat(fd).st_size, 0)) for fd in fds]
+    files = [(p, p.read_bytes() if p.is_file() else None) for p in paths]
+
+    def undo() -> None:
+        for fd, data in held:
+            rewrite(fd, data)
+        for p, data in files:
+            if data is not None:
+                with locked(p) as fd:
+                    rewrite(fd, data)
+            elif p.is_file():
+                drop(p)
+    return undo
+
+
+def record(log: Path | None, undo: Callable[[], None], principal: str, kind: str, action: str, to_file: bool) -> None:
+    """One line of the key record (I-5), appended under an exclusive flock and fsynced; called after the
+    secret change is written and inside its file's flock. A line that cannot be written undoes the
+    change and exits 1, so no change goes unrecorded. No log: no line (the module's docstring)."""
+    if log is None:
+        return
+    line = json.dumps({"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "principal": principal,
+                       "kind": kind, "action": action, "operator": getpass.getuser(), "toFile": to_file},
+                      sort_keys=True).encode() + b"\n"
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            if os.write(fd, line) != len(line):  # ponytail: a short append leaves a torn line; disk full only
+                raise OSError("a short write")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        undo()
+        die(f"secret change refused: the key record could not be written ({log}: {e.strerror or e})")
+
+
+def password(root: Path, principal: str, rotate: bool, to_file: bool, held: frozenset[str] = frozenset(),
+             *, log: Path | None = None) -> None:
+    """`held`: the test principals whose password the platform holds (known()), who may take TO_FILE=1.
+    `log`: the key record this change is appended to (record())."""
     if to_file and principal not in held:
         try:
             model.password_mount(principal)
@@ -358,10 +413,12 @@ def password(root: Path, principal: str, rotate: bool, to_file: bool, held: froz
                 lines[-1] += "\n"
             lines.append(line)
         checked(read(db), "".join(lines))  # refused here, before the password file changes
+        had, undo = bool(mine) or stored.exists(), snapshot((db,), (stored,) if to_file else ())
         if to_file:
             with locked(stored) as f:
                 write(f, secret)
         write(db, "".join(lines))
+        record(log, undo, principal, "password", "rotate" if had else "issue", to_file)
     if to_file:
         print(f"principal-secret: {principal}: bcrypt line in {root / PASSWORD_DB}, password in {stored} (mode 600)",
               file=sys.stderr)
@@ -369,16 +426,18 @@ def password(root: Path, principal: str, rotate: bool, to_file: bool, held: froz
         print_once(secret, f"password for {principal}")
 
 
-def api_key(root: Path, principal: str, rotate: bool, to_file: bool = False) -> None:
+def api_key(root: Path, principal: str, rotate: bool, to_file: bool = False, *, log: Path | None = None) -> None:
     stored = root / key_file(principal)
     with locked(root / API_KEYS) as f:
         text = read(f).strip()
         keys: dict[str, str] = json.loads(text) if text else {}
-        if (principal in keys.values() or stored.exists()) and not rotate:
+        had = principal in keys.values() or stored.exists()
+        if had and not rotate:
             die(f"{principal} already has an API key; ROTATE=1 replaces it")
         key = "k2_" + secrets.token_urlsafe(32)
         keys = {h: p for h, p in keys.items() if p != principal}
         keys[hashlib.sha256(key.encode()).hexdigest()] = principal
+        undo = snapshot((f,), (stored,))
         if to_file:
             with locked(stored) as s:
                 write(s, key)
@@ -386,6 +445,7 @@ def api_key(root: Path, principal: str, rotate: bool, to_file: bool = False) -> 
         dropped = not to_file and stored.is_file()
         if dropped:  # it holds the old key, which keys.json no longer does
             drop(stored)
+        record(log, undo, principal, "api-key", "rotate" if had else "issue", to_file)
     if to_file:
         print(f"principal-secret: {principal}: sha256 in {root / API_KEYS}, key in {stored} (mode 600)", file=sys.stderr)
         return
@@ -395,35 +455,43 @@ def api_key(root: Path, principal: str, rotate: bool, to_file: bool = False) -> 
     print_once(key, f"API key for {principal}")
 
 
-def revoke(root: Path, principal: str) -> None:
+def revoke(root: Path, principal: str, *, log: Path | None = None) -> None:
     keys_file, key = root / API_KEYS, root / key_file(principal)
     with (locked(keys_file) if keys_file.exists() else nullcontext()) as f:  # never made by a revocation
         keys: dict[str, str] = json.loads(text) if f is not None and (text := read(f).strip()) else {}
         kept = {h: p for h, p in keys.items() if p != principal}
-        if len(kept) == len(keys) and not key.is_file():
+        had_file = key.is_file()
+        if len(kept) == len(keys) and not had_file:
             die(f"{principal}: no API key in {keys_file} and no {key}; nothing revoked")
+        undo = snapshot(() if f is None else (f,), (key,))
         if len(kept) < len(keys):
             write(f, json.dumps(kept, indent=2, sort_keys=True) + "\n")
-        if key.is_file():
+        if had_file:
             drop(key)
+        record(log, undo, principal, "api-key", "revoke", had_file)
     print(f"principal-secret: {principal}: revoked {len(keys) - len(kept)} key(s)", file=sys.stderr)
 
 
-def remove(root: Path, principal: str) -> None:
+def remove(root: Path, principal: str, *, log: Path | None = None) -> None:
+    """One key record line per kind it removed, inside that kind's flock."""
     db, keys_file, stored = root / PASSWORD_DB, root / API_KEYS, root / model.password_file(principal)
     key = root / key_file(principal)
     removed = []
     with (locked(db) if db.exists() else nullcontext()) as f:  # held over the file, as password() holds it
+        undo, before = snapshot(() if f is None else (f,), (stored,)), len(removed)
         if f is not None:
             lines = read(f).splitlines(keepends=True)
             kept = [line for line in lines if line.split(":", 1)[0] != principal]
             if len(kept) < len(lines):
                 write(f, "".join(kept))
                 removed.append(f"{len(lines) - len(kept)} line(s) of {PASSWORD_DB}")
-        if stored.is_file():
+        if had_file := stored.is_file():
             drop(stored)
             removed.append(model.password_file(principal))
+        if len(removed) > before:
+            record(log, undo, principal, "password", "remove", had_file)
     with (locked(keys_file) if keys_file.exists() else nullcontext()) as f:  # held over the key file, as api_key() holds it
+        undo, before = snapshot(() if f is None else (f,), (key,)), len(removed)
         if f is not None:
             text = read(f).strip()
             keys: dict[str, str] = json.loads(text) if text else {}
@@ -431,9 +499,11 @@ def remove(root: Path, principal: str) -> None:
             if len(kept_keys) < len(keys):
                 write(f, json.dumps(kept_keys, indent=2, sort_keys=True) + "\n")
                 removed.append(f"{len(keys) - len(kept_keys)} key(s) of {API_KEYS}")
-        if key.is_file():
+        if had_file := key.is_file():
             drop(key)
             removed.append(key_file(principal))
+        if len(removed) > before:
+            record(log, undo, principal, "api-key", "remove", had_file)
     print(f"principal-secret: {principal}: "
           + (f"removed {', '.join(removed)}" if removed else "nothing to remove") + f" under {root}", file=sys.stderr)
 
@@ -498,19 +568,20 @@ def main() -> None:
     root = secrets_root()
     keep_modes(root)
     ids, callers, held, partners = known()
+    log = Path(os.environ.get("K2_RELEASES") or Path.home() / "k2-releases").absolute() / KEY_LOG  # as deploy finds it
     if args.action == "status":
         sys.exit(status(root, ids, callers, held, partners))
     if args.action == "remove" or args.revoke:  # neither needs a declared principal: each only takes away
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.principal):
             die(f"{args.principal or 'PRINCIPAL=<id>'}: not a principal id")
         if args.revoke:
-            return revoke(root, args.principal)
+            return revoke(root, args.principal, log=log)
         if args.principal.startswith("k2_release_"):
             die(f"{args.principal}: a release canary; deploy owns its line (S19)")
         if args.principal in ids and not args.force:
             die(f"{args.principal} is still known (declared in contracts/access/principals.yaml, or a dbt or code "
                 "product's builder or publisher); undeclare it first, or FORCE=1 removes its credentials anyway")
-        return remove(root, args.principal)
+        return remove(root, args.principal, log=log)
     if args.principal not in ids:
         die(f"{args.principal or 'PRINCIPAL=<id>'}: not a principal contracts/access/principals.yaml declares, "
             "nor a dbt or code product's builder or publisher")
@@ -526,9 +597,9 @@ def main() -> None:
             + (", or TO_FILE=1 for a service principal's password file" if args.action == "password"
                else f", or TO_FILE=1 for the operator's key file under {API_KEY_DIR}/"))
     if args.action == "password":
-        password(root, args.principal, args.rotate, args.to_file, frozenset(held))
+        password(root, args.principal, args.rotate, args.to_file, frozenset(held), log=log)
     else:
-        api_key(root, args.principal, args.rotate, args.to_file)
+        api_key(root, args.principal, args.rotate, args.to_file, log=log)
 
 
 if __name__ == "__main__":
