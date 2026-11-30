@@ -1752,3 +1752,48 @@ view's policy, the slot's base denied, `FOR VERSION AS OF` on a slot view an err
 **Not owned by any B1 row:** the access suite's stage (`scripts/access_verify.py:892-911`) commits
 only `audited` and creates only `views`; for B1-S8's rows to run on a throwaway it must also set each
 canary output's slot tag and marker in that commit and create its slot views. B1-S8 takes that file.
+
+## The paged public API, 2026-11-30 (phases 006 and 007, step I-10)
+
+Frozen for B1-P1, B1-P2, W0-5b and W4-1a, from D2 and contradictions 20 and 21 of the breakdown.
+`fetch.py` already runs `page` (`docker/fetch/fetch.py:294-337`) but k2gen refuses it
+(`connectors.pagination-unsupported`, `platform/k2gen/k2gen/checks/connectors.py:144-145`), and its
+stop test reads a top-level member only (`has_records`, `fetch.py:286-291`), which the World Bank's
+`[metadata, records]` page has none of. `none`, the only mode a product uses today
+(`kraken-instruments`, `records: result`), is unchanged byte for byte in what it compiles and fetches.
+
+**`pagination: page` compiles** (B1-P1): the request for page `n` is the connector's `url` with
+`{{ds}}` rendered and its `params` added, then `page=<n>`, `n` from 1 (`numbered`, `fetch.py:304-306`);
+the parameter's name is `page` and its first value 1, fixed, so no new field. `maxPages` stays
+required for it (the schema's `if`, `k2-v2.schema.json#/$defs/publicApiConnector`).
+`connectors.pagination-unsupported` now refuses `next-link` alone, its message unchanged in
+substance (no field says where a next link sits in a body).
+
+**`records`** is a member name or a JSON pointer: a value beginning with `/` is a pointer (RFC 6901,
+`~0` and `~1` escapes), `/1` the second element of an array page; any other value names a member of
+an object page, as today. Its schema stays `plain`; k2gen refuses a pointer that is not RFC 6901
+(`connectors.records-pointer-invalid`, new).
+
+**Where `page` stops** (B1-P2), page by page, after the page is fetched and recorded:
+
+| The value at `records` | Then |
+|---|---|
+| a non-empty array or object | the next page is asked for, `minIntervalS` later |
+| `[]`, `{}` or `null`; or absent, the pointer's last token naming a member or an index its container (which every earlier token reached) does not have | the run stops: this page is its last, listed in `fetch.json` and kept or dropped by the change test as every page is |
+| unreachable: the page not JSON, or an earlier token of the pointer not resolving | exit 1, `a page is not JSON with records at <pointer>`, as today's missing member (`fetch.py:38-39`, `:286-291`) |
+
+Whether the World Bank answers past its last page with an empty, a null or an absent second
+element is W0-5b's to read, from one real fetch; each of the three stops. Page `maxPages + 1` is never asked for: when page `maxPages`
+does not stop the run, it fails, exit 1, `more pages than maxPages` (`fetch.py:313-314`), so a
+product's `maxPages` must exceed its real page count by one. The parser runs on every kept page in
+order, the stop page included; it must take a page with no records.
+
+**What the stop cannot tell apart:** an error body that lacks the pointer's last member (a
+publisher's message instead of records) on page 2 or later also stops the run, and the pages before
+it would land as the whole. So a paged product's parser declares a completeness audit that compares
+its rows with the count the publisher's first page states, where it states one (W0-5b reads the
+World Bank's metadata for it), and fails the batch at bronze on a shortfall (W4-2). The change test and `volatileFields` are unchanged.
+
+**Unchanged:** `next-link` stays refused; `authHeaderEnv` stays refused; every request is
+`download()`'s under the guard, all pages sharing the 64 MiB cap; exit codes 0, 10, 20, 30 and 1 keep
+their meaning; ECB's https-file path is untouched (B1-P2's tests hold it).
