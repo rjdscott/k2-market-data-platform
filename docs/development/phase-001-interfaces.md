@@ -1880,6 +1880,33 @@ World Bank's metadata for it), and fails the batch at bronze on a shortfall (W4-
 `download()`'s under the guard, all pages sharing the 64 MiB cap; exit codes 0, 10, 20, 30 and 1 keep
 their meaning; ECB's https-file path is untouched (B1-P2's tests hold it).
 
+**Note of 2026-11-30: a `page` run lands (B1-P3).** Until this note the Spark connector refused any
+public-api run listing more than one page (`connector.one_page`), and a `page` run lists at least
+two, the stop page among them; it now lands one.
+
+- **The spool:** fetch still calls the parser once per kept page, in order, the stop page included,
+  and still writes `rows.jsonl`, every row. A `page` run also writes `rows.<n>.jsonl`, page `n`'s
+  own rows, for each kept page, before `rows.jsonl`; so `rows.jsonl` still means the whole parse was
+  written, and a failed parse writes none of them.
+- **Land:** each kept page (`raw` not null) but the last listed, the stop page, is landed as its
+  own object, `<prefix><its fetch day>/<its sha256>.json`, with its own `landing_files` row at its
+  own `fetchedAt`. The stop page holds no records: it is listed in `fetch.json` and in the load's
+  result, `{"pages": [<the landed page numbers>], "stopPage": <n>, ...}`, which `record` writes
+  into the load row's `detail`, and it is never landed. Refused, nothing landed, unless
+  `rows.jsonl` is exactly the landed pages' `rows.<n>.jsonl` in order, so the stop page holds no
+  row and every staged row is a landed page's.
+- **Stage:** every landed page's rows in one commit on `audit`, each row's `source_file_sha256`
+  and `fetched_at` its own page's, so a killed load stages all of the batch or none of it. A
+  retry, or a load after the publish, stages nothing (any page's observation published).
+- **Audit:** the same checks over the batch's rows, which are each landed page's `(sha256,
+  fetchedAt)` ORed, values bound (`connector.pages_sql`); `values_unchanged` compares them with the
+  rows outside that set. `row_count` is `rows.jsonl`'s count. The parser's audits run in fetch on
+  every kept page's rows, as before.
+- **Unchanged:** a rerun of an unchanged run lands nothing (fetch's change test, per page: an
+  unchanged page is listed with `raw` null and not landed again, every page unchanged is exit 10);
+  `none` (ECB, the calendars, the currency master, kraken-instruments) lands and stages exactly as
+  before, held call for call by `tests/test_lake_connector.py`'s pin; the parser's contract.
+
 ## I-1, aligned with soak_diff.py, 2026-11-30 (phases 006 and 007, steps B1-T1a, B1-T1b, B1-N1)
 
 "The data path as code" above stands; `scripts/verify/soak_diff.py` implements its six layers, tables,
