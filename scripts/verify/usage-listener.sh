@@ -9,10 +9,11 @@
 #
 # <release dir> is a sealed release (`bash scripts/verify/ci-validate.sh <out>` prints one). Each
 # claim settles what Trino 484's docs could not (docs/development/phase-001-interfaces.md, "Usage",
-# I-2). The run, in order: the lake up with no host named redpanda; a stand-in container
+# I-2). The run, in order: the lake up with no host named redpanda; the release's products staged
+# (scripts/access_verify.py stage, so the REST read below reads a real view); a stand-in container
 # answering to redpanda with nothing on 9092, Trino restarted; the stand-in replaced by a broker
 # with the usage topic at docker/redpanda/init.sh's settings; Trino restarted with the broker up;
-# the probes; the broker stopped; started. Then the topic is read whole,
+# the probes; the broker stopped; started; killed mid-run; started. Then the topic is read whole,
 # every record's bytes, and each claim prints one PASS or FAIL line:
 #   1 the plugin is in the image (/usr/lib/trino/plugin/kafka-event-listener); Trino started with
 #     the broker up logs no failed initialisation and delivers each probe query's event
@@ -23,7 +24,19 @@
 #   3 a query never waits on a down broker: the listener live (claim 1's events), the broker
 #     stopped, 20 queries each answered under 2 s; the client file's max.block.ms=1000 is in the
 #     producer's logged config and Kafka's default 60000 is not
-# Then `usage-listener: <n> PASS, <m> FAIL in <s> s`; exit 0 only on 3 PASS. The run is a slot job
+#   4 only I-2's fields leave Trino: every record keyless, its value {eventPayload, eventMetadata:
+#     {}}, every leaf path one I-2 keeps; an excluded name at any depth is omitted or null (printed
+#     which, `query` deciding, since it is never empty), never a value; no probe's query text, user
+#     agent, client info, client tags or trace token, no client address (the tools and k2-api
+#     containers'), no k2-api user agent (python) or statement text (EXECUTE IMMEDIATE) anywhere in
+#     the topic's bytes; the walk covered a failed query and a read with inputs; the shapes of
+#     inputs[].columns and of the times printed (I-2 leaves both to this run)
+#   5 k2-api's read for the first `via: rest` row (200): an event with the caller as context.user
+#     and svc.api as context.principal, source k2-api, and no k2-api event with another principal
+#   6 the broker killed (SIGKILL) during 40 queries and started again: every query answered, each
+#     under 2 s; events there before the kill; events of the queries answered in the outage counted
+#     delivered late or lost; bytes per event (n, median, mean, max) on an INFO line
+# Then `usage-listener: <n> PASS, <m> FAIL in <s> s`; exit 0 only on 6 PASS. The run is a slot job
 # (about 15 minutes): refused while another container job runs or under 10 GiB available (Trino,
 # k2-api and the broker beside the lake). A killed run leaves the lake to
 # `bash scripts/lib/throwaway-lake.sh down usage-listener`.
@@ -64,12 +77,22 @@ trap cleanup EXIT
 # The probe (tools container: k2gen importable, the lake's env.json at /work) and the judge (this
 # host, the standard library alone), one program.
 PROGRAM=$(cat <<'PY'
-import json, sys, time
+import json, re, statistics, sys, time
 from collections import Counter
 from pathlib import Path
 
 USER = "svc.catalog"  # a service the release declares: its password file is the lake's
 SOURCE = "usage-listener"  # X-Trino-Source, which I-2 keeps: no marker in it
+# I-2's paths, under which every leaf of a record must lie ("What may leave Trino").
+KEPT = ["eventMetadata"] + [f"eventPayload.{p}" for p in (
+    *(f"metadata.{k}" for k in ("queryId", "transactionId", "updateType", "queryState")),
+    *(f"context.{k}" for k in ("user", "originalUser", "principal", "enabledRoles", "groups", "clientCapabilities", "source",
+                                "catalog", "schema", "resourceGroupId", "resourceEstimates", "serverVersion", "environment",
+                                "queryType", "retryPolicy")),
+    *(f"ioMetadata.inputs[].{k}" for k in ("connectorName", "catalogName", "catalogVersion", "schema", "table", "columns",
+                                           "physicalInputBytes", "physicalInputRows")),
+    "failureInfo.errorCode.code", "failureInfo.errorCode.name", "failureInfo.errorCode.type", "failureInfo.failureType",
+    "createTime", "executionStartTime", "endTime")]
 
 
 def facts(d):
@@ -103,6 +126,9 @@ def statement(env, user, sql, extra):
 
 
 def probe(cmd, label, *args):
+    sys.path.insert(0, "/src/scripts")
+    import access_verify as av
+    from k2gen import model
     env = json.loads(Path("/work/env.json").read_text())
     token, out = facts("/work/usage")["token"], Path("/work/usage") / f"{label}.json"
     marks = {"User-Agent": f"k2usage-ua-{token}", "X-Trino-Source": SOURCE, "X-Trino-Client-Info": f"k2usage-info-{token}",
@@ -113,12 +139,24 @@ def probe(cmd, label, *args):
             time.sleep(2)
         r["startSeconds"] = round(time.monotonic() - t0, 1)
         rows = [r]
-    elif cmd == "queries":  # n marked queries, gap seconds apart
-        n, gap = int(args[0]), float(args[1])
+    elif cmd == "queries":  # n marked queries, gap seconds apart; `fail`: each refused (a bronze table, no rule)
+        n, gap, fail = int(args[0]), float(args[1]), args[2:] == ("fail",)
+        m = av.load(Path(env["release"]))
+        bronze = next(model.input_relation(t) for p in sorted(m.products, key=lambda p: p.id) for t in p.tables
+                      if t.build.kind == "connector")
         rows = []
         for i in range(n):
-            rows.append(statement(env, USER, f"SELECT 'k2usage-q-{token}-{label}-{i}' AS probe", marks))
+            sql = f"SELECT 'k2usage-q-{token}-{label}-{i}' AS probe" + (f" FROM {model.quote_relation(bronze)}" if fail else "")
+            rows.append(statement(env, USER, sql, marks))
             time.sleep(gap)
+    elif cmd == "rest":  # the first `via: rest` read row, through k2-api with its principal's key
+        m = av.load(Path(env["release"]))
+        e = next(e for e in m.expectations if isinstance(e, model.TableExpectation) and "rest" in e.via)
+        path, _ = av.route(Path(env["release"]), e.table)
+        t0 = time.monotonic()
+        status, body = av.api_get(av.API_URL + path, av.api_key(av.connect(Path("/work/env.json"))[1], e.principal) or "", {"limit": "1"})
+        rows = [{"principal": e.principal, "path": path, "status": status, "rows": len(body.get("rows", [])),
+                 "error": body.get("error"), "seconds": round(time.monotonic() - t0, 3)}]
     else:
         raise SystemExit(f"probe: no command {cmd}")
     out.write_text(json.dumps(rows))
@@ -151,6 +189,27 @@ def qid(e):
     return (((e or {}).get("eventPayload") or {}).get("metadata") or {}).get("queryId")
 
 
+def walk(v, path, leaves):
+    """Every leaf of v as (path, value), a list's elements as `[]`; an empty container is a leaf."""
+    if isinstance(v, dict) and v:
+        for k, x in v.items():
+            walk(x, f"{path}.{k}" if path else k, leaves)
+    elif isinstance(v, list) and v:
+        for x in v:
+            walk(x, path + "[]", leaves)
+    else:
+        leaves.append((path, v))
+
+
+def kept(path, value):
+    for k in KEPT:
+        if path == k or path.startswith((k + ".", k + "[]")):
+            return True
+        if (value is None or value in ({}, [])) and k.startswith((path + ".", path + "[]")):
+            return True  # an absent part (failureInfo null) or an empty one (inputs []) of a kept path
+    return False
+
+
 def load(d, label):
     f = Path(d) / f"{label}.json"
     return json.loads(f.read_text()) if f.is_file() else []
@@ -170,6 +229,9 @@ def judge(cmd, d, *args):
     got = lambda rows: [r for r in rows if r.get("queryId") in ids]
     slowest = lambda rows: max((r["seconds"] for r in rows), default=None)
     says = lambda rows: "answered" if answered(rows) else f"NOT answered ({[r.get('error') for r in rows] or 'not run'})"
+    ctx = lambda e: (e.get("eventPayload") or {}).get("context") or {}
+    meta = lambda e: (e.get("eventPayload") or {}).get("metadata") or {}
+    ins = lambda e: ((e.get("eventPayload") or {}).get("ioMetadata") or {}).get("inputs") or []
 
     def claim(n, ok, text):
         print(f"{'PASS' if ok else 'FAIL'} {n}: {text}", flush=True)
@@ -197,6 +259,75 @@ def judge(cmd, d, *args):
           f"(bound 2 s); producer config max.block.ms=1000 logged {mb}x, the default 60000 {md}x; "
           f"{len(got(c3))}/{len(c3)} of their events reached the topic once the broker was back")
 
+    excluded = re.search(r"^kafka-event-listener\.excluded-fields=(.*)$", Path(args[0]).read_text(), re.M).group(1).split(",")
+    valid = [e for e in events if e]
+    leaks, nulls, unexpected, shape = set(), Counter(), set(), set()
+    for e in valid:
+        leaves = []
+        walk(e, "", leaves)
+        if set(e) - {"eventPayload", "eventMetadata"} or e.get("eventMetadata") != {}:
+            shape.add(f"top-level keys {sorted(e)}, eventMetadata {e.get('eventMetadata')!r}")
+        for path, v in leaves:
+            names = [x.removesuffix("[]") for x in path.split(".")]
+            hit = next((n for n in names if n in excluded), None)
+            if hit is not None:
+                if v is None and names[-1] == hit:
+                    nulls[hit] += 1
+                else:
+                    leaks.add(path)
+            elif not kept(path, v):
+                unexpected.add(path)
+    marks = {"a probe's query text or header (k2usage-)": rb"k2usage-", "a user agent (python)": rb"(?i)python",
+             "k2-api's statement text": rb"(?i)execute\s+immediate"}
+    for k in ("ip_tools", "ip_api"):
+        if f.get(k):
+            marks[f"a client address ({k})"] = rb"(?<![0-9])" + re.escape(f[k]).encode() + rb"(?![0-9])"
+    found = sorted({name for r in recs for name, rx in marks.items() if re.search(rx, r["key"] + b"\n" + r["value"])})
+    failed_ev = [e for e in valid if meta(e).get("queryState") == "FAILED"
+                 and (((e["eventPayload"].get("failureInfo") or {}).get("errorCode")) or {}).get("name")]
+    read_ev = [e for e in valid if meta(e).get("queryState") == "FINISHED" and ins(e)]
+    keyed = [r for r in recs if r["key"]]
+    form = ("omitted: no excluded name in any event" if not nulls else f"sent as null: {sorted(nulls)}, where I-2 says omitted")
+    q_null = "`query` present as null" if nulls.get("query") else "`query` absent"
+    claim(4, bool(valid) and len(valid) == len(recs) and not keyed and not shape and not leaks and not unexpected
+          and not found and bool(failed_ev) and bool(read_ev),
+          f"{len(recs)} records, {len(recs) - len(valid)} not a JSON object, {len(keyed)} keyed; {sorted(shape) or 'every value {eventPayload, eventMetadata: {}}'}; "
+          f"excluded fields {form} ({q_null}); excluded name with a value: {sorted(leaks) or 'none'}; leaf paths I-2 does not keep: "
+          f"{sorted(unexpected) or 'none'}; in the bytes: {found or 'no marker, address, user agent or statement text'}; "
+          f"walked {len(failed_ev)} failed and {len(read_ev)} read-with-inputs events")
+    for e in failed_ev[:1]:
+        fi = e["eventPayload"]["failureInfo"]
+        print(f"INFO failed event: errorCode {fi.get('errorCode')}, failureType {fi.get('failureType')!r}")
+    cols = Counter(type(c).__name__ + (str(sorted(c)) if isinstance(c, dict) else "") for e in read_ev for i in ins(e) for c in i.get("columns") or [])
+    times = Counter(f"{k} {re.sub(r'[0-9]', 'n', str(v))} ({type(v).__name__})" for e in valid[:50]
+                    for k, v in (e.get("eventPayload") or {}).items() if k.endswith("Time"))
+    print(f"INFO inputs[].columns elements: {dict(cols) or 'no input listed a column'}; times: {sorted(times)}")
+
+    rest = (load(d, "c5") or [{}])[0]
+    caller = rest.get("principal")
+    api = [e for e in valid if ctx(e).get("source") == "k2-api"]
+    mine = [e for e in api if ctx(e).get("user") == caller]
+    claim(5, rest.get("status") == 200 and any(ctx(e).get("principal") == "svc.api" and meta(e).get("queryState") == "FINISHED" for e in mine)
+          and all(ctx(e).get("principal") == "svc.api" for e in api),
+          f"GET {rest.get('path')} as {caller}: HTTP {rest.get('status')}; {len(mine)} event(s) with user {caller}: principal "
+          f"{sorted({str(ctx(e).get('principal')) for e in mine})}, originalUser {sorted({str(ctx(e).get('originalUser')) for e in mine})}, "
+          f"state {sorted({str(meta(e).get('queryState')) for e in mine})}; k2-api events' principals {sorted({str(ctx(e).get('principal')) for e in api})}; "
+          f"inputs {sorted({'.'.join(str(i.get(k)) for k in ('catalogName', 'schema', 'table')) for e in mine for i in ins(e)})}")
+
+    c6 = load(d, "c6")
+    kill_at, start_at = float(f.get("kill_at", "inf")), float(f.get("start_at", "inf"))
+    before = [r for r in c6 if r["end"] < kill_at]
+    outage = [r for r in c6 if kill_at <= r["end"] < start_at]
+    after = [r for r in c6 if r["end"] >= start_at]
+    sizes = [len(r["value"]) for r in recs]
+    size = (f"n {len(sizes)}, median {statistics.median(sizes):.0f}, mean {statistics.mean(sizes):.0f}, max {max(sizes)}"
+            if sizes else "no record")
+    claim(6, f.get("live_c6pre") == "1" and answered(c6) and len(c6) == 40 and slowest(c6) < 2 and bool(got(before)) and bool(outage),
+          f"listener live after the stop's restart: {f.get('live_c6pre') == '1'}; killed during {len(c6)} queries {says(c6)}, slowest "
+          f"{slowest(c6)} s (bound 2 s); events before the kill {len(got(before))}/{len(before)}, of queries answered in the outage "
+          f"{len(got(outage))} delivered late and {len(outage) - len(got(outage))} lost of {len(outage)}, after the broker's start "
+          f"{len(got(after))}/{len(after)}; bytes per event {size}")
+    print(f"INFO bytes per event: {size}")
 
 
 if __name__ == "__main__":
@@ -250,6 +381,9 @@ fact token "$(openssl rand -hex 6)"
 fact plugins "$(docker exec "$TRINO" ls /usr/lib/trino/plugin | paste -sd, -)"
 fact ip_tools "$(addr "$TOOLS")"
 fact ip_api "$(addr "$P-k2-api")"
+echo "$P: staging the release's products (scripts/access_verify.py stage)"
+bash "$L" py "$P" scripts/access_verify.py stage --release "/work/releases/$ID" --env /work/env.json > "$U/stage.log" 2>&1 \
+  || echo "$P: stage failed: $(tail -2 "$U/stage.log")"
 
 probe ready s2a; starts s1                                                       # 2: no name
 docker run -d --label "$LABEL" --network "$NET" --network-alias redpanda --name "$P-standin" --memory 64m --cpus 0.1 \
@@ -261,15 +395,23 @@ probe queries s2c 1 0                                                           
 restart s3; starts s3                                                            # 1: the broker up
 probe queries c1 3 0.2
 wait_events c1 60
+probe queries c4 2 0 fail                                                        # 4: a failed query
+probe rest c5                                                                    # 5
 docker stop -t 10 "$RPC" >/dev/null; echo "$P: broker stopped"                    # 3
 probe queries c3 20 0.5
 fact maxblock "$(logged 'max\.block\.ms *[=:] *1000([^0-9]|$)')"
 fact maxblock_default "$(logged 'max\.block\.ms *[=:] *60000')"
-docker start "$RPC" >/dev/null
+docker start "$RPC" >/dev/null; rp_wait                                          # 6
+probe queries c6pre 1 0
+wait_events c6pre 90
+probe queries c6 40 0.5 & bg=$!
+sleep 5; fact kill_at "$(now)"; docker kill "$RPC" >/dev/null; echo "$P: broker killed"
+sleep 10; fact start_at "$(now)"; docker start "$RPC" >/dev/null; echo "$P: broker started"
+wait "$bg"
 rp_wait && sleep 30  # late deliveries
 consume || echo "$P: the topic could not be read: $(tail -2 "$U/consume.err")"
 
 judge claims "$U" "$STATE/releases/$ID/compiled/trino/etc/event-listener.properties" | tee "$U/claims"
 pass=$(grep -c '^PASS' "$U/claims"); fail=$(grep -c '^FAIL' "$U/claims")
 echo "$P: $pass PASS, $fail FAIL in $((SECONDS - T0)) s"
-[ "$pass" = 3 ] && [ "$fail" = 0 ]
+[ "$pass" = 6 ] && [ "$fail" = 0 ]
