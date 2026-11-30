@@ -6,21 +6,23 @@ catalog site, first version"; W3-9, W3-10).
 Read-only and generated: the release's compiled/catalog/ documents (catalog-product.schema.json)
 and the run-time facts svc.catalog may read through Trino (read_facts): each output's tested
 snapshot from its base's `t$refs`, when the run records first saw that snapshot, each product's
-newest run, and the newest dbt invocation's test counts from governance.quality_results. No
-JavaScript, no external asset, no credential: every value is HTML-escaped and only an https: or
-site-relative URL becomes a link.
+newest runs and the inputs its newest build read, the newest dbt invocation's tests from
+governance.quality_results, query counts from governance.query_usage and the last run's
+OpenLineage jobs from governance.lineage_events. No external asset, no credential: every value is
+HTML-escaped and only an https: or site-relative URL becomes a link.
 
-Each page section is one function (`_sec_*`), so phase 006 adds search, lineage and quality
-history beside them. Rendering is pure (`render`): the same release, facts and generated-at time
-give the same bytes.
+Each page section is one function (`_sec_*`). Rendering is pure (`render`): the same release,
+facts and generated-at time give the same bytes.
 
-Phase 006 (docs/development/phase-001-interfaces.md, I-6, frozen before it is built): `render`
-also writes search.html (every product, table, column and join key, linked, whole without script),
-search.js (the one script, same origin, written from a string in search.py, no network), and
-run-facts.json (I-4's file, which k2-api's lineage route reads); each page gains a lineage diagram
-of its catalog document's closures (inline SVG, lineage_svg.py), each test's newest status and the
-last builds' outcomes, the snapshots the newest build read, and its query count over 30 days, a
-count and never an identity. `/catalog/` is then served with `script-src 'self'`. `publish` writes a fresh tree under <out>, then renames a symlink
+Phase 006 (docs/development/phase-001-interfaces.md, I-6): `render` also writes search.html
+(every product, table, column and join key, linked, whole without script; search.py), search.js
+(the site's one script, loaded by search.html alone, same origin, written from search.SCRIPT, no
+network), and run-facts.json (I-4's file, which k2-api's lineage route reads); each page gains,
+after its tables, a lineage diagram of each of its catalog document's closures (inline SVG,
+lineage_svg.py), its quality (each test's newest status by name, the last runs' outcomes) and its
+usage (its query count over 30 days, a count and never an identity), and its status the snapshots
+the newest build read. Every page's nav links the search page. `/catalog/` is served with
+`script-src 'self'`. `publish` writes a fresh tree under <out>, then renames a symlink
 <out>/current onto it, so a reader sees the old site or the new one and never half of one; a
 mounted volume root cannot itself be renamed, which is why the swap is one level down. The
 server serves <out>/current/.
@@ -43,6 +45,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "runs"))  # beside it in a release too
 import k2runs  # noqa: E402
+import lineage_svg  # noqa: E402  (beside this file, in the release too)
+import search  # noqa: E402
 
 USER = "svc.catalog"
 PASSWORD_FILE = "/run/k2-secrets/catalog.password"  # k2gen.model.password_mount("svc.catalog")
@@ -64,6 +68,7 @@ NOT_YET = {"TABLE_NOT_FOUND", "SCHEMA_NOT_FOUND"}  # a base before its first bui
 REF_TYPE = {"audited": "TAG", "main": "BRANCH"}  # k2gen.model.tested_ref, as `$refs` types it
 POLICY_KINDS = ("delay", "mask", "rowScope")  # k2-v2.schema.json#/$defs/rolePolicy; a new one fails the tests
 CURRENT = "current"  # the symlink the server reads through
+SEARCH, SCRIPT = "search.html", "search.js"  # the search page and the one script, which it alone loads (I-6)
 TREE = "tree-"  # each generated tree's name prefix
 NAME = re.compile(r"[a-z][a-z0-9_]*")
 BASE_SUFFIX = "__base"  # k2gen.model.BASE_SUFFIX: a base namespace's name ends in it, never shown
@@ -465,11 +470,14 @@ text-align:left;vertical-align:top}.table-wrap{overflow-x:auto}dt{font-weight:60
 .facts-unavailable{border-left:4px solid var(--fail);padding-left:.75rem}"""
 
 
-def page(title: str, body: str, home: str) -> str:
+def page(title: str, body: str, root: str, script: str | None = None) -> str:
+    """A page `root` (`` or `../../`) below the site's top; `script`, the one page that loads one."""
+    loads = f'<script src="{e(script)}" defer></script>\n' if script else ""
     return (f'<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
             f'<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>{e(title)}</title>\n'
-            f"<style>\n{CSS}\n</style>\n</head>\n<body>\n"
-            f'<nav><a href="{e(home)}">All products</a> | <a href="/dbt-docs/">dbt docs</a></nav>\n'
+            f"<style>\n{CSS}\n</style>\n{loads}</head>\n<body>\n"
+            f'<nav><a href="{e(root)}index.html">All products</a> | <a href="{e(root)}{SEARCH}">Search</a> | '
+            f'<a href="/dbt-docs/">dbt docs</a></nav>\n'
             f"<main>\n{body}</main>\n</body>\n</html>\n")
 
 
@@ -532,7 +540,21 @@ def _sec_status(doc: dict[str, Any], facts: dict[str, Any], now: datetime) -> st
     st = (pf or {}).get("state")
     rows = [("State", state_badge(st)), ("Newest tested publish", e(when(published)) if published else "not yet published"),
             ("Last run", last), ("Tests, newest invocation", tested), ("Freshness", freshness(doc, pf, now))]
-    return out + _dl(rows) + _gaps((pf or {}).get("gaps")) + f'<p class="muted">As read at {e(when(now))}.</p>\n'
+    return out + _dl(rows) + _inputs_read(pf) + _gaps((pf or {}).get("gaps")) + f'<p class="muted">As read at {e(when(now))}.</p>\n'
+
+
+def _inputs_read(pf: dict[str, Any] | None) -> str:
+    """The snapshot of each input the newest build read, as its run records say (I-6)."""
+    got = (pf or {}).get("inputsRead")
+    if got is None:
+        return ""
+    if not got:
+        return "<p>The newest build read no input.</p>\n"
+    rows = [f"<tr><td><code>{e(i['contractId'])}</code></td><td>{e(i['snapshot'] or 'none: never published')}</td>"
+            f"<td>{e(i['state'] or '')}</td><td>{'' if i['lagMinutes'] is None else e(str(i['lagMinutes']))}</td></tr>" for i in got]
+    return ('<h3>Inputs the newest build read</h3>\n<div class="table-wrap"><table>\n<thead><tr><th scope="col">Input</th>'
+            '<th scope="col">Snapshot</th><th scope="col">State</th><th scope="col">Lag, minutes</th></tr></thead>\n<tbody>\n'
+            + "\n".join(rows) + "\n</tbody></table></div>\n")
 
 
 def _sec_terms(doc: dict[str, Any]) -> str:
@@ -657,6 +679,73 @@ def _sec_tables(doc: dict[str, Any], facts: dict[str, Any], problems: list[str])
     return "<h2>Tables</h2>\n" + "".join(parts)
 
 
+def _sec_lineage(doc: dict[str, Any]) -> str:
+    """Each closure of the catalog document as a diagram (I-4, I-6), upstream then downstream."""
+    out, lin = '<h2 id="lineage">Lineage</h2>\n', doc.get("lineage") or {}
+    if "up" not in lin:
+        return out + "<p>Lineage not compiled for this release.</p>\n"
+    model = ("model edges from the dbt manifest included" if lin["modelEdges"] == "compiled"
+             else "model edges from the dbt manifest not compiled for this release")
+    route = f"/v1/lineage/{doc['name']}?direction="
+    out += (f"<p>Every table across products this product's tables are built from, and every table built from them: "
+            f"edges from the products' ports and their models' reads, {model}. As JSON: "
+            f"{link(route + 'up', 'upstream')}, {link(route + 'down', 'downstream')}.</p>\n")
+    for side, title, none in (("up", "Upstream", "Nothing feeds this product's tables."),
+                              ("down", "Downstream", "Nothing is built from this product's tables.")):
+        closure = lin[side]
+        drawn = f'<div class="table-wrap">\n{lineage_svg.svg(closure, doc["id"])}</div>\n' if closure["edges"] else f"<p>{none}</p>\n"
+        out += f"<h3>{title}</h3>\n{drawn}"
+    return out
+
+
+def _not_read(facts: dict[str, Any]) -> str:
+    return "" if facts.get("available") else '<p class="muted">Not read: run-time facts unavailable (see Run-time status).</p>\n'
+
+
+def _sec_quality(doc: dict[str, Any], facts: dict[str, Any]) -> str:
+    """The newest dbt invocation's tests by name and the last runs' outcomes (I-6); never a message."""
+    out = '<h2 id="quality">Quality</h2>\n'
+    if not facts.get("available"):
+        return out + _not_read(facts)
+    pf = facts["products"].get(doc["id"]) or {}
+    tests, builds = pf.get("testsByName") or [], pf.get("builds") or []
+    if tests:
+        inv = (pf.get("tests") or {}).get("invocation")
+        rows = [f'<tr><td><code>{e(t["name"] or "")}</code></td><td>{e(t["status"] or "")}</td><td>{e(str(t["failures"]))}</td></tr>'
+                for t in tests]
+        out += (f'<div class="table-wrap"><table>\n<caption class="muted">Tests of the newest dbt invocation, <code>{e(inv or "")}</code>'
+                '</caption>\n<thead><tr><th scope="col">Test</th><th scope="col">Status</th><th scope="col">Failures</th></tr></thead>\n'
+                "<tbody>\n" + "\n".join(rows) + "\n</tbody></table></div>\n")
+    else:
+        out += "<p>No data yet: no test result recorded for this product.</p>\n"
+    if builds:
+        rows = [f"<tr><td><code>{e(b['runId'])}</code></td><td>{e(when(b['at']))}</td>"
+                f"<td>{'passed' if b['ok'] else 'failed at ' + e(b['failedTasks'] or 'a step')}</td></tr>" for b in builds]
+        out += (f'<div class="table-wrap"><table>\n<caption class="muted">The last {len(builds)} runs, newest first</caption>\n'
+                '<thead><tr><th scope="col">Run</th><th scope="col">Finished</th><th scope="col">Outcome</th></tr></thead>\n'
+                "<tbody>\n" + "\n".join(rows) + "\n</tbody></table></div>\n")
+    else:
+        out += f"<p>No data yet: no run recorded in the last {RUN_WINDOW_DAYS} days.</p>\n"
+    return out
+
+
+def _sec_usage(doc: dict[str, Any], facts: dict[str, Any], now: datetime) -> str:
+    """Queries of the product over USAGE_DAYS by readers outside the platform (I-2): counts, never who."""
+    out = '<h2 id="usage">Usage</h2>\n'
+    if not facts.get("available"):
+        return out + _not_read(facts)
+    used = (facts["products"].get(doc["id"]) or {}).get("usage")
+    if used is None:
+        return out + "<p>No data yet: the usage records (governance.query-usage) are not built yet.</p>\n"
+    n = used["queries30d"]
+    if not n:
+        return out + f"<p>No data yet: no query of this product by a reader in the {USAGE_DAYS} days before {e(when(now))}.</p>\n"
+    items = "".join(f"<li><code>{e(cid.rsplit('.', 1)[1])}</code>: {k}</li>\n" for cid, k in sorted(used["byTable"].items()))
+    return (out + f"<p>{n} quer{'ies' if n != 1 else 'y'} of this product in the {USAGE_DAYS} days before {e(when(now))}, by "
+            "readers other than the platform's own services: a count, never who. Per table (a query of two tables counts in each):</p>\n"
+            f"<ul>\n{items}</ul>\n")
+
+
 def _as_of(j: dict[str, Any]) -> str:
     """A join key's point in time in words (k2_as_of's two modes, phase-001-interfaces.md I-6)."""
     mode, col = j.get("asOf"), j.get("asOfColumn")
@@ -700,15 +789,17 @@ def _sec_dbt(doc: dict[str, Any]) -> str:
 def product_page(doc: dict[str, Any], facts: dict[str, Any], now: datetime, known: set[str], problems: list[str]) -> str:
     body = (_sec_header(doc) + _sec_description(doc) + _sec_lifecycle(doc) + _sec_status(doc, facts, now)
             + _sec_terms(doc) + _sec_inputs(doc, known) + _sec_tables(doc, facts, problems)
+            + _sec_lineage(doc) + _sec_quality(doc, facts) + _sec_usage(doc, facts, now)
             + _sec_joinable(doc, known) + _sec_examples(doc) + _sec_dbt(doc)
             + f'<p class="muted">Generated {e(when(now))} from release tag {e(doc["tag"])}.</p>\n')
-    return page(f"{doc['name']}: K2 data product", body, "../../index.html")
+    return page(f"{doc['name']}: K2 data product", body, "../../")
 
 
 def index_page(index: dict[str, Any], docs: list[dict[str, Any]], facts: dict[str, Any], now: datetime) -> str:
     available = bool(facts.get("available"))
     body = (f"<h1>K2 data products</h1>\n<p>Every product of release tag {e(index['tag'])}: what it is, who owns it "
-            f"and whether its newest build passed its tests.</p>\n" + facts_notice(facts, now))
+            f"and whether its newest build passed its tests. Find any product, table, column or join key on the "
+            f"{link(SEARCH, 'search page')}.</p>\n" + facts_notice(facts, now))
     for domain in sorted({d["domain"] for d in docs}):
         rows = []
         for doc in sorted((d for d in docs if d["domain"] == domain), key=lambda d: d["name"]):
@@ -725,7 +816,7 @@ def index_page(index: dict[str, Any], docs: list[dict[str, Any]], facts: dict[st
                  '<th scope="col">Newest tested publish</th><th scope="col">Tests</th></tr></thead>\n<tbody>\n'
                  + "\n".join(rows) + "\n</tbody></table></div>\n")
     body += f'<p class="muted">Generated {e(when(now))}.</p>\n'
-    return page("K2 data products", body, "index.html")
+    return page("K2 data products", body, "")
 
 
 # --- the site ------------------------------------------------------------------------------------
@@ -751,6 +842,7 @@ def render(release: Path, facts: dict[str, Any], now: datetime) -> tuple[dict[st
     index, docs = load(release)
     known, problems = {d["id"] for d in docs}, []
     pages = {"index.html": index_page(index, docs, facts, now),
+             SEARCH: page("Search: K2 data products", search.body(docs), "", script=SCRIPT), SCRIPT: search.SCRIPT,
              "run-facts.json": run_facts(json.loads((release / MANIFEST).read_text())["release"], facts, now)}
     for doc in docs:
         pages[f"{doc['domain']}/{doc['name']}/index.html"] = product_page(doc, facts, now, known, problems)

@@ -10,6 +10,7 @@ from typing import Any
 
 import k2site
 import pytest
+import search
 import trino
 
 REPO = Path(__file__).resolve().parents[2]
@@ -128,7 +129,8 @@ def test_a_page_per_product_and_an_index_by_domain(tmp_path: Path) -> None:
     current, problems = site(tmp_path, *docs)
     assert problems == []
     assert sorted(str(p.relative_to(current)) for p in current.rglob("*.html")) == [
-        "fx-reference/rates/index.html", "index.html", "reference-data/calendars/index.html", "reference-data/currencies/index.html"]
+        "fx-reference/rates/index.html", "index.html", "reference-data/calendars/index.html", "reference-data/currencies/index.html",
+        "search.html"]
     index = Page((current / "index.html").read_text())
     assert {"fx-reference/rates/index.html", "reference-data/calendars/index.html"} <= set(index.hrefs)
     assert index.words.index("fx-reference") < index.words.index("reference-data") < index.words.index("calendars")
@@ -150,7 +152,7 @@ def test_hostile_values_are_escaped_and_a_javascript_url_is_not_a_link(tmp_path:
     for path in current.rglob("*.html"):
         text = path.read_text()
         parsed = Page(text)
-        assert "script" not in parsed.tags and "b" not in parsed.tags
+        assert parsed.tags.count("script") == (path.name == "search.html") and "b" not in parsed.tags  # only its own one
         assert not any(k.startswith("on") for k, _ in parsed.attrs)
         assert not any(h.startswith(("javascript:", "//")) for h in parsed.hrefs)
     page = Page((current / "fx-reference/rates/index.html").read_text())
@@ -164,7 +166,7 @@ def test_links_are_site_relative_or_the_documents_own_https(tmp_path: Path) -> N
     current, _ = site(tmp_path, doc, product("reference-data.calendars"))
     for path in current.rglob("*.html"):
         parsed = Page(path.read_text())
-        assert parsed.srcs == []  # no image, script or frame of any origin
+        assert parsed.srcs == (["search.js"] if path.name == "search.html" else [])  # no image, frame or other script
         for href in parsed.hrefs:
             assert href == "https://example.org/terms" or (href.startswith("/") and not href.startswith("//")) \
                 or not (":" in href or href.startswith("//")), href
@@ -244,6 +246,65 @@ def test_a_product_never_built_says_not_yet_published(tmp_path: Path) -> None:
     assert "Newest tested publish not yet published" in words
     assert "no test results" in words and "No successful run recorded" in words
     assert "not yet published" in Page((current / "index.html").read_text()).words
+
+
+def closure(*edges: tuple[str, str, str]) -> dict[str, Any]:
+    ids = sorted({x for a, b, _ in edges for x in (a, b)})
+    return {"nodes": [{"id": i, "product": i.rsplit(".", 1)[0], "domain": i.split(".")[0], "relation": None, "layer": "gold", "build": "dbt"}
+                      for i in ids], "edges": [{"from": a, "to": b, "kind": k} for a, b, k in edges]}
+
+
+def sections(page: Page) -> list[str]:
+    words = page.words
+    return sorted((h for h in ("Tables", "Lineage", "Quality", "Usage", "Joinable to", "Models on the dbt docs site") if h in words),
+                  key=words.index)
+
+
+def test_lineage_quality_and_usage_follow_the_tables_with_a_diagram_per_closure(tmp_path: Path) -> None:
+    lineage = {"nodes": [], "edges": [], "modelEdges": "notCompiled",
+               "up": closure(("fx-reference.ecb.gold", "fx-reference.rates.daily", "declared")),
+               "down": {"nodes": closure(("fx-reference.rates.daily", "x.y.z", "read"))["nodes"][:1], "edges": []}}
+    f = facts(testsByName=[{"name": "not_null_day", "status": "pass", "failures": 0}, {"name": "unique_day", "status": "fail", "failures": 2}],
+              builds=[{"runId": "rates/2", "at": T, "ok": False, "failedTasks": "build"}, {"runId": "rates/1", "at": T, "ok": True, "failedTasks": ""}],
+              usage={"queries30d": 3, "byTable": {"fx-reference.rates.daily": 3}},
+              inputsRead=[{"contractId": "fx-reference.ecb.gold", "snapshot": "77", "state": "active", "lagMinutes": 2.5}])
+    current, _ = site(tmp_path, product(lineage=lineage, joinKeys=[{"from": {"relation": "fx_reference.rates.daily", "column": "day"},
+                                                                    "to": {"relation": "a.b.c", "column": "day"}}]), f=f)
+    raw = (current / "fx-reference/rates/index.html").read_text()
+    page = Page(raw)
+    assert sections(page) == ["Tables", "Lineage", "Quality", "Usage", "Joinable to", "Models on the dbt docs site"]
+    assert page.tags.count("svg") == 1 and "Nothing is built from this product's tables." in page.words  # down has no edge
+    assert "../../fx-reference/ecb/index.html#gold" in page.hrefs and "model edges from the dbt manifest not compiled" in page.words
+    assert "/v1/lineage/rates?direction=up" in page.hrefs and "/v1/lineage/rates?direction=down" in page.hrefs
+    assert "not_null_day pass 0 unique_day fail 2" in page.words and "rates/2 2026-11-27 15:40 UTC failed at build" in page.words
+    assert "3 queries of this product in the 30 days before 2026-11-27 16:00 UTC" in page.words and "daily: 3" in page.words
+    assert "Inputs the newest build read Input Snapshot State Lag, minutes fx-reference.ecb.gold 77 active 2.5" in page.words
+
+
+def test_each_section_says_no_data_yet_when_its_table_is_empty_or_not_built(tmp_path: Path) -> None:
+    current, _ = site(tmp_path, product(), f=facts(testsByName=[], builds=[], usage=None))
+    words = Page((current / "fx-reference/rates/index.html").read_text()).words
+    assert "Lineage not compiled for this release." in words
+    assert "No data yet: no test result recorded for this product." in words and "No data yet: no run recorded in the last 35 days." in words
+    assert "No data yet: the usage records (governance.query-usage) are not built yet." in words
+    current, _ = site(tmp_path / "zero", product(), f=facts(usage={"queries30d": 0, "byTable": {"fx-reference.rates.daily": 0}}))
+    words = Page((current / "fx-reference/rates/index.html").read_text()).words
+    assert "No data yet: no query of this product by a reader in the 30 days before 2026-11-27 16:00 UTC." in words
+    current, _ = site(tmp_path / "unread", product())
+    words = Page((current / "fx-reference/rates/index.html").read_text()).words
+    assert words.count("Not read: run-time facts unavailable (see Run-time status).") == 2  # quality and usage
+
+
+def test_every_page_links_the_search_page_which_alone_loads_the_one_script(tmp_path: Path) -> None:
+    current, _ = site(tmp_path, product(), product("reference-data.calendars"))
+    assert (current / "search.js").read_text() == search.SCRIPT
+    assert sorted(p.name for p in current.rglob("*.js")) == ["search.js"]
+    assert "search.html" in Page((current / "index.html").read_text()).hrefs
+    assert "../../search.html" in Page((current / "reference-data/calendars/index.html").read_text()).hrefs
+    raw = (current / "search.html").read_text()
+    assert raw.count("<script") == 1 and '<script src="search.js" defer></script>' in raw
+    found = Page(raw)
+    assert "reference_data.calendars.daily.note" in found.words and "reference-data/calendars/index.html#daily" in found.hrefs
 
 
 def test_published_facts_and_freshness_in_words(tmp_path: Path) -> None:
