@@ -1519,3 +1519,60 @@ release in `search.html`; each product page with its lineage, quality and reader
 exactly one `.js` file in the tree, `search.js`, byte for byte `search.py`'s string; no `<script`
 in any page but `search.html`'s one tag; `run-facts.json` valid JSON of I-4's shape with no
 principal id, base name or query text in it.
+
+## The retirement input, 2026-11-30 (phases 006 and 007, step I-7)
+
+Frozen for B1-R1 and B1-R2, from plan 006 ("no declared reader, and no query in 30 days") and the
+breakdown's defaults; `platform/k2gen/INTERFACES.md` lists it. The checks stay pure functions of
+documents (ADR-056 part 1): usage enters as a file, read from Trino by deploy, never by k2gen.
+
+**A retirement** is a product whose status is `deprecated` in the previous release's set and
+`retired` in this one, the one transition into `retired` (`platform/k2gen/k2gen/checks/versions.py:41-48`).
+Today it also needs the sunset passed (`versions.retired-before-sunset`, `:128-136`) and no live input
+port on it (`versions.retired-while-input`, `:170-174`).
+
+**The usage file**, UTF-8 JSON, every key required:
+
+```json
+{"windowDays": 30, "readAt": "<UTC>", "historyStart": "<UTC>" | null,
+ "products": {"<product id>": {"newestQuery": "<UTC>" | null}}}
+```
+
+`windowDays` an integer of at least 1 (deploy writes 30); every time RFC 3339 in UTC with `Z`;
+`readAt` when the writer read it, added to the breakdown's shape so the check compares against the
+file and never its own clock; `historyStart` the oldest `created_at` in
+`governance.query_usage.query_usage` (I-2: every row, the platform's included, so it marks when
+capture began), null while the view is empty or not yet built; `newestQuery` the newest
+`created_at` of a query of the product by a counted principal (I-2), null for none in the 90 days
+silver holds.
+
+**The codes**, each an error but the last, each on the retiring product's `product.odps.yaml`:
+
+| Code | Needs the file | Fails when |
+|---|---|---|
+| `versions.retired-with-readers` | no: every `k2gen check` and `k2gen release` | the retiring product's `grants.yaml` grants any role to anyone; the message names each grant |
+| `versions.retired-while-queried` | yes | its `newestQuery` is at or after `readAt` minus `windowDays` days |
+| `versions.usage-history-short` | yes | `historyStart` is null or after `readAt` minus `windowDays` days, or the product is missing from `products`: fail closed, so no product can retire until 30 days after B1's deploy |
+| `versions.usage-not-evaluated` (warning) | no; only without it | a retirement was checked with no file: the message says the 30-day rule was not evaluated |
+
+**The command:** `k2gen check --set <dir> --previous <dir|none> [--usage <file>]`. With `--usage`,
+the two file codes run and the warning does not; a file that is not of the shape above prints
+`k2gen check: --usage <file>: <problem>` on stderr and exits 2. `k2gen release` takes no `--usage`
+(it has no network and compiles in CI): it runs the first and the last code, so `make release`
+against the live release prints `warning versions.usage-not-evaluated <path>: ...` for a set that
+retires a product. **CI's line:** CI checks and compiles with `--previous none`
+(`scripts/verify/ci-validate.sh:23-30`), so no transition, and no retirement rule, is ever evaluated
+there; `ci-validate.sh` adds one line to its summary, `retirement rules not evaluated: CI compiles
+with --previous none and reads no usage` (B1-R1 takes that file, which no B1 row lists). The module
+shape stays `check(docs, previous)` (A3); the file codes are `versions.retirement(docs, previous,
+usage) -> list[Finding]`, which `cli.py` and deploy call.
+
+**Who writes it** (B1-R2): deploy's preflight, for a target release with at least one retirement
+against the live one, reads `governance.query_usage.query_usage` as `svc.platform` over TLS (its one
+read of the product, I-2), writes the file to its own temporary directory (never into a release or
+the releases root), runs `versions.retirement` and refuses the deploy on any error finding, naming
+it. A target that retires nothing reads no usage.
+
+**Proofs:** a failing fixture per code under `platform/k2gen/tests/fixtures/v2/bad/versions/`
+(B1-R1), each with its own usage file; `tests/test_deploy.py` (B1-R2) for the preflight's read and
+refusal over a fake Trino.

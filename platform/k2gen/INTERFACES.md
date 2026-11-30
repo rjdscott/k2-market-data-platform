@@ -238,3 +238,10 @@ Each change is in code and tested; none renamed a frozen name.
 | Addition | Where | Why |
 |---|---|---|
 | **`neverEarlierThan`**, a column property `{input: <contract id>.<column>, latest: <column>}`; `model.NEVER_EARLIER`; `model.never_earlier_proof(column)`, the property as a sql `Quality` that `model.load` adds to its table's `quality`, so `emit/dbt.py` emits it as a `k2_quality` test (`<column>_never_earlier_than_<latest>`: the column at or after `latest` on every row) | `k2-v2.schema.json#/$defs/columnProperty`; `model.py`; read by `checks/access.py` (`access.inherit-delay`) and `checks/docs.py` (`docs.column-unknown`, `docs.quality-unsupported`) | a delay carrier is the input's delay column passed through (one `transformSourceObjects` entry, of its own name, no `transformLogic` or `transformDescription`), or a column of a dbt table declaring `neverEarlierThan` that column, proven by the compiled test before publish; a row scope carrier is the input's column passed through only. A column derived from the input's carried either before, and a window's start derives from its trades as its end does |
+
+## Added 2026-11-30, additively (phases 006 and 007, step I-7)
+
+| Addition | Where | Why |
+|---|---|---|
+| **The retirement input**: `k2gen check --usage <file>`, a JSON file `{"windowDays", "readAt", "historyStart", "products": {"<id>": {"newestQuery"}}}`; `versions.retirement(docs, previous, usage) -> list[Finding]` beside the module's `check`; codes `versions.retired-with-readers` (documents only, every check and release), `versions.retired-while-queried` and `versions.usage-history-short` (with the file, fail closed), and the warning `versions.usage-not-evaluated` (without it) | `checks/versions.py`, `cli.py` (B1-R1); written by deploy's preflight as `svc.platform` (B1-R2) | plan 006: a retirement needs no declared reader and no query in 30 days, read from usage, while the checks stay pure functions of documents; the frozen form is [`docs/development/phase-001-interfaces.md`](../../docs/development/phase-001-interfaces.md), "The retirement input" |
+
