@@ -77,6 +77,9 @@ stage access-verify make -s access-verify RELEASE="$REL" PREFIX=spine-e2e-av OUT
 stage test-access make -s test-access RELEASE="$REL"
 stage rules rules
 stage run bash scripts/verify/run-path.sh "$REL"
+stage api-verify make -s api-verify RELEASE="$REL"
+stage key-rotation bash scripts/verify/key-rotation.sh "$REL"
+stage retention bash scripts/verify/retention.sh "$REL"
 fast=1 kind="fast rehearsal; FULL=1 before a tag"
 [ "${FULL:-}" = 1 ] && fast=0 kind="full rehearsal"
 stage rehearsal make -s deploy-rehearsal FAST=$fast
