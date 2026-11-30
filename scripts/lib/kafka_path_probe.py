@@ -948,6 +948,29 @@ def payload_problems(f: dict, ref: str = "main") -> list:
     return bad[:5] + ([f"{len(bad) - 5} more"] if len(bad) > 5 else [])
 
 
+def well_formed(f: dict) -> tuple[list, list]:
+    """`([partition, offset] of the topic's records that are one JSON object, of those that are
+    not])`, by kafka.malformed itself (docker/lake/kafka.py, the stage's own test), on the values
+    facts read back from the topic."""
+    sys.path.insert(0, str(REPO / "docker/lake"))
+    import kafka
+
+    good, bad = [], []
+    for k, v in f["topic"]["values"].items():
+        (bad if kafka.malformed(None if v is None else bytes.fromhex(v)) else good).append([int(x) for x in k.split("/")])
+    return sorted(good), sorted(bad)
+
+
+def aside_problems(f: dict, ref: str = "main") -> list:
+    """A set-aside product's bronze at `ref` against its topic: every record that is a JSON object
+    once, as its text, and none that is not (B1-J4)."""
+    good, bad = well_formed(f)
+    got = sorted(map(list, f["bronze"].get(ref, [])))
+    out = [] if got == good else [f"bronze {ref} holds {len(got)} keys, the topic {len(good)} JSON objects; missing "
+                                  f"{[k for k in good if k not in got][:5]}, extra {[k for k in got if k not in good][:5]}"]
+    return out + [f"bronze {ref} holds {k}, which is no JSON object" for k in bad if k in got] + payload_problems(f, ref)
+
+
 def json_claim(name: str, rp: Path) -> bool:
     def exits(run):
         return [rc(rp, f"{run}.{t}") for t in ("load", "audit", "publish")]
@@ -1038,6 +1061,57 @@ def json_claim(name: str, rp: Path) -> bool:
                    "partition and offset alone", bad, f"j7 staged {r.get('rows')} of {len(new)}, null payload for the "
                    "value that is not UTF-8 and the null value; audit exit 3, publish exit 3, main not moved; no "
                    "payload character in the detail", [f"j7 parses: {detail}"])
+    if name == "aside":  # s1, governance.lineage-events (onMalformed set-aside): a malformed record between two good ones
+        f, r = load_json(rp, "facts-s1.json"), result(rp, "s1.load")
+        [topic] = f["topic"]["latest"]
+        good, bad = well_formed(f)
+        parses = [c for c in checks_of(f, "s1.audit") if c[2] == "parses"]
+        detail = (parses[-1][4] or "") if parses else ""
+        problems = every_frame_once(f) + aside_problems(f) + through_is_landing(f)
+        if exits("s1") != ["0"] * 3 or (r.get("rows"), r.get("skipped"), r.get("setAside")) != (len(good), len(bad), len(bad)) \
+                or len(bad) != 1 or len(good) != 2:
+            problems.append(f"s1 exits {exits('s1')}; staged {r.get('rows')}, skipped {r.get('skipped')}, set aside "
+                            f"{r.get('setAside')}; the topic {len(good)} JSON objects, {len(bad)} not")
+        if not parses or not parses[-1][3] or any(f"1 set aside, landed and not staged: {topic}/{p} offset {o}: " not in detail
+                                                  for p, o in bad):
+            problems.append(f"parses rows {[(c[3], c[4]) for c in parses]}")
+        return say(7, "a malformed record between two good ones: landed, counted, never staged; the batch publishes", problems,
+                   f"s1 landed {r.get('landed')} records; bronze main holds the {len(good)} JSON objects once each; the "
+                   f"malformed one at {bad} is in the landing and set aside ({r.get('setAside')}, the result the record "
+                   "task alerts on); through-offsets past it = landing ends", [f"s1 parses: {detail}"])
+    if name == "aside-idle":  # s2
+        f1, f, r = load_json(rp, "facts-s1.json"), load_json(rp, "facts-s2.json"), result(rp, "s2.load")
+        problems = [] if exits("s2") == ["0"] * 3 and not r.get("setAside") else [f"s2 exits {exits('s2')}, set aside {r.get('setAside')}"]
+        for t in ("landing", "bronze"):
+            if [s[0] for s in f[t]["snapshots"]] != [s[0] for s in f1[t]["snapshots"]] or f[t]["main"] != f1[t]["main"]:
+                problems.append(f"{t} gained a snapshot or a row")
+        return say(8, "a rerun after a set-aside batch changes nothing and sets nothing aside again", problems,
+                   "load, audit, publish exit 0; no landing or bronze snapshot, no row; the malformed record not read again")
+    if name == "aside-kill-after":  # s3 killed after its landing commit, s4
+        f2, f3, f = (load_json(rp, f"facts-{x}.json") for x in ("s2", "s3", "s4"))
+        r, problems = result(rp, "s4.load"), [] if rc(rp, "s3.kill") == "137" else [f"s3's killed load exited {rc(rp, 's3.kill')}"]
+        if len(connector_snapshots(f3["landing"])) != len(connector_snapshots(f2["landing"])) + 1 or f3["bronze"]["snapshots"] != f2["bronze"]["snapshots"]:
+            problems.append("s3 made no landing commit, or staged something")
+        new = [k for k in well_formed(f)[1] if k not in well_formed(f2)[1]]
+        if exits("s4") != ["0"] * 3 or r.get("setAside") != len(new) or len(new) != 2:
+            problems.append(f"s4 exits {exits('s4')}, set aside {r.get('setAside')} of the {len(new)} malformed since s2")
+        problems += every_frame_once(f) + aside_problems(f) + through_is_landing(f)
+        return say(9, "a set-aside load killed after its landing commit: the next run stages that range and its own, "
+                   "setting each malformed record aside once", problems,
+                   f"s3 killed (exit 137) after its landing commit; s4 staged {r.get('rows')}, set aside {r.get('setAside')}: "
+                   "every JSON object once on bronze main, no malformed one; through-offsets = landing ends")
+    if name == "aside-kill-before":  # s5 killed before its landing commit, s6
+        f4, f5, f = (load_json(rp, f"facts-{x}.json") for x in ("s4", "s5", "s6"))
+        r, problems = result(rp, "s6.load"), [] if rc(rp, "s5.kill") == "137" else [f"s5's killed load exited {rc(rp, 's5.kill')}"]
+        if f5["landing"]["snapshots"] != f4["landing"]["snapshots"] or f5["landing"]["main"] != f4["landing"]["main"]:
+            problems.append("the landing changed under a load killed before its commit")
+        if len(connector_snapshots(f["landing"])) != len(connector_snapshots(f4["landing"])) + 1 or exits("s6") != ["0"] * 3 \
+                or r.get("setAside") != 1:
+            problems.append(f"s6 exits {exits('s6')}, set aside {r.get('setAside')}, or not one landing commit")
+        problems += every_frame_once(f) + aside_problems(f) + through_is_landing(f)
+        return say(10, "a set-aside load killed before its landing commit leaves the landing unchanged; the next lands once",
+                   problems, f"s5 killed (exit 137), the landing as before; s6 landed {r.get('landed')} in one commit and set "
+                   f"aside {r.get('setAside')}: every JSON object once on bronze main")
     raise SystemExit(f"kafka_path_probe.py: no claim json-{name}")
 
 

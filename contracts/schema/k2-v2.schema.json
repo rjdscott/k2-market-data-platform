@@ -369,11 +369,12 @@
         },
         "payload": {"description": "The format of the envelope's payload.", "enum": ["json"]},
         "startFrom": {"description": "Where a first run starts.", "enum": ["earliest-retained"]},
-        "maxOffsetsPerPartition": {"description": "The most records one run reads per partition.", "type": "integer", "minimum": 1}
+        "maxOffsetsPerPartition": {"description": "The most records one run reads per partition.", "type": "integer", "minimum": 1},
+        "onMalformed": {"description": "What the stage does with a record that is not one JSON object as UTF-8 text (a null value, bytes that are not UTF-8, text that is not RFC 8259 JSON, or JSON that is not an object; I-3's note of 2026-11-30, B1-J4). fail, the default when absent: it is staged and the bronze audit's parses fails the batch, which blocks every later batch until an operator clears it. set-aside: it is landed as every record is and not staged, counted as skipped, so the offsets move past it; the passed parses row names it, the load's result counts it (setAside) and the run's record task fails after its rows, so AirflowTaskFailed fires and the run stays as it is. json only; governance products only (k2gen check connectors.set-aside-outside-governance).", "enum": ["fail", "set-aside"]}
       },
       "if": {"required": ["envelope"], "properties": {"envelope": {"required": ["format"], "properties": {"format": {"const": "json"}}}}},
       "then": {"properties": {"registry": {"not": {}}, "filter": {"not": {}}, "envelope": {"properties": {"contract": {"not": {}}}}}},
-      "else": {"required": ["registry"], "properties": {"envelope": {"required": ["contract"]}}}
+      "else": {"required": ["registry"], "properties": {"envelope": {"required": ["contract"]}, "onMalformed": {"const": "fail"}}}
     },
     "publicApiConnector": {
       "description": "Fetches a public JSON API in the fetch container; lands one object per changed response, named by its sha256. Built in phase 004.",

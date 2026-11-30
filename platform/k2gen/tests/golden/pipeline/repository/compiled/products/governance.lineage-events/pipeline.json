@@ -33,6 +33,7 @@
     },
     "kind": "kafka",
     "maxOffsetsPerPartition": 100000,
+    "onMalformed": "set-aside",
     "payload": "json",
     "startFrom": "earliest-retained",
     "topic": "k2.governance.openlineage"
