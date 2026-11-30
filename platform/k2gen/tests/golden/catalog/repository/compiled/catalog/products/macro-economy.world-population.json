@@ -1,0 +1,327 @@
+{
+  "id": "macro-economy.world-population",
+  "name": "world-population",
+  "domain": "macro-economy",
+  "version": "1.0.0",
+  "status": "active",
+  "type": "sourceAligned",
+  "owner": "macro-economy-team",
+  "purpose": "The total population of every economy and aggregate the World Bank reports (its indicator SP.POP.TOTL, from the World Development Indicators), one row per economy and year, the value the World Bank published in its newest release that this platform fetched.",
+  "limitations": "Midyear estimates of everyone resident, whatever their legal status or citizenship. The World Bank revises past years at each release; a revision replaces the value from the fetch that brought it, and history starts at the first fetch landed. Aggregates (regions, income groups, the world) are rows beside countries; an aggregate may have no ISO code (economy_iso3 null). An economy and year the World Bank stops answering stays as last fetched, since a run lands only the pages that changed. population is null where the World Bank publishes none. Terms of reuse: as macro-economy.world-gdp records them (the licence links below, read by the owner on 2026-11-30), CC BY 4.0 with the World Bank's additional terms; this indicator's own metadata labels it CC BY-4.0, so the terms' exception for third-party data does not apply. silver_population keeps each published value unchanged (typed only), the newest fetched release winning.",
+  "usage": "Read macro_economy.world_population.silver_population, keyed by (economy_id, year); economy_iso3 joins other country-coded data. Attribute as the terms property states, which links the terms.",
+  "terms": {
+    "redistribution": "allowed",
+    "attribution": "The World Bank: World Development Indicators (Population, total, SP.POP.TOTL): World Population Prospects, United Nations (UN); national statistical offices; Eurostat: Demographic Statistics; Population and Vital Statistics Report, United Nations (UN). Terms: https://www.worldbank.org/ext/en/legal/terms-conditions/datasets"
+  },
+  "licence": "https://www.worldbank.org/ext/en/legal/terms-conditions/datasets",
+  "issued": "2026-01-01T00:00:00Z",
+  "periodicity": "34 6 * * *",
+  "productFile": "documents/contracts/macro-economy/world-population/product.odps.yaml",
+  "links": [
+    {
+      "type": "licence",
+      "url": "https://www.worldbank.org/ext/en/legal/terms-conditions/datasets",
+      "description": "The World Bank's \"Terms of Use for Datasets\" (last updated 23 March 2018), read by the owner on 2026-11-30 and quoted in macro-economy.world-gdp's product file: the Datasets \"are provided to you under a Creative Commons Attribution 4.0 International License (CC BY 4.0), with the additional terms below\"; attribution \"in the following format: The World Bank: Dataset name: Data source (if known)\", the same requirement passed on to anyone the data is shared with, which \"You may meet ... by providing the uniform resource locator (URL) of these terms of use\"; no claim of the World Bank's endorsement. SP.POP.TOTL's metadata (the API's sources/2/series metadata, read the same day) states License_Type \"CC BY-4.0\"."
+    },
+    {
+      "type": "baseLicence",
+      "url": "https://creativecommons.org/licenses/by/4.0/",
+      "description": "CC BY 4.0, the licence the dataset terms name, read on 2026-11-30: share and adapt for any purpose, giving appropriate credit, a link to the licence and an indication of any change."
+    }
+  ],
+  "inputs": [],
+  "outputs": [
+    {
+      "contractId": "macro-economy.world-population.bronze_observations",
+      "relation": "lake.world_population.bronze_observations",
+      "build": "connector",
+      "testedRef": "main",
+      "contractFile": "documents/contracts/macro-economy/world-population/bronze_observations.odcs.yaml",
+      "layer": "bronze",
+      "version": "1.0.0",
+      "purpose": "One row per economy and year of one landed page of the World Bank's SP.POP.TOTL answer, the value the number's text as the page writes it, with the page's own statement of its place (page, per_page, publisher_total) for the completeness audit. Each landed page adds its own rows, so an economy and year appear once per landed page that holds them.",
+      "columns": [
+        {
+          "name": "indicator_id",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": false,
+          "description": "The World Bank's indicator code, SP.POP.TOTL (population, total).",
+          "logicalType": "string"
+        },
+        {
+          "name": "economy_id",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": true,
+          "description": "The World Bank's own id for the economy or aggregate (country.id), present on every record.",
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "economy_iso3",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The economy's ISO 3166-1 alpha-3 code (countryiso3code); null where the page gives none, as for some aggregates."
+        },
+        {
+          "name": "economy_name",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": false,
+          "description": "The World Bank's name for the economy or aggregate (country.value)."
+        },
+        {
+          "name": "year",
+          "type": "integer",
+          "required": true,
+          "primaryKey": true,
+          "description": "The year the value is for (the record's date).",
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "value",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The value as the page writes the number, its text (2.5E+12 stays as written); null where the World Bank publishes none. Typed in silver."
+        },
+        {
+          "name": "obs_status",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The observation's status as the World Bank marks it; null where the page gives none."
+        },
+        {
+          "name": "last_updated",
+          "type": "date",
+          "required": true,
+          "primaryKey": false,
+          "description": "The page's lastupdated, the date of the World Bank release the value is from.",
+          "time": "publication"
+        },
+        {
+          "name": "page",
+          "type": "integer",
+          "required": true,
+          "primaryKey": false,
+          "description": "The page the row came from, as the page's metadata numbers it."
+        },
+        {
+          "name": "per_page",
+          "type": "integer",
+          "required": true,
+          "primaryKey": false,
+          "description": "The page size the page's metadata states."
+        },
+        {
+          "name": "publisher_total",
+          "type": "integer",
+          "required": true,
+          "primaryKey": false,
+          "description": "The number of records in the whole answer, as the page's metadata states it (total)."
+        },
+        {
+          "name": "fetched_at",
+          "type": "timestamp(6) with time zone",
+          "required": true,
+          "primaryKey": true,
+          "description": "When the fetch that brought the page ran (fetch.json's fetchedAt), in UTC: lineage set by the connector on every row, as source_file_sha256 is, never by the parser.",
+          "time": "known",
+          "primaryKeyPosition": 3
+        },
+        {
+          "name": "source_file_sha256",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": true,
+          "description": "The landed page's sha256, set by the connector on every row (its lineage).",
+          "primaryKeyPosition": 4
+        }
+      ],
+      "retentionDays": null,
+      "quality": [
+        {
+          "name": "complete_against_total",
+          "type": "custom",
+          "description": "Every page's rows number what the publisher's metadata states for that page, and the pages of one run state one total (I-10; domains/macro-economy/parsers/world_bank_indicator.py)."
+        },
+        {
+          "name": "no_future_year",
+          "type": "custom",
+          "description": "No value is for a year after the fetch's year in UTC (domains/macro-economy/parsers/world_bank_indicator.py)."
+        }
+      ],
+      "roles": [],
+      "readers": [],
+      "dbtDocs": null
+    },
+    {
+      "contractId": "macro-economy.world-population.silver_population",
+      "relation": "macro_economy.world_population.silver_population",
+      "build": "dbt",
+      "testedRef": "audited",
+      "contractFile": "documents/contracts/macro-economy/world-population/silver_population.odcs.yaml",
+      "layer": "silver",
+      "version": "1.0.0",
+      "purpose": "One row per economy and year: the total population as the World Bank published it, taken from the newest fetch that holds that economy and year, however many landed pages repeat it.",
+      "columns": [
+        {
+          "name": "economy_id",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": true,
+          "description": "The World Bank's own id for the economy or aggregate.",
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "year",
+          "type": "integer",
+          "required": true,
+          "primaryKey": true,
+          "description": "The year the value is for.",
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "economy_iso3",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The economy's ISO 3166-1 alpha-3 code; null for an aggregate the World Bank gives none."
+        },
+        {
+          "name": "economy_name",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": false,
+          "description": "The World Bank's name for the economy or aggregate."
+        },
+        {
+          "name": "population",
+          "type": "bigint",
+          "required": false,
+          "primaryKey": false,
+          "description": "The total population, a count of people, the published number read as a double (the type the World Bank serves it as, an exponent included) and cast to a whole number; null where the World Bank publishes none."
+        },
+        {
+          "name": "obs_status",
+          "type": "varchar",
+          "required": false,
+          "primaryKey": false,
+          "description": "The observation's status as the World Bank marks it; null where it gives none."
+        },
+        {
+          "name": "last_updated",
+          "type": "date",
+          "required": true,
+          "primaryKey": false,
+          "description": "The date of the World Bank release the value is from (the page's lastupdated).",
+          "time": "publication"
+        },
+        {
+          "name": "fetched_at",
+          "type": "timestamp(6) with time zone",
+          "required": true,
+          "primaryKey": false,
+          "description": "When the fetch that brought the value ran, in UTC.",
+          "time": "known"
+        },
+        {
+          "name": "source_file_sha256",
+          "type": "varchar",
+          "required": true,
+          "primaryKey": false,
+          "description": "The landed page the value was taken from."
+        }
+      ],
+      "retentionDays": null,
+      "roles": [],
+      "readers": [],
+      "dbtDocs": "dbt-docs/#!/model/model.k2.world_population__silver_population"
+    }
+  ],
+  "examples": [
+    {
+      "description": "Each economy's population for one year, largest first.",
+      "sql": "SELECT economy_name, population FROM macro_economy.world_population.silver_population WHERE year = 2020 ORDER BY population DESC"
+    }
+  ],
+  "joinKeys": [],
+  "lineage": {
+    "nodes": [
+      {
+        "id": "macro-economy.world-population.bronze_observations",
+        "product": "macro-economy.world-population",
+        "relation": "lake.world_population.bronze_observations"
+      },
+      {
+        "id": "macro-economy.world-population.silver_population",
+        "product": "macro-economy.world-population",
+        "relation": "macro_economy.world_population.silver_population"
+      }
+    ],
+    "edges": [
+      {
+        "from": "macro-economy.world-population.bronze_observations",
+        "to": "macro-economy.world-population.silver_population"
+      }
+    ],
+    "modelEdges": "notCompiled",
+    "up": {
+      "nodes": [
+        {
+          "id": "macro-economy.world-population.bronze_observations",
+          "product": "macro-economy.world-population",
+          "domain": "macro-economy",
+          "relation": "lake.world_population.bronze_observations",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "macro-economy.world-population.silver_population",
+          "product": "macro-economy.world-population",
+          "domain": "macro-economy",
+          "relation": "macro_economy.world_population.silver_population",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": [
+        {
+          "from": "macro-economy.world-population.bronze_observations",
+          "to": "macro-economy.world-population.silver_population",
+          "kind": "declared"
+        }
+      ]
+    },
+    "down": {
+      "nodes": [
+        {
+          "id": "macro-economy.world-population.bronze_observations",
+          "product": "macro-economy.world-population",
+          "domain": "macro-economy",
+          "relation": "lake.world_population.bronze_observations",
+          "layer": "bronze",
+          "build": "connector"
+        },
+        {
+          "id": "macro-economy.world-population.silver_population",
+          "product": "macro-economy.world-population",
+          "domain": "macro-economy",
+          "relation": "macro_economy.world_population.silver_population",
+          "layer": "silver",
+          "build": "dbt"
+        }
+      ],
+      "edges": [
+        {
+          "from": "macro-economy.world-population.bronze_observations",
+          "to": "macro-economy.world-population.silver_population",
+          "kind": "declared"
+        }
+      ]
+    }
+  },
+  "tag": "v3.0.0-alpha.3-rc.1"
+}

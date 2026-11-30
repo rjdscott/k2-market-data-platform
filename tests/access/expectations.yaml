@@ -405,5 +405,14 @@ expectations:
   - {principal: p.analyst-a, table: lake.world_gdp.bronze_observations, via: [sql, rest], denied: true}
   - {principal: p.analyst-a, table: lake.world_gdp.landing_files, denied: true}
 
+  # macro-economy.world-population (the demo's showing product, never merged): no grant and
+  # no role offered (R4), so a reader is refused its reader view, base, bronze and landing; p.analyst-a too,
+  # whose world-gdp grant sits in the same catalog.
+  - {principal: p.canary-full, table: macro_economy.world_population.silver_population, denied: true}  # reader view: nobody holds a role
+  - {principal: p.analyst-a, table: macro_economy.world_population.silver_population, denied: true}  # the sibling's reader, not this product's
+  - {principal: p.canary-full, table: macro_economy.world_population__base.silver_population, denied: true}  # base (ADR-061)
+  - {principal: p.canary-full, table: lake.world_population.bronze_observations, denied: true}  # bronze, which offers no role
+  - {principal: p.canary-full, table: lake.world_population.landing_files, denied: true}  # the product's landing
+
   # The catalog equals the release: no planted view, table or tag (ADR-061 part 6).
   - {drift: catalog, expect: clean}
