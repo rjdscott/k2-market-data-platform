@@ -31,7 +31,9 @@
 #     containers'), no k2-api user agent (python) or statement text (EXECUTE IMMEDIATE) anywhere in
 #     the topic's bytes; the walk covered a failed query and a read with inputs; the shapes of
 #     inputs[].columns and of the times printed (I-2 leaves both to this run)
-#   5 k2-api's read for the first `via: rest` row (200): an event with the caller as context.user
+#   5 k2-api's read for the first `via: rest` row, one page that holds the table (limit 10000, as
+#     access_verify reads a whole table: more rows than `limit` is 422 result_too_large until I-5's
+#     cursor, services/k2-api/k2api/app.py), answered 200: an event with the caller as context.user
 #     and svc.api as context.principal, source k2-api, and no k2-api event with another principal
 #   6 the broker killed (SIGKILL) during 40 queries and started again: every query answered, each
 #     under 2 s; events there before the kill; events of the queries answered in the outage counted
@@ -154,7 +156,8 @@ def probe(cmd, label, *args):
         e = next(e for e in m.expectations if isinstance(e, model.TableExpectation) and "rest" in e.via)
         path, _ = av.route(Path(env["release"]), e.table)
         t0 = time.monotonic()
-        status, body = av.api_get(av.API_URL + path, av.api_key(av.connect(Path("/work/env.json"))[1], e.principal) or "", {"limit": "1"})
+        key = av.api_key(av.connect(Path("/work/env.json"))[1], e.principal) or ""
+        status, body = av.api_get(av.API_URL + path, key, {"limit": str(av.REST_PAGE)})  # one page, the whole table
         rows = [{"principal": e.principal, "path": path, "status": status, "rows": len(body.get("rows", [])),
                  "error": body.get("error"), "seconds": round(time.monotonic() - t0, 3)}]
     else:
@@ -309,7 +312,7 @@ def judge(cmd, d, *args):
     mine = [e for e in api if ctx(e).get("user") == caller]
     claim(5, rest.get("status") == 200 and any(ctx(e).get("principal") == "svc.api" and meta(e).get("queryState") == "FINISHED" for e in mine)
           and all(ctx(e).get("principal") == "svc.api" for e in api),
-          f"GET {rest.get('path')} as {caller}: HTTP {rest.get('status')}; {len(mine)} event(s) with user {caller}: principal "
+          f"GET {rest.get('path')} as {caller}: HTTP {rest.get('status')} ({rest.get('rows')} rows); {len(mine)} event(s) with user {caller}: principal "
           f"{sorted({str(ctx(e).get('principal')) for e in mine})}, originalUser {sorted({str(ctx(e).get('originalUser')) for e in mine})}, "
           f"state {sorted({str(meta(e).get('queryState')) for e in mine})}; k2-api events' principals {sorted({str(ctx(e).get('principal')) for e in api})}; "
           f"inputs {sorted({'.'.join(str(i.get(k)) for k in ('catalogName', 'schema', 'table')) for e in mine for i in ins(e)})}")
