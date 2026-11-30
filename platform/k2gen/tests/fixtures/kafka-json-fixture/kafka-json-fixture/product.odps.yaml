@@ -1,0 +1,41 @@
+# A fixture, never deployed: the Kafka connector's JSON payload kind (docs/development/
+# phase-001-interfaces.md, "The Kafka JSON payload", I-3). tests/test_emit_pipeline.py compiles it
+# into a set of the repository's documents, and scripts/verify/kafka-path.sh's group j (W0-2) runs
+# it on a throwaway lake whose Redpanda carries synthetic JSON values only, each copying this
+# directory into contracts/market-capture/ as the Avro fixture (../kafka-fixture/) is copied.
+apiVersion: v1.1.0
+kind: DataProduct
+id: market-capture.kafka-json-fixture
+name: kafka-json-fixture
+version: 1.0.0
+status: active
+domain: market-capture
+type: sourceAligned
+description:
+  purpose: >-
+    Synthetic: made-up JSON events, landed as read and staged to bronze as text.
+  limitations: Synthetic; no real source, venue, query or event.
+  usage: A fixture of k2gen's tests and scripts/verify/kafka-path.sh only.
+team:
+  name: capture-team
+outputPorts:
+  - name: bronze_events
+    version: 1.0.0
+    contractId: market-capture.kafka-json-fixture.bronze_events
+customProperties:
+  - property: connector
+    value:
+      kind: kafka
+      brokers: "redpanda:9092"
+      # its own topic, never a capture topic (one product reads each: connectors.topic-claimed-twice);
+      # declared under market-capture in a test's or a scratch clone's contracts/domains.yaml alone
+      topic: fixture.kafka-path.json
+      # no registry, no envelope contract and no filter: the schema refuses each under json
+      envelope:
+        format: json
+      payload: json
+      startFrom: earliest-retained
+      maxOffsetsPerPartition: 100000
+  - property: schedule
+    value:
+      cron: "13 * * * *"

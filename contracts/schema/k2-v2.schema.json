@@ -338,27 +338,27 @@
       ]
     },
     "kafkaConnector": {
-      "description": "Reads the product's own topic at its own position; lands every record of the planned range byte for byte, control frames included, in lake.<fence>.landing, end offsets in the same commit (ADR-022); bronze is staged from the landing by offset, the filter applied there, each frame's envelope decoded by its writer schema id into bronze's envelope columns by field name, never its bytes (I-1, 2026-11-28). Built in phase 004.",
+      "description": "Reads the product's own topic at its own position; lands every record of the planned range byte for byte, control frames included, in lake.<fence>.landing, end offsets in the same commit (ADR-022); bronze is staged from the landing by offset, the filter applied there, each frame's envelope decoded by its writer schema id into bronze's envelope columns by field name, never its bytes (I-1, 2026-11-28). Built in phase 004. A json envelope (I-3, 2026-11-30) has no registry, envelope contract or filter: each value is staged whole, as text, into bronze's payload.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "brokers", "registry", "topic", "envelope", "payload", "startFrom", "maxOffsetsPerPartition"],
+      "required": ["kind", "brokers", "topic", "envelope", "payload", "startFrom", "maxOffsetsPerPartition"],
       "properties": {
         "kind": {"description": "kafka.", "const": "kafka"},
         "brokers": {"description": "Bootstrap servers, host:port, comma separated: each host a service of the stack's compose file on the load's network (k2gen check connectors.host-outside-stack); never a credential.", "type": "string", "pattern": "^[a-z0-9.-]+:[0-9]+(,[a-z0-9.-]+:[0-9]+)*$"},
-        "registry": {"description": "The schema registry's URL, no userinfo: its host a service of the stack's compose file on the load's network (connectors.host-outside-stack).", "type": "string", "pattern": "^https?://[a-z0-9.-]+(:[0-9]+)?/?$"},
+        "registry": {"description": "The schema registry's URL, no userinfo: its host a service of the stack's compose file on the load's network (connectors.host-outside-stack). Required for avro-confluent, refused for json.", "type": "string", "pattern": "^https?://[a-z0-9.-]+(:[0-9]+)?/?$"},
         "topic": {"description": "The topic the product reads.", "type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
         "envelope": {
           "description": "How each record is framed.",
           "type": "object",
           "additionalProperties": false,
-          "required": ["format", "contract"],
+          "required": ["format"],
           "properties": {
-            "format": {"description": "The framing.", "enum": ["avro-confluent"]},
-            "contract": {"description": "The contract that declares the envelope's schema; a contract of the set (connectors.envelope-unresolved).", "$ref": "#/$defs/contractId"}
+            "format": {"description": "The framing: avro-confluent, a Confluent-framed Avro record decoded by its writer schema id; json, each record value one JSON document as UTF-8 text, no framing and no registry (I-3).", "enum": ["avro-confluent", "json"]},
+            "contract": {"description": "The contract that declares the envelope's schema; a contract of the set (connectors.envelope-unresolved). Required for avro-confluent, refused for json, whose bronze contract is the one schema.", "$ref": "#/$defs/contractId"}
           }
         },
         "filter": {
-          "description": "Bronze staging keeps only records whose envelope field holds one of the values and counts the rest per partition in the bronze commit's summary (k2.kafka-skipped); the landing holds every record whatever the filter, so staged plus skipped equals the landing range read (I-1).",
+          "description": "Bronze staging keeps only records whose envelope field holds one of the values and counts the rest per partition in the bronze commit's summary (k2.kafka-skipped); the landing holds every record whatever the filter, so staged plus skipped equals the landing range read (I-1). Refused for json, which stages every record of the range.",
           "type": "object",
           "additionalProperties": false,
           "required": ["field", "in"],
@@ -370,7 +370,10 @@
         "payload": {"description": "The format of the envelope's payload.", "enum": ["json"]},
         "startFrom": {"description": "Where a first run starts.", "enum": ["earliest-retained"]},
         "maxOffsetsPerPartition": {"description": "The most records one run reads per partition.", "type": "integer", "minimum": 1}
-      }
+      },
+      "if": {"required": ["envelope"], "properties": {"envelope": {"required": ["format"], "properties": {"format": {"const": "json"}}}}},
+      "then": {"properties": {"registry": {"not": {}}, "filter": {"not": {}}, "envelope": {"properties": {"contract": {"not": {}}}}}},
+      "else": {"required": ["registry"], "properties": {"envelope": {"required": ["contract"]}}}
     },
     "publicApiConnector": {
       "description": "Fetches a public JSON API in the fetch container; lands one object per changed response, named by its sha256. Built in phase 004.",

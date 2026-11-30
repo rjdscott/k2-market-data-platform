@@ -2,8 +2,9 @@
 the repository's products.
 
 Goldens: `golden/pipeline/<release path>` for the good set; `golden/pipeline/repository/<release
-path>` for each real product under contracts/ with a schedule, compared while that product exists.
-Regenerate both, then review the diff as code:
+path>` for each real product under contracts/ with a schedule, compared while that product exists;
+`golden/pipeline/kafka-json-fixture/<release path>` for the JSON Kafka fixture product (I-3) laid
+into the repository's set. Regenerate all three, then review the diff as code:
 
     cd platform/k2gen && uv run --locked python tests/test_emit_pipeline.py [<repository root>]
 """
@@ -19,7 +20,7 @@ from typing import Any
 
 import pytest
 import yaml
-from test_checks_connectors import FEED_ID, LIST_ID, kinds
+from test_checks_connectors import FEED, FEED_ID, LIST_ID, connector, edited, kinds, run
 
 from k2gen import model, release
 from k2gen.emit import pipeline
@@ -32,6 +33,11 @@ REPOSITORY = GOLDEN / "repository"
 IMAGES = {"tools": "tools:0a1b2c3d4e5f", "dbt-runner": "dbt-runner:5a6b7c8d9e0f", "fetch": "fetch:4008294739ab"}
 STATION = "contracts/sensor-net/station-readings"
 STATION_ID, DAILY_ID = "sensor-net.station-readings", "ops-insight.daily-load"
+# The JSON Kafka fixture (I-3): a directory scripts/verify/kafka-path.sh's group j copies too.
+JSON_FIXTURE = Path(__file__).parent / "fixtures" / "kafka-json-fixture"
+JSON_GOLDEN = GOLDEN / "kafka-json-fixture"
+JSON_ID, JSON_DIR = "market-capture.kafka-json-fixture", "contracts/market-capture/kafka-json-fixture"
+JSON_PRODUCT, JSON_BRONZE = f"{JSON_DIR}/product.odps.yaml", f"{JSON_DIR}/bronze_events.odcs.yaml"
 
 
 def good() -> dict[str, bytes]:
@@ -45,6 +51,21 @@ def repository(root: Path = model.REPO) -> dict[str, bytes]:
         base = root / name
         paths = sorted(base.rglob("*")) if name.endswith("/") else [base]
         documents |= {p.relative_to(root).as_posix(): p.read_bytes() for p in paths if p.is_file()}
+    return documents
+
+
+def json_set(root: Path = model.REPO) -> dict[str, bytes]:
+    """The repository's documents with the JSON fixture laid in as kafka-path.sh lays the Avro one
+    into its scratch clone: the directory under contracts/market-capture/, its rows appended to the
+    expectations, its own topic declared under market-capture."""
+    documents = repository(root)
+    for f in sorted((JSON_FIXTURE / "kafka-json-fixture").iterdir()):
+        documents[f"{JSON_DIR}/{f.name}"] = f.read_bytes()
+    documents[model.EXPECTATIONS] += (JSON_FIXTURE / "expectations.yaml").read_bytes()
+    (topic,) = [c["value"]["topic"] for c in yaml.safe_load(documents[JSON_PRODUCT])["customProperties"] if c["property"] == "connector"]
+    domains = model.parse(model.DOMAINS, documents[model.DOMAINS])
+    domains["domains"]["market-capture"]["topics"].append(topic)
+    documents[model.DOMAINS] = yaml.safe_dump(domains, sort_keys=False).encode()
     return documents
 
 
@@ -232,6 +253,78 @@ def test_the_pipeline_schema_refuses_a_kafka_pipeline_over_a_file_bronze() -> No
     assert [e for e in model.schema_errors("pipeline", doc) if "$.bronze" in e]
 
 
+def test_the_json_fixture_passes_every_check_and_compiles_to_its_golden() -> None:
+    """I-3: a json Kafka product, no registry, envelope contract or filter, passes every check in
+    the repository's set and compiles to bronze values kafka_timestamp and payload, no fetch task.
+    The Avro goldens are the tests above, unchanged."""
+    documents = json_set()
+    assert [f"{f.code} {f.path}: {f.message}" for f in run(documents)] == []
+    emitted = pipeline.emit(loaded(documents))
+    path = model.pipeline_path(JSON_ID)
+    assert {path: emitted[path]} == goldens(JSON_GOLDEN)
+    doc = json.loads(emitted[path])
+    assert doc["connector"]["envelope"] == {"format": "json"} and not {"registry", "filter"} & doc["connector"].keys()
+    assert doc["landing"] == {"table": "lake.kafka_json_fixture.landing"}
+    assert doc["bronze"][0]["key"] == ["kafka_partition", "kafka_offset"] and doc["bronze"][0]["values"] == ["kafka_timestamp", "payload"]
+    assert model.schema_errors("pipeline", doc) == []
+    (dag,) = [d for d in json.loads(emitted[model.DAGS])["dags"] if d["product"] == JSON_ID]
+    assert dag["tasks"] == ["resolve", "load", "audit", "publish", "record", "maintain"]
+
+
+def test_the_pipeline_schema_holds_each_envelope_format_to_its_own_bronze_values() -> None:
+    """json: exactly kafka_timestamp, payload; avro-confluent: the schema id and a decoded column,
+    as before, so neither shape passes under the other format."""
+    doc = json.loads(pipeline.emit(loaded(json_set()))[model.pipeline_path(JSON_ID)])
+    for values in (["kafka_timestamp", "schema_id", "payload"], ["kafka_timestamp"], ["payload", "kafka_timestamp"],
+                   ["kafka_timestamp", "payload", "query_id"], ["kafka_timestamp", "payload", "batch_id"]):
+        doc["bronze"][0]["values"] = values
+        assert [e for e in model.schema_errors("pipeline", doc) if "$.bronze[0].values" in e], values
+    avro = json.loads(pipeline.emit(loaded(kinds()))[model.pipeline_path(FEED_ID)])
+    avro["bronze"][0]["values"] = ["kafka_timestamp", "payload"]
+    assert [e for e in model.schema_errors("pipeline", avro) if "$.bronze[0].values" in e]
+
+
+@pytest.mark.parametrize("path, change, error", [
+    (JSON_PRODUCT, connector(registry="http://redpanda:8081"), "value.registry: 'http://redpanda:8081' should not be valid under {}"),
+    (JSON_PRODUCT, connector(filter={"field": "stream", "in": ["query"]}), "value.filter: {'field': 'stream', 'in': ['query']} should not be valid under {}"),
+    (JSON_PRODUCT, connector(envelope={"format": "json", "contract": f"{JSON_ID}.bronze_events"}), "value.envelope.contract: 'market-capture.kafka-json-fixture.bronze_events' should not be valid under {}"),
+    (f"{FEED}/product.odps.yaml", connector(registry=None), "'registry' is a required property"),
+    (f"{FEED}/product.odps.yaml", connector(envelope={"format": "avro-confluent"}), "'contract' is a required property"),
+], ids=["json with a registry", "json with a filter", "json with an envelope contract", "avro without a registry",
+        "avro without an envelope contract"])
+def test_the_product_schema_keeps_registry_contract_and_filter_to_avro(path: str, change: Any, error: str) -> None:
+    found = run(edited(path, change, json_set() if path == JSON_PRODUCT else kinds()))
+    assert {f.code for f in found} == {"docs.schema-invalid"} and [f for f in found if error in f.message], found
+
+
+def _swap_key(props: list) -> None:
+    props[0]["primaryKeyPosition"], props[1]["primaryKeyPosition"] = 2, 1
+
+
+JSON_BRONZE_CASES = {
+    "the schema id kept": lambda p: p.insert(3, {"name": "schema_id", "physicalType": "integer", "description": "An id."}),
+    "a decoded column": lambda p: p.insert(4, {"name": "query_id", "physicalType": "varchar", "description": "Decoded."}),
+    "the payload as bytes": lambda p: p[3].update(physicalType="varbinary"),
+    "the payload required": lambda p: p[3].update(required=True),
+    "no payload": lambda p: p.pop(3),
+    "no lineage column": lambda p: p.pop(),
+    "keyed offset first": _swap_key,
+}
+
+
+@pytest.mark.parametrize("name", JSON_BRONZE_CASES)
+def test_a_json_bronze_of_any_other_shape_fails_kafka_bronze_shape(name: str) -> None:
+    found = run(edited(JSON_BRONZE, lambda d: JSON_BRONZE_CASES[name](d["schema"][0]["properties"]), json_set()))
+    assert {f.code for f in found} == {"connectors.kafka-bronze-shape"}, found
+    assert "a json kafka product's bronze table holds exactly kafka_partition integer" in found[0].message
+
+
+def test_a_json_connector_has_its_brokers_held_to_the_stack() -> None:
+    """host-outside-stack reads the brokers alone for json: no registry to resolve."""
+    found = run(edited(JSON_PRODUCT, connector(brokers="redpanda:9092,broker.example.org:9092"), json_set()))
+    assert [(f.code, f.message.split(":")[0]) for f in found] == [("connectors.host-outside-stack", "$.customProperties[0].value.brokers")]
+
+
 def test_a_public_api_product_compiles_to_what_fetch_py_reads() -> None:
     """The connector as declared, pagination none, a file kind's landing and bronze, and the fetch
     one-shot on k2-egress as the file kind has it."""
@@ -335,6 +428,9 @@ def regenerate(root: Path) -> None:
                 continue  # the good set's: it depends on the images only
             (out / path).parent.mkdir(parents=True, exist_ok=True)
             (out / path).write_text(text)
+    path = model.pipeline_path(JSON_ID)  # the fixture's own pipeline; the rest is the repository's
+    (JSON_GOLDEN / path).parent.mkdir(parents=True, exist_ok=True)
+    (JSON_GOLDEN / path).write_text(pipeline.emit(loaded(json_set(root)))[path])
 
 
 if __name__ == "__main__":
