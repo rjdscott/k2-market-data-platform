@@ -146,6 +146,7 @@ RELATION = re.compile(r"[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*){2}")
 # claimed/<dag_id>__<run_id>/ each record's, unparsed/ the files set aside.
 SPOOL = "/var/lib/k2/openlineage"
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")  # run-record.schema.json's
+PARENT = re.compile(r"k2/[a-z][a-z0-9_]*\.build/" + UUID.pattern)  # I-4: the wrapper's --openlineage-parent, else its exit 3
 # Redpanda's HTTP proxy on k2-net (docker-compose.yml's redpanda, --pandaproxy-addr), the topic
 # docker/redpanda/init.sh creates. Unauthenticated, as the proxy is; reached directly, never through
 # an environment proxy.
@@ -330,6 +331,22 @@ class Refresh(TriggerDagRunOperator):
         return super().execute(context)
 
 
+def openlineage_parent(ti) -> list[str]:
+    """B1-L7: build's `--openlineage-parent k2/<dag_id>.build/<uuid>` (I-4), the provider's run id of
+    this task instance, so dbt-ol's events name the build task's run as their parent. lineage_run_id
+    is imported as a function: it is a macro only while the provider is on. [] when the provider is
+    off or does not import, or the value is not one the wrapper takes: never a raise, and never a
+    value the wrapper refuses, so lineage never fails a build."""
+    if not provider_on():
+        return []
+    try:
+        from airflow.providers.openlineage.plugins.macros import lineage_run_id
+        value = f"k2/{ti.dag_id}.build/{lineage_run_id(ti)}"
+    except Exception:  # noqa: BLE001 - no parent: dbt-ol's events are then roots of their own
+        return []
+    return ["--openlineage-parent", value] if PARENT.fullmatch(value) else []
+
+
 class PinnedOneShot(OneShotOperator):
     """fetch or build: the one-shot with the run's release and the command the interface gives,
     its product's principals read from the pinned release's pipeline.json."""
@@ -351,7 +368,7 @@ class PinnedOneShot(OneShotOperator):
             self.command = ["k2-fetch", *common, "--ds", ds]
         else:
             build = doc["build"]
-            self.command = ["k2-dbt", "build", *common]
+            self.command = ["k2-dbt", "build", *common, *openlineage_parent(ti)]
             self.env = {"K2_TRINO_USER": build["writer"], "K2_PUB_USER": build["publisher"]}
             self.principals = [build["writer"], build["publisher"], "svc.runs"]
         return super().execute(context)

@@ -6,7 +6,10 @@ failure and a skip; each Spark task's exact argv and its kill sequence; no produ
 malformed entry as an import error; and, on the golden release plus a Kafka and a public-API
 product, the Kafka DAG's shape, the accept-data-loss conf and its `offset_gap` row; resolve
 refusing a held product through the real k2runs (I-7); the refresh task a degraded build triggers,
-and the one-hop rule at parse (W1-6).
+and the one-hop rule at parse (W1-6). OpenLineage (I-4, B1-L3 to L7), with the real provider and
+its own run-id functions, a spool in a temporary directory and Redpanda's proxy faked at the
+factory's opener: each data task the same with the provider on and off but build's parent option;
+the datasets each names; record's run ids, its claims, posts and failure after its rows.
 
     make test-airflow     # inside the Airflow image, no Docker daemon and no network
 """
@@ -928,6 +931,83 @@ class Facets(unittest.TestCase):
         for t in ("fetch", "load", "build"):  # failed before execute kept anything: nothing named, no raise
             with self.subTest(task=t):
                 self.assertEqual(task("station_readings", t).get_openlineage_facets_on_failure(None), OperatorLineage())
+
+
+class OnOff(unittest.TestCase):
+    """Every data task runs the same with the provider on and off; build's one difference is B1-L7's
+    `--openlineage-parent`, the provider's run id of the build task instance."""
+
+    def ti(self, task_id: str = "build") -> TI:
+        ti = TI({("build", "result"): {"exit": 0, "expire": [{"table": "t", "ids": [7]}]}})
+        ti.task_id, ti.map_index, ti.dag_run = task_id, -1, SimpleNamespace(**DRUN)
+        ti.get_template_context = lambda: {"dag_run": ti.dag_run}
+        return ti
+
+    def run_task(self, t: str, on: bool, lines=('{"exit": 0, "expire": []}',)):
+        ti = self.ti(t)
+        with mock.patch.object(factory, "provider_on", return_value=on), Docker(lines=list(lines)) as docker:
+            try:
+                task("station_readings", t).execute(ctx(ti))
+                outcome = None
+            except Exception as e:  # noqa: BLE001 - the outcome is compared, on against off
+                outcome = (type(e), str(e))
+        return docker.calls, ti.pushed, outcome
+
+    def test_every_data_task_is_the_same_on_and_off_but_builds_parent(self):
+        from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+
+        for t in ("fetch", "load", "audit", "publish", "build", "expire", "maintain"):
+            for lines in (['{"exit": 0, "expire": [], "table": "lake.station_readings.bronze_readings"}'], ['{"exit": 3}']):
+                with self.subTest(task=t, lines=lines):
+                    off, on = self.run_task(t, False, lines), self.run_task(t, True, lines)
+                    if t != "build":
+                        self.assertEqual(on, off)
+                        continue
+                    uuid = OpenLineageAdapter.build_task_instance_run_id("station_readings", "build", 1, DRUN["run_after"], -1)
+                    self.assertEqual(on[0][-1][-2:], ["--openlineage-parent", f"k2/station_readings.build/{uuid}"])
+                    self.assertEqual(on[0][-1][:-2], off[0][-1])  # otherwise the same argv
+                    self.assertEqual((on[0][:-1], on[1:]), (off[0][:-1], off[1:]))
+                    self.assertEqual(off[0][-1][-8:], ["k2-dbt", "build", *COMMON])  # off: today's command
+
+    def test_the_parent_is_the_build_tasks_own_event_run_id(self):
+        """The id lineage_run_id gives is the one the listener puts on the build task's events."""
+        from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+
+        ti = self.ti()
+        ti.try_number = 2
+        with mock.patch.object(factory, "provider_on", return_value=True):
+            [flag, value] = factory.openlineage_parent(ti)
+        self.assertEqual((flag, value.rsplit("/", 1)[1]),
+                         ("--openlineage-parent",
+                          OpenLineageAdapter.build_task_instance_run_id("station_readings", "build", 2, DRUN["run_after"], -1)))
+
+    def test_no_parent_when_off_not_importable_raising_or_not_the_wrappers_shape(self):
+        macros = "airflow.providers.openlineage.plugins.macros"
+        cases = {"off": (False, {}, None), "no provider": (True, {macros: None}, None),
+                 "raising": (True, {}, RuntimeError("no dag_run")), "not a uuid": (True, {}, "manual__2026-11-27")}
+        for case, (on, modules, effect) in cases.items():
+            with self.subTest(case=case), mock.patch.object(factory, "provider_on", return_value=on), \
+                    mock.patch.dict(sys.modules, modules):
+                if effect is None:
+                    self.assertEqual(factory.openlineage_parent(self.ti()), [])
+                    continue
+                patch = {"side_effect": effect} if isinstance(effect, Exception) else {"return_value": effect}
+                with mock.patch(f"{macros}.lineage_run_id", **patch):
+                    self.assertEqual(factory.openlineage_parent(self.ti()), [])
+        bad = self.ti()
+        bad.dag_id = "Station-Readings"  # the wrapper's pattern refuses it: so does the factory, before the wrapper would
+        with mock.patch.object(factory, "provider_on", return_value=True):
+            self.assertEqual(factory.openlineage_parent(bad), [])
+
+    def test_the_dags_are_parsed_without_asking_whether_the_provider_is_on(self):
+        """So the task graph, pools, trigger rules and teardowns cannot depend on it."""
+        def shape(root):
+            return {d: (edges(dag), {(t.task_id, t.pool, t.trigger_rule, t.is_teardown, t.retries) for t in dag.tasks})
+                    for d, dag in factory.build(root).items()}
+        for root in (GOLDEN, CANARY, KINDS):
+            want = shape(root)
+            with mock.patch.object(factory, "provider_on", side_effect=AssertionError("asked at parse")):
+                self.assertEqual(shape(root), want)
 
 
 class FetchTimeout(unittest.TestCase):
