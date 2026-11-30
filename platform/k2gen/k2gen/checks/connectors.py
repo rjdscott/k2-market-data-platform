@@ -26,9 +26,13 @@ documents check, so every document here is schema-valid. Each rule a code in COD
   file on a network of LOADER, the service the load runs in, so a topic is read from the stack's
   own Redpanda and never from a host outside it (the connector's fields carry no credential: the
   schema's patterns hold no userinfo);
-- pagination-unsupported: a public-api connector paginates `none`. fetch.py runs `next-link` (the
-  Link header only) and `page` (`page=<n>` from 1), but the contract cannot yet say where a next
-  link sits in a body or name the page parameter and its start, so either would run on a guess;
+- pagination-unsupported: a public-api connector paginates `none` or `page` (I-10, 2026-11-30:
+  `page=<n>` from 1, the name and start fixed, so no field); fetch.py runs `next-link` from the
+  Link header only, and the contract cannot say where a next link sits in a body, so it would run
+  on a guess;
+- records-pointer-invalid: a public-api connector's `records` that begins with `/` is a JSON
+  pointer (RFC 6901: `/1` the second element of an array page), each `~` escaped as `~0` or `~1`;
+  any other value names a member of an object page, as before;
 - auth-unsupported: no authHeaderEnv, which the fetch container refuses (it holds no secret);
 - url-host-not-allowed: a fetch kind's url host is exactly one of its allowHosts (fetch.py's guard
   compares the IDNA host with each, as written), else every run is refused at the first request.
@@ -39,6 +43,7 @@ Failing fixtures: tests/test_checks_connectors.py, each case one change to the k
 
 from __future__ import annotations
 
+import re
 import urllib.parse
 from collections.abc import Iterator
 from typing import Any
@@ -56,6 +61,7 @@ CODES = (
     "connectors.topic-claimed-twice",
     "connectors.topic-not-owned",
     "connectors.pagination-unsupported",
+    "connectors.records-pointer-invalid",
     "connectors.auth-unsupported",
     "connectors.url-host-not-allowed",
 )
@@ -65,6 +71,7 @@ _LANDING = {col.name: col.type for col in model.PLATFORM_TABLES[model.KAFKA_LAND
 KAFKA_LEAD = (*((n, _LANDING[n]) for n in ("kafka_partition", "kafka_offset", "kafka_timestamp")), ("schema_id", "integer"))
 KAFKA_LINEAGE = tuple((n, _LANDING[n]) for n in ("batch_id", "landed_at", "run_id", "release_id"))  # the landing batch's
 JSON_PAYLOAD = ("payload", "varchar")  # a json envelope's value as UTF-8 text, where schema_id and the envelope sit (I-3)
+POINTER = re.compile(r"(/([^/~]|~[01])*)*")  # RFC 6901's json-pointer, matched whole
 LOADER = "spark-iceberg"  # the compose service connector.py's load runs in (the factory's SPARK container)
 
 
@@ -153,8 +160,10 @@ def _kafka(d: Any, c: dict[str, Any], at: str, path: str, contracts: set[str], h
 
 
 def _fetch(c: dict[str, Any], at: str, path: str) -> Iterator[Finding]:
-    if c["kind"] == "public-api" and c["pagination"] != "none":
-        yield _finding("connectors.pagination-unsupported", path, f"{at}.pagination: {c['pagination']} cannot be described yet: the contract has no field for where the next link sits in a body (fetch.py reads the Link header only) or for the page parameter's name and first value (fetch.py sends page=1, 2, ...); use none, one page per run, until it does")
+    if c["kind"] == "public-api" and c["pagination"] == "next-link":
+        yield _finding("connectors.pagination-unsupported", path, f"{at}.pagination: next-link cannot be described yet: the contract has no field for where the next link sits in a body (fetch.py reads the Link header only); use none, one page per run, or page (page=1, 2, ...) until it does")
+    if c["kind"] == "public-api" and c["records"].startswith("/") and not POINTER.fullmatch(c["records"]):
+        yield _finding("connectors.records-pointer-invalid", path, f"{at}.records: {c['records']} begins with / so it is a JSON pointer (RFC 6901), and it is not one: escape each ~ as ~0 and each / inside a name as ~1 (/1 is the second element of an array page); or name an object page's member without the /")
     if "authHeaderEnv" in c:
         yield _finding("connectors.auth-unsupported", path, f"{at}.authHeaderEnv: the fetch container holds no secret and refuses a connector that names one; fetch a public source, or leave it out")
     if "url" in c and "allowHosts" in c:

@@ -1,5 +1,6 @@
 """k2gen.checks.connectors (W1-2): the kinds overlay passes every check, each failing case fails
-with exactly its code, and every code has a case."""
+with exactly its code, every code has a case, and each passing case (one change to the overlay
+the checks must take, I-10's paged mode) has no finding and compiles."""
 
 from collections.abc import Callable
 from pathlib import Path
@@ -10,6 +11,7 @@ import yaml
 
 from k2gen import checks, model
 from k2gen.checks import connectors
+from k2gen.emit import pipeline
 from k2gen.model import DocumentSet, Finding, Provenance
 
 FIXTURES = Path(__file__).parent / "fixtures" / "v2"
@@ -117,8 +119,10 @@ CASES = {
         k: v for k, v in kinds().items() if k != model.COMPOSE}),
     "next-link pagination": ("connectors.pagination-unsupported", lambda: edited(
         f"{LIST}/product.odps.yaml", connector(pagination="next-link", maxPages=5))),
-    "page pagination": ("connectors.pagination-unsupported", lambda: edited(
-        f"{LIST}/product.odps.yaml", connector(pagination="page", maxPages=5))),
+    "records at a pointer with a bad escape": ("connectors.records-pointer-invalid", lambda: edited(
+        f"{LIST}/product.odps.yaml", connector(pagination="page", maxPages=5, records="/1~2"))),
+    "records at a pointer ending in a bare tilde": ("connectors.records-pointer-invalid", lambda: edited(
+        f"{LIST}/product.odps.yaml", connector(records="/result~"))),
     "an auth header": ("connectors.auth-unsupported", lambda: edited(
         f"{LIST}/product.odps.yaml", connector(authHeaderEnv="K2_STATION_TOKEN"))),
     "url host not allowed": ("connectors.url-host-not-allowed", lambda: edited(
@@ -126,6 +130,27 @@ CASES = {
     "https-file url host not allowed": ("connectors.url-host-not-allowed", lambda: edited(
         "contracts/sensor-net/station-readings/product.odps.yaml", connector(allowHosts=["api.example.org"]))),
 }
+
+
+# Changes the checks must take (I-10): page pagination, and records a member name or a pointer.
+PASSING = {
+    "page pagination": lambda: edited(f"{LIST}/product.odps.yaml", connector(pagination="page", maxPages=5)),
+    "records at a pointer into an array page": lambda: edited(
+        f"{LIST}/product.odps.yaml", connector(pagination="page", maxPages=5, records="/1", recordKey=None)),
+    "records at a pointer with both escapes": lambda: edited(f"{LIST}/product.odps.yaml", connector(records="/data/a~1b~0c")),
+    "records naming a member with a tilde": lambda: edited(f"{LIST}/product.odps.yaml", connector(records="result~x")),
+}
+
+
+@pytest.mark.parametrize("name", PASSING)
+def test_each_passing_case_has_no_finding_and_compiles(name: str) -> None:
+    documents = PASSING[name]()
+    assert run(documents) == []
+    m = model.load(DocumentSet(documents, PROVENANCE))
+    (p,) = [p for p in m.products if p.id == LIST_ID]
+    doc = pipeline.product_pipeline(m, p)
+    assert model.schema_errors("pipeline", doc) == [] and doc["connector"] == model.parse(
+        f"{LIST}/product.odps.yaml", documents[f"{LIST}/product.odps.yaml"])["customProperties"][0]["value"]
 
 
 def test_the_kinds_overlay_and_the_good_set_have_no_finding() -> None:
@@ -168,8 +193,8 @@ def test_the_repository_declares_its_one_kafka_topic_under_market_capture() -> N
 
 
 def test_the_pagination_refusal_says_what_the_contract_cannot_state() -> None:
-    (f,) = run(edited(f"{LIST}/product.odps.yaml", connector(pagination="page", maxPages=5)))
-    assert "page parameter's name and first value" in f.message and "use none" in f.message
+    (f,) = run(edited(f"{LIST}/product.odps.yaml", connector(pagination="next-link", maxPages=5)))
+    assert "where the next link sits in a body" in f.message and "use none, one page per run, or page" in f.message
 
 
 def test_the_repository_compose_puts_redpanda_beside_the_loader() -> None:
