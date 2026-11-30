@@ -1,0 +1,6 @@
+# The first reader outside macro-economy-team, approved by the owner once the World Bank's terms
+# were recorded in the product file (ADR-055 part 5). silver_gdp offers full_reader; bronze stays
+# owner-only.
+grants:
+  - principal: p.analyst-a
+    role: full_reader

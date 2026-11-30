@@ -325,6 +325,60 @@ groups:
           description: "The runs of query_usage that succeeded in the last 1h took on average over 2880 s, 80% of its 60-minute schedule interval (it has no timeout)."
           runbook: docs/runbooks/airflow-scheduling.md
 
+  - name: "product:macro-economy.world-gdp"
+    interval: 30s
+    rules:
+      - alert: ProductRunFailed_world_gdp
+        expr: |
+          max by (dag_id) (
+            increase(airflow_dagrun_duration_failed_count{dag_id="world_gdp"}[15m]) > 0
+              or (airflow_dagrun_duration_failed_count{dag_id="world_gdp"} unless airflow_dagrun_duration_failed_count{dag_id="world_gdp"} offset 15m)
+          )
+        labels:
+          severity: "warning"
+          product: "macro-economy.world-gdp"
+          dag_id: "world_gdp"
+          domain: "macro-economy"
+        annotations:
+          summary: "macro-economy.world-gdp: a run of DAG world_gdp failed"
+          description: "A run of world_gdp ended failed within the last 15m; its task log says which task failed and why."
+          runbook: docs/runbooks/airflow-scheduling.md
+
+      - alert: ProductStale_world_gdp
+        expr: |
+          (
+            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="world_gdp"}[3d])) == 0
+              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="world_gdp"} unless airflow_dagrun_duration_success_count{dag_id="world_gdp"} offset 3d))
+            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="world_gdp"}[3d])
+          )
+          unless on (dag_id) (airflow_ti_running{dag_id="world_gdp",task_id=~"maintain|compact"} > 0)
+        for: 2m
+        labels:
+          severity: "warning"
+          product: "macro-economy.world-gdp"
+          dag_id: "world_gdp"
+          domain: "macro-economy"
+        annotations:
+          summary: "macro-economy.world-gdp: no successful run in 3d"
+          description: "No run of world_gdp (26 6 * * *, UTC) has succeeded in 3d and no maintain or compact task is running: the DAG is paused, held, failing or not being scheduled."
+          runbook: docs/runbooks/airflow-scheduling.md
+
+      - alert: ProductRunSlow_world_gdp
+        expr: |
+          max by (dag_id) (
+            increase(airflow_dagrun_duration_success_sum{dag_id="world_gdp"}[1d]) / increase(airflow_dagrun_duration_success_count{dag_id="world_gdp"}[1d])
+              or (airflow_dagrun_duration_success_sum{dag_id="world_gdp"} / airflow_dagrun_duration_success_count{dag_id="world_gdp"} unless airflow_dagrun_duration_success_count{dag_id="world_gdp"} offset 1d)
+          ) > 480
+        labels:
+          severity: "warning"
+          product: "macro-economy.world-gdp"
+          dag_id: "world_gdp"
+          domain: "macro-economy"
+        annotations:
+          summary: "macro-economy.world-gdp: runs of DAG world_gdp near its 10-minute timeout"
+          description: "The runs of world_gdp that succeeded in the last 1d took on average over 480 s, 80% of its 10-minute timeout."
+          runbook: docs/runbooks/airflow-scheduling.md
+
   - name: "product:market-analytics.candles"
     interval: 30s
     rules:
