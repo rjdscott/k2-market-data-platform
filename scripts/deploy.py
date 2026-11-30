@@ -1379,8 +1379,10 @@ def _sync_view(ctx: Ctx, p: Plan, phase: str, source: Release | None, v: View, u
 #
 # A slot view, `<view>__asof_<i>` of views.json's `slots`, is synced as its reader view is, over its own
 # tag `asof_<i>`, with three differences. Deploy creates it at views-widen, once the target's rules name
-# it, wherever its tag holds a snapshot an audited run record of the base names (a roll-forward finds the
-# tags a rollback left; the wrapper makes the rest at each publish). One whose snapshot holds no column of
+# it, wherever its tag stands (I-9; a roll-forward finds the tags a rollback left; the wrapper makes the
+# rest at each publish), as a reader view is made over `audited`: a slot tag no recorded publish moved is
+# the drift check's to name, with run records (the wrapper's reconcile), never a view deploy drops, which
+# its own verify, without them, calls missing (the rehearsal of 2026-11-30). One whose snapshot holds no column of
 # the contract is dropped, before the swap at views-narrow when the contract drops them. And at both
 # steps every slot view the target does not declare is dropped: a release before I-9 declares none, its
 # rules name none (so no principal can drop one through Trino), and its drift check, the wrapper's
@@ -1452,7 +1454,7 @@ def drop_slots(ctx: Ctx, p: Plan, drop: set[str]) -> list[str]:
     script = ctx.home / "scripts" / "verify" / "catalog_drift.py"
     out = tools(ctx, p.target, "-c", DROP_SLOTS, arg, mounts=(f"{script}:/opt/k2/verify/catalog_drift.py:ro",), entry="python3")
     gone: list[str] = json.loads(out.strip().splitlines()[-1])
-    why = {r: "its tag's snapshot is no audited one, or holds no column of the contract" for r in drop}
+    why = {r: "its tag's snapshot holds no column of the contract, or its slot is past its life" for r in drop}
     return [f"slot view {r}: dropped through the catalog ({why.get(r, f'{p.target.id} does not declare it')})" for r in gone]
 
 
@@ -1464,14 +1466,13 @@ def sync_slots(ctx: Ctx, p: Plan, phase: str) -> list[str]:
     drop: set[str] = set()
     counts: dict[str, int] = {}
     refs: dict[str, dict[str, tuple[str, int]]] = {}
-    audited: dict[str, set[int]] = {}
     for v in changed_slots(p):
         by = [s for s in p.sources if s and v.relation in slots_of(s)]
         if phase == "narrow" and not by:  # the loaded rules name no such view: nothing readable to narrow
             continue
         try:
             outcome = (_narrow_slot(ctx, p, v, by[0], unsure=len(by) < len(p.sources)) if phase == "narrow"
-                       else _widen_slot(ctx, p, v, refs, audited))
+                       else _widen_slot(ctx, p, v, refs))
         except Exception as e:
             raise Failed(f"slot view {v.relation} not synced ({phase}): {type(e).__name__}: {e}") from e
         if outcome == "drop":
@@ -1511,12 +1512,11 @@ def _narrow_slot(ctx: Ctx, p: Plan, v: View, source: Release, unsure: bool) -> s
     return "narrowed"
 
 
-def _widen_slot(ctx: Ctx, p: Plan, v: View, refs: dict[str, dict[str, tuple[str, int]]], audited: dict[str, set[int]]) -> str:
-    """Created or widened to the target's columns its tag holds, under the target's rules: only over a tag
-    on a snapshot an audited run record of the base names (read as svc.platform, which the rules let read
-    the run record through `governance_build`); one on any other snapshot, holding no column of the
-    contract, or past its life (its marker more than model.ASOF_MAX_AGE_DAYS UTC days old: maintain drops
-    its refs, B1-S9), is dropped. No tag: the view, if one stands, fails closed at its guard and is left."""
+def _widen_slot(ctx: Ctx, p: Plan, v: View, refs: dict[str, dict[str, tuple[str, int]]]) -> str:
+    """Created or widened to the target's columns its tag holds, under the target's rules; one whose tag's
+    snapshot holds no column of the contract, or past its life (its marker more than
+    model.ASOF_MAX_AGE_DAYS UTC days old: maintain drops its refs, B1-S9), is dropped. No tag: the view,
+    if one stands, fails closed at its guard and is left."""
     if v.base not in refs:
         try:
             rows = sql(ctx, v.owner, f"SELECT name, type, snapshot_id FROM {model.quote_relation(v.base + '$refs')}")["rows"]
@@ -1530,11 +1530,6 @@ def _widen_slot(ctx: Ctx, p: Plan, v: View, refs: dict[str, dict[str, tuple[str,
         return "left (no tag)"
     days = [d for n, (_, sid) in refs[v.base].items() if (d := model.marker_day(n)) and d[0] == v.slot and sid == ref[1]]
     if days and model.slot_stale(max(days)[1], today()):
-        return "drop"
-    if v.base not in audited:
-        catalog, ns, table = v.base.split(".")
-        audited[v.base] = k2runs.audited_snapshots(_HoldsConn(ctx), f"{model.build_catalog(catalog)}.{ns}.{table}")
-    if ref[1] not in audited[v.base]:
         return "drop"
     tag = tagged(ctx, v)
     if not tag or not [c for c in v.columns if c in tag]:
