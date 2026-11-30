@@ -1,0 +1,1 @@
+SELECT "id", "region", "note", "event_ts" FROM "governance"."access_canary__base"."events" FOR VERSION AS OF 'asof_3' WHERE EXISTS (SELECT 1 FROM "governance"."access_canary__base"."events$refs" WHERE "name" = 'asof_3' AND "type" = 'TAG')

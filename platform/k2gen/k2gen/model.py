@@ -18,6 +18,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import date
 from functools import cache
 from pathlib import Path
 from typing import Any, Literal
@@ -100,7 +101,7 @@ MANIFEST = "manifest.json"
 PROVENANCE = "provenance.json"
 DOCUMENTS_DIR = "documents"  # the document set, unchanged, as `k2gen docset` writes it
 RELEASE_COMPOSE = "compose/docker-compose.yml"  # the set's COMPOSE, copied by the compiler (S08)
-VIEWS = "compiled/trino/views.json"  # {"views": [View fields]} (S15)
+VIEWS = "compiled/trino/views.json"  # {"views": [View fields], "slots": [... with slotOf, slot]} (S15, I-9)
 STORAGE_PLAN = "compiled/lake/storage-plan.json"  # storage-plan.schema.json (S15)
 RETENTION = "compiled/lake/retention.json"  # {"<warehouse>.<namespace>.<table>": days}: the one retention source (S15)
 CONTRACT_SCHEMAS = "compiled/lake/contract_schemas.json"  # the contract's columns per table (S15)
@@ -247,6 +248,7 @@ RESERVED_TABLE_NAMES = frozenset({LANDING_FILES, AUDIT_CHECKS, KAFKA_LANDING, TE
 LINEAGE_COLUMN = "source_file_sha256"  # every fetch-kind bronze table's landed-object sha256 (S05)
 AUDIT_BRANCH = "audit"  # bronze write-audit-publish branch (Spark)
 AUDITED_TAG = "audited"  # the tested-data marker on dbt and code outputs (ADR-061)
+ASOF_SLOTS = 8  # day slots per dbt or code output (I-9): the publish day and the seven before it, each UTC
 BASE_SUFFIX = "__base"  # <fence>__base: the namespace a build writes into (ADR-061)
 SNAPSHOT_SUMMARY_KEYS = ("k2.run-id", "k2.release", "k2.batch-id", "k2.source-sha256")  # a file connector's every commit, in connector.summary's order
 # A kafka connector's commits (I-1, 2026-11-28; docker/lake/kafka.py, which writes exactly these:
@@ -987,6 +989,29 @@ def tested_ref(t: Table) -> Ref:
     return "audited" if _lake(t)[3] in ("dbt", "code") else "main"
 
 
+# The day slots (I-9, decision D1): a dbt or code output's tested snapshot of each of the last
+# ASOF_SLOTS UTC days, under a tag of its own on the base, read through a guarded view of its own.
+def slot_of(day: date) -> int:
+    """The slot a publish on UTC day `day` moves: its epoch day mod ASOF_SLOTS."""
+    return (day - date(1970, 1, 1)).days % ASOF_SLOTS
+
+
+def slot_tag(i: int) -> str:
+    """`asof_<i>`: the tag on the base holding slot i's snapshot."""
+    return f"asof_{i}"
+
+
+def slot_marker(i: int, day: date) -> str:
+    """`asof_<i>_<yyyymmdd>`: a tag on slot i's snapshot naming the day it holds."""
+    return f"{slot_tag(i)}_{day:%Y%m%d}"
+
+
+def slot_view_relation(relation: str, i: int) -> str:
+    """`<reader relation>__asof_<i>`: slot i's view, beside the reader view; never a table's name,
+    since a table name holds no `__` (TABLE_NAME)."""
+    return f"{relation}__{slot_tag(i)}"
+
+
 @dataclass(frozen=True)
 class Grant:
     principal: str
@@ -1230,12 +1255,15 @@ class View:
     wrapper (phase 002) read it. Its SQL is exactly `SELECT <columns> FROM <base> FOR
     VERSION AS OF 'audited' WHERE EXISTS (SELECT 1 FROM "<base>$refs" WHERE "name" = 'audited' AND
     "type" = 'TAG')`, every name through quote_ident (ADR-061 part 1 and its Outcome): the guard
-    fails the read when the base is not an Iceberg table, since only a table has `$refs`."""
+    fails the read when the base is not an Iceberg table, since only a table has `$refs`. A day
+    slot's view (I-9, VIEWS' `slots`) is the same over slot_tag(slot) in both places."""
 
-    relation: str  # view_relation(): the reader name
+    relation: str  # view_relation(): the reader name; slot_view_relation() for a slot's view
     base: str  # base_relation(): read through the reader catalog
     columns: tuple[str, ...]  # the contract's columns in order: C of ADR-061 part 5
     owner: str  # publisher()
+    slot: int | None = None  # a day slot's view: its slot, 0 to ASOF_SLOTS - 1
+    slot_of: str | None = None  # and the reader view it is a slot of
 
 
 # --- The platform's own tables in a connector product's lake namespace (A5) --------------

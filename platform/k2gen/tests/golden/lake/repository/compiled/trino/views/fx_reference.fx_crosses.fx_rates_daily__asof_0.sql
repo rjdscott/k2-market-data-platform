@@ -1,0 +1,1 @@
+SELECT "rate_date", "base_currency", "quote_currency", "rate", "is_carried", "carried_days", "rate_available_at" FROM "fx_reference"."fx_crosses__base"."fx_rates_daily" FOR VERSION AS OF 'asof_0' WHERE EXISTS (SELECT 1 FROM "fx_reference"."fx_crosses__base"."fx_rates_daily$refs" WHERE "name" = 'asof_0' AND "type" = 'TAG')

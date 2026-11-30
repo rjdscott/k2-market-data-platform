@@ -1,4 +1,222 @@
 {
+  "slots": [
+    {
+      "base": "ops_insight.daily_load__base.gold_daily_load",
+      "columns": [
+        "load_date",
+        "station_id",
+        "readings",
+        "mean_value"
+      ],
+      "owner": "pub_daily_load",
+      "relation": "ops_insight.daily_load.gold_daily_load__asof_0",
+      "slot": 0,
+      "slotOf": "ops_insight.daily_load.gold_daily_load"
+    },
+    {
+      "base": "ops_insight.daily_load__base.gold_daily_load",
+      "columns": [
+        "load_date",
+        "station_id",
+        "readings",
+        "mean_value"
+      ],
+      "owner": "pub_daily_load",
+      "relation": "ops_insight.daily_load.gold_daily_load__asof_1",
+      "slot": 1,
+      "slotOf": "ops_insight.daily_load.gold_daily_load"
+    },
+    {
+      "base": "ops_insight.daily_load__base.gold_daily_load",
+      "columns": [
+        "load_date",
+        "station_id",
+        "readings",
+        "mean_value"
+      ],
+      "owner": "pub_daily_load",
+      "relation": "ops_insight.daily_load.gold_daily_load__asof_2",
+      "slot": 2,
+      "slotOf": "ops_insight.daily_load.gold_daily_load"
+    },
+    {
+      "base": "ops_insight.daily_load__base.gold_daily_load",
+      "columns": [
+        "load_date",
+        "station_id",
+        "readings",
+        "mean_value"
+      ],
+      "owner": "pub_daily_load",
+      "relation": "ops_insight.daily_load.gold_daily_load__asof_3",
+      "slot": 3,
+      "slotOf": "ops_insight.daily_load.gold_daily_load"
+    },
+    {
+      "base": "ops_insight.daily_load__base.gold_daily_load",
+      "columns": [
+        "load_date",
+        "station_id",
+        "readings",
+        "mean_value"
+      ],
+      "owner": "pub_daily_load",
+      "relation": "ops_insight.daily_load.gold_daily_load__asof_4",
+      "slot": 4,
+      "slotOf": "ops_insight.daily_load.gold_daily_load"
+    },
+    {
+      "base": "ops_insight.daily_load__base.gold_daily_load",
+      "columns": [
+        "load_date",
+        "station_id",
+        "readings",
+        "mean_value"
+      ],
+      "owner": "pub_daily_load",
+      "relation": "ops_insight.daily_load.gold_daily_load__asof_5",
+      "slot": 5,
+      "slotOf": "ops_insight.daily_load.gold_daily_load"
+    },
+    {
+      "base": "ops_insight.daily_load__base.gold_daily_load",
+      "columns": [
+        "load_date",
+        "station_id",
+        "readings",
+        "mean_value"
+      ],
+      "owner": "pub_daily_load",
+      "relation": "ops_insight.daily_load.gold_daily_load__asof_6",
+      "slot": 6,
+      "slotOf": "ops_insight.daily_load.gold_daily_load"
+    },
+    {
+      "base": "ops_insight.daily_load__base.gold_daily_load",
+      "columns": [
+        "load_date",
+        "station_id",
+        "readings",
+        "mean_value"
+      ],
+      "owner": "pub_daily_load",
+      "relation": "ops_insight.daily_load.gold_daily_load__asof_7",
+      "slot": 7,
+      "slotOf": "ops_insight.daily_load.gold_daily_load"
+    },
+    {
+      "base": "sensor_net.station_readings__base.silver_readings",
+      "columns": [
+        "station_id",
+        "read_at",
+        "value",
+        "region",
+        "operator_note"
+      ],
+      "owner": "pub_station_readings",
+      "relation": "sensor_net.station_readings.silver_readings__asof_0",
+      "slot": 0,
+      "slotOf": "sensor_net.station_readings.silver_readings"
+    },
+    {
+      "base": "sensor_net.station_readings__base.silver_readings",
+      "columns": [
+        "station_id",
+        "read_at",
+        "value",
+        "region",
+        "operator_note"
+      ],
+      "owner": "pub_station_readings",
+      "relation": "sensor_net.station_readings.silver_readings__asof_1",
+      "slot": 1,
+      "slotOf": "sensor_net.station_readings.silver_readings"
+    },
+    {
+      "base": "sensor_net.station_readings__base.silver_readings",
+      "columns": [
+        "station_id",
+        "read_at",
+        "value",
+        "region",
+        "operator_note"
+      ],
+      "owner": "pub_station_readings",
+      "relation": "sensor_net.station_readings.silver_readings__asof_2",
+      "slot": 2,
+      "slotOf": "sensor_net.station_readings.silver_readings"
+    },
+    {
+      "base": "sensor_net.station_readings__base.silver_readings",
+      "columns": [
+        "station_id",
+        "read_at",
+        "value",
+        "region",
+        "operator_note"
+      ],
+      "owner": "pub_station_readings",
+      "relation": "sensor_net.station_readings.silver_readings__asof_3",
+      "slot": 3,
+      "slotOf": "sensor_net.station_readings.silver_readings"
+    },
+    {
+      "base": "sensor_net.station_readings__base.silver_readings",
+      "columns": [
+        "station_id",
+        "read_at",
+        "value",
+        "region",
+        "operator_note"
+      ],
+      "owner": "pub_station_readings",
+      "relation": "sensor_net.station_readings.silver_readings__asof_4",
+      "slot": 4,
+      "slotOf": "sensor_net.station_readings.silver_readings"
+    },
+    {
+      "base": "sensor_net.station_readings__base.silver_readings",
+      "columns": [
+        "station_id",
+        "read_at",
+        "value",
+        "region",
+        "operator_note"
+      ],
+      "owner": "pub_station_readings",
+      "relation": "sensor_net.station_readings.silver_readings__asof_5",
+      "slot": 5,
+      "slotOf": "sensor_net.station_readings.silver_readings"
+    },
+    {
+      "base": "sensor_net.station_readings__base.silver_readings",
+      "columns": [
+        "station_id",
+        "read_at",
+        "value",
+        "region",
+        "operator_note"
+      ],
+      "owner": "pub_station_readings",
+      "relation": "sensor_net.station_readings.silver_readings__asof_6",
+      "slot": 6,
+      "slotOf": "sensor_net.station_readings.silver_readings"
+    },
+    {
+      "base": "sensor_net.station_readings__base.silver_readings",
+      "columns": [
+        "station_id",
+        "read_at",
+        "value",
+        "region",
+        "operator_note"
+      ],
+      "owner": "pub_station_readings",
+      "relation": "sensor_net.station_readings.silver_readings__asof_7",
+      "slot": 7,
+      "slotOf": "sensor_net.station_readings.silver_readings"
+    }
+  ],
   "views": [
     {
       "base": "ops_insight.daily_load__base.gold_daily_load",
