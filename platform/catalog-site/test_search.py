@@ -1,8 +1,12 @@
 """search: the page's entries parsed with html.parser, documents from test_k2site's builders."""
 
+import json
+import shutil
+import subprocess
 from html.parser import HTMLParser
 from typing import Any
 
+import pytest
 import search
 from test_k2site import column, output, product
 
@@ -85,3 +89,47 @@ def test_the_filter_input_stands_outside_any_form_and_nothing_is_active() -> Non
 def test_a_release_with_no_join_key_says_so() -> None:
     text = search.body([product()])
     assert "<h2>Join keys (0)</h2>\n<ul>\n<li>none in this release</li>" in text
+
+
+# --- the filter script (W2-4) --------------------------------------------------------------------
+
+# A stand-in for the page's DOM: the two lookups the script makes and the one event it listens to.
+HARNESS = """
+const made = (w) => ({ hidden: false, getAttribute: (n) => (n === "data-k2-search" ? w : null) });
+const items = WORDS.map(made);
+let onInput = null;
+const input = { value: "", addEventListener: (type, f) => { if (type === "input") onInput = f; } };
+globalThis.document = {
+  getElementById: (id) => (id === "k2-search" ? input : null),
+  querySelectorAll: (q) => (q === "li[data-k2-search]" ? items : []),
+};
+"""
+TYPE = """
+for (const typed of TYPED) {
+  input.value = typed;
+  onInput();
+  console.log(JSON.stringify(items.map((i) => i.hidden)));
+}
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed: the script's run is not checked here")
+def test_the_script_hides_each_entry_lacking_a_typed_word() -> None:
+    entries = [i["words"] for i in Entries(search.body(docs())).items]
+    typed = ["", "ISO", "  daily   iso ", "fx_reference.rates.daily.", "no-such-word", "rates daily"]
+    js = (f"const WORDS = {json.dumps(entries)};\nconst TYPED = {json.dumps(typed)};\n"
+          + HARNESS + search.SCRIPT + TYPE)
+    out = subprocess.run(["node", "-"], input=js, capture_output=True, text=True, check=True, timeout=30).stdout.split()
+    hidden = [json.loads(line) for line in out]
+    for got, t in zip(hidden, typed, strict=True):
+        assert got == [not all(w in words for w in t.lower().split()) for words in entries], t
+    assert hidden[0] == [False] * len(entries) and hidden[4] == [True] * len(entries)
+    assert 0 < hidden[1].count(False) < len(entries)  # "ISO" finds the one column, case aside
+
+
+def test_the_script_makes_no_call_out_and_runs_no_text_as_code() -> None:
+    assert '"k2-search"' in search.SCRIPT and "li[data-k2-search]" in search.SCRIPT  # the page's own names
+    for word in ("eval", "Function(", "fetch", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon", "import",
+                 "Storage", "indexedDB", "cookie", "location", "history", "innerHTML", "outerHTML", "write(",
+                 "setTimeout", "setInterval", "src", "href", "http", "//"):
+        assert word not in search.SCRIPT.split("\n", 1)[1], word

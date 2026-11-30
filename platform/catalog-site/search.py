@@ -9,12 +9,36 @@ release's catalog documents, each an <li> linking to its product's page (a table
 table's #<table>), carrying `data-k2-search`: its words, lower case, space separated. The input
 `#k2-search` sits outside any form. k2site.render wraps it in the site's page and writes it as
 search.html. Pure: the same documents give the same bytes.
+
+SCRIPT (W2-4) is the site's one script, written by k2site.render as search.js beside search.html,
+which alone loads it, `<script src="search.js" defer>`: a release ships only the .py files of
+platform/catalog-site/ (k2gen model.PLATFORM_CODE), so the script lives in this string. On the
+input's `input` event it hides each entry whose words lack a typed word. No eval, no inline code
+or handler, no network, no storage, no URL read: served under `script-src 'self'`.
 """
 
 import html
 from typing import Any
 
 e = html.escape  # quote=True: safe in text and in a double-quoted attribute
+
+SCRIPT = """// The catalog's one script (k2site.py, search.py): hides each search entry that lacks a typed word.
+"use strict";
+(function () {
+  var input = document.getElementById("k2-search");
+  if (!input) {
+    return;
+  }
+  var items = document.querySelectorAll("li[data-k2-search]");
+  input.addEventListener("input", function () {
+    var typed = input.value.toLowerCase().split(/\\s+/).filter(function (w) { return w !== ""; });
+    for (var i = 0; i < items.length; i++) {
+      var found = items[i].getAttribute("data-k2-search");
+      items[i].hidden = typed.some(function (w) { return found.indexOf(w) === -1; });
+    }
+  });
+})();
+"""
 
 
 def words(*parts: str) -> str:
