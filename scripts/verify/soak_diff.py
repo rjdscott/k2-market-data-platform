@@ -1,104 +1,74 @@
 #!/usr/bin/env python3
-"""Does a release change the soaked data path? (B1-T1, the breakdown's "Data path" (a) and (b))
+"""Does a release change the soaked data path? (B1-T1; docs/development/phase-001-interfaces.md, "The data
+path as code", I-1, and its alignment note)
 
-    soak_diff.py <from release dir> <to release dir>
+    soak_diff.py <release dir> <from dir> [--repo <git directory>]      make soak-diff RELEASE=<id> [FROM=<id>]
 
-Every path of both sealed releases is classified by the tables below, first match wins; a path, image,
-one-shot key, compose entry or manifest field no row covers is printed `soak-diff: UNCLASSIFIED <what>`
-and exits 2, before anything is compared. Then two lines: `soak-diff: data path SAME|CHANGED` and
-`soak-diff: serving SAME|CHANGED`, each CHANGED followed by its differences. Compared: data-path and
-serving files byte for byte (documents/ and platform/ by the source path they copy), each release's
-own names read as one name: its tag and tag time (provenance.json), which compiled/lake/backup-set.json
-and the catalog documents carry, and its canary (model.canary_user, from the set's sha256), which the
-rules name; manifest images by service; compiled/oneshots.json by key; the compose file parsed, per
-service, network and volume. Exit 1 when the data path changed, else 0 (serving alone is 0). A
-directory whose files are not exactly its manifest's is not a sealed release: exit 2.
+Six layers between two sealed releases, every item classified dp, serving or other by the tables below,
+first match wins: `file` (each path of the manifest's files; documents/<p> and platform/<p> as <p> of the
+repository table), `image` (each service of the manifest's images), `compose` (each service, network and
+volume of each compose file, parsed: anchors and merge keys resolved), `oneshot` (each key of
+compiled/oneshots.json), `rules` (rules.json and groups.txt, every canary name read as one), `repo` (each
+path `git diff` names between the two releases' commits, which reaches data-path services through the
+checkout's bind mounts, in no release and no image). Lines on stdout, in this order: `soak-diff: from <FROM>
+to <RELEASE>`; `UNCLASSIFIED <layer> <item>` for each item no row covers; `ERROR <message>` for each input
+error (a release whose files are not its manifest's, a commit the repository lacks); `DP|SERVING <layer>
+<item> added|removed|changed` for each difference; and, only when there was neither an UNCLASSIFIED nor
+an ERROR line, `data path SAME|CHANGED` and `serving SAME|CHANGED`. Exits: 0 data path SAME (serving may
+have changed); 1 data path CHANGED; 2 an UNCLASSIFIED or ERROR line. Read-only: no write, no container.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 import yaml
 
-DP, SERVING, OTHER = "data path", "serving", "neither"
-COMPOSE, ONESHOTS, MANIFEST = "compose", "oneshots", "manifest"  # compared by entry
+DP, SERVING, OTHER = "dp", "serving", "other"
+COMPOSE, ONESHOT, RULES = "compose", "oneshot", "rules"  # release paths each its own layer, compared by entry
 
-# ---- The data path, as one table (the breakdown's "Data path" (a); I-1 freezes it) -------------
+# ---- The data path, as I-1 freezes it: ordered tables, first match wins ---------------------------
 # Globs: `**/` is any number of directories, `**` anything, `*` anything within one name.
-# Source paths: what a release's documents/ and platform/ copy, and what each image is built from.
-SOURCE = (
-    ("services/capture-rust/tests/**", OTHER),
-    ("services/capture-rust/**/README*", OTHER),
-    ("services/capture-rust/**", DP),
-    ("config/instruments.yaml", DP),
-    ("docker/redpanda/**", DP),
-    ("schemas/avro/**", DP),
-    ("docker/lake/**/README*", OTHER),
-    ("docker/lake/**", DP),
-    ("docker/spark/**", DP),
-    ("docker/fetch/**", DP),
-    ("domains/*/tests/**", OTHER),
-    ("domains/**", DP),
-    ("docker/airflow/dags/**", DP),
-    ("docker/airflow/Dockerfile", DP),
-    ("docker/airflow/init-db.sh", DP),
-    ("docker/airflow/statsd-mapping.yml", OTHER),
-    ("docker/airflow/tests/**", OTHER),
-    ("docker/dbt-runner/test_k2_dbt.py", OTHER),
-    ("docker/dbt-runner/**", DP),
-    ("dbt/tests/**", OTHER),
-    ("dbt/**/README*", OTHER),
-    ("dbt/**", DP),
-    ("platform/runs/k2runs.py", DP),
-    ("platform/runs/run_record.sql", DP),
-    ("platform/runs/holds.sql", DP),
-    ("platform/runs/test_*.py", OTHER),  # not named by (a): a test, never loaded by a run
-    ("platform/k2gen/tests/**", OTHER),
-    ("platform/k2gen/**", DP),
-    ("contracts/**", DP),
+REPO_PATHS = (  # the repository-path table; also documents/<p> and platform/<p> of a release
+    ("services/capture-rust/tests/**", OTHER), ("**/README.md", OTHER),
+    ("services/capture-rust/**", DP), ("config/**", DP),
+    ("docker/redpanda/**", DP), ("schemas/avro/**", DP), ("docker/postgres/**", DP),
+    ("docker/lake/**", DP), ("docker/spark/**", DP), ("docker/fetch/**", DP),
+    ("domains/*/tests/**", OTHER), ("domains/**", DP),
+    ("docker/airflow/dags/**", DP), ("docker/airflow/Dockerfile", DP), ("docker/airflow/init-db.sh", DP),
+    ("docker/airflow/statsd-mapping.yml", OTHER), ("docker/airflow/tests/**", OTHER),
+    ("docker/dbt-runner/test_k2_dbt.py", OTHER), ("docker/dbt-runner/**", DP),
+    ("dbt/tests/**", OTHER), ("dbt/**", DP),
+    ("platform/runs/k2runs.py", DP), ("platform/runs/run_record.sql", DP), ("platform/runs/holds.sql", DP),
+    ("platform/runs/test_*.py", OTHER), ("platform/k2gen/tests/**", OTHER),
+    ("platform/k2gen/**", DP), ("contracts/**", DP), ("scripts/verify/catalog_drift.py", DP), ("scripts/deploy.py", DP),
     ("tests/access/expectations.yaml", DP),
-    ("scripts/verify/catalog_drift.py", DP),
-    ("scripts/deploy.py", DP),
-    ("docker-compose.yml", COMPOSE),
-    ("services/k2-api/**", SERVING),
-    ("platform/catalog-site/**", SERVING),
-    ("scripts/**", OTHER),
-    ("mk/**", OTHER),
-    ("Makefile", OTHER),
-    ("tests/**", OTHER),
-    ("docs/**", OTHER),
-    ("docker/prometheus/**", OTHER),
-    ("docker/grafana/**", OTHER),
-    ("docker/alertmanager/**", OTHER),
-    ("docker/tools/k2tools.py", OTHER),
+    ("services/k2-api/**", SERVING), ("platform/catalog-site/**", SERVING),
+    ("docker-compose.yml", COMPOSE),  # the compose layer's, from each release's own copy
+    *((p, OTHER) for p in ("scripts/**", "mk/**", "Makefile", "tests/**", "docs/**", "legacy/**", ".github/**", ".claude/**",
+                           "docker/prometheus/**", "docker/grafana/**", "docker/alertmanager/**", "docker/tools/**",
+                           "docker/clickhouse/**", "docker/trino/**", "docker/README.md", "*.md", "LICENSE", "NOTICE",
+                           "ruff.toml", ".gitignore", ".env.example", ".trivyignore.yaml", "schemas/README.md")),
 )
-# Release paths; documents/ and platform/ (A1: the set and the run code) go on to SOURCE.
-RELEASE = (
-    ("manifest.json", MANIFEST),
-    ("provenance.json", OTHER),
-    ("documents/provenance.json", OTHER),
+RELEASE_PATHS = (  # the release-path table, before documents/ and platform/ go to REPO_PATHS
+    ("provenance.json", OTHER), ("documents/provenance.json", OTHER),  # each release's own tag and commits
     ("compose/docker-compose.yml", COMPOSE),
-    ("compiled/oneshots.json", ONESHOTS),
-    ("compiled/trino/rules.json", DP),  # the canary's name aside, as every release's own names
-    ("compiled/trino/groups.txt", DP),
-    ("compiled/products/**", DP),
-    ("compiled/airflow/**", DP),
-    ("compiled/dbt/**", DP),
-    ("compiled/lake/**", DP),
-    ("compiled/trino/etc/**", DP),
-    ("compiled/trino/views.json", DP),
-    ("compiled/trino/views/**", DP),  # not named by (a): deploy's views step reads each (deploy.py:520-522)
-    ("compiled/catalog/**", SERVING),
-    ("compiled/api/**", SERVING),
+    ("compiled/oneshots.json", ONESHOT),
+    ("compiled/trino/rules.json", RULES), ("compiled/trino/groups.txt", RULES),
+    *((p, DP) for p in ("compiled/products/**", "compiled/airflow/**", "compiled/dbt/**", "compiled/lake/**",
+                        "compiled/trino/etc/**", "compiled/trino/views.json", "compiled/trino/views/**")),
+    ("compiled/catalog/**", SERVING), ("compiled/api/**", SERVING),
     ("compiled/prometheus/**", OTHER),
 )
-# Compose entries, by section; a manifest image is its service's.
-SERVICES = (
+# Top-level keys a file's JSON loses before it is compared: the release's own tag and tag time.
+NORMALISE = (("compiled/lake/backup-set.json", ("tag",)), ("compiled/catalog/**", ("tag", "issued")))
+SERVICES = (  # the service table: the image and compose layers
     *((s, DP) for s in ("redpanda", "redpanda-init", "capture-*", "minio", "prefect-db", "lakekeeper-migrate",
                         "lakekeeper", "lake-init", "spark-iceberg", "trino", "airflow-migrate", "airflow-api-server",
                         "airflow-scheduler", "airflow-dag-processor", "fetch", "dbt-runner")),
@@ -109,125 +79,144 @@ SERVICES = (
 NETWORKS = (("k2-net", DP), ("k2-catalog", DP), ("k2-egress", DP))
 VOLUMES = (
     *((v, DP) for v in ("redpanda-data", "minio-data", "postgres-data", "k2-spool", "k2-openlineage")),
-    ("k2-site", SERVING),  # not named by (a): the site and dbt docs k2-api serves
-    # not named by (a): each the volume of a service that is neither
-    *((v, OTHER) for v in ("prometheus-data", "grafana-data", "alertmanager-data", "clickhouse-data", "clickhouse-logs")),
+    ("k2-site", SERVING),
+    *((v, OTHER) for v in ("clickhouse-data", "clickhouse-logs", "prometheus-data", "grafana-data", "alertmanager-data")),
 )
-COMPOSE_SECTIONS = {"services": SERVICES, "networks": NETWORKS, "volumes": VOLUMES}  # `x-*` resolve into services
-ONESHOT_KEYS = (("fetch", DP), ("dbt-runner", DP), ("tools", OTHER))  # no DAG task runs tools (factory.py:484)
-# Manifest fields other than images: identity, or derived from the files and the previous release.
-MANIFEST_DERIVED = ("schema", "release", "tag", "commit", "builtAt", "k2gen", "previous", "setSha256",
-                    "products", "files", "needs")
-# -------------------------------------------------------------------------------------------------
+COMPOSE_SECTIONS = {"services": ("service", SERVICES), "networks": ("network", NETWORKS), "volumes": ("volume", VOLUMES)}
+ONESHOT_KEYS = (("fetch", DP), ("dbt-runner", DP), ("tools", OTHER))  # no DAG task runs tools (factory.py:480-484)
+CANARY = re.compile(rb"k2_release_[0-9a-f]{12}")  # model.canary_user, in the queries rule's user pattern
+# --------------------------------------------------------------------------------------------------
 
 
 def _rx(glob: str) -> re.Pattern[str]:
-    parts = re.split(r"(\*\*/|\*\*|\*)", glob)
     tr = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}
-    return re.compile("".join(tr.get(p, re.escape(p)) for p in parts) + r"\Z")
+    return re.compile("".join(tr.get(p, re.escape(p)) for p in re.split(r"(\*\*/|\*\*|\*)", glob)) + r"\Z")
 
 
-def _match(table: tuple[tuple[str, str], ...], name: str) -> str | None:
+def match(table: tuple[tuple[str, str], ...], name: str) -> str | None:
     return next((cls for glob, cls in table if _rx(glob).match(name)), None)
 
 
 def classify(path: str) -> str | None:
-    """The class of a release path, or None when no row covers it."""
-    if (cls := _match(RELEASE, path)) is not None:
+    """The class or layer of a release path, None when no row covers it."""
+    if (cls := match(RELEASE_PATHS, path)) is not None:
         return cls
     top, _, rest = path.partition("/")
-    return _match(SOURCE, rest) if top in ("documents", "platform") and rest else None
+    return match(REPO_PATHS, rest) if top in ("documents", "platform") and rest else None
 
 
-def read(root: Path) -> dict[str, bytes]:
-    """Every file of a sealed release; ValueError unless they are exactly its manifest's."""
+def read(root: Path) -> tuple[dict[str, bytes], dict]:
+    """(every file but the manifest, the manifest) of a sealed release; ValueError unless the files on disk
+    are exactly the manifest's, by sha256, as k2gen.release.read checks them."""
     root = root.resolve()  # a pointer resolves once
+    if not (root / "manifest.json").is_file():
+        raise ValueError(f"{root}: no manifest.json, so not a release")
+    manifest = json.loads((root / "manifest.json").read_bytes())
     files = {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
-    listed = json.loads(files["manifest.json"])["files"] if "manifest.json" in files else None
-    if listed is None or listed.keys() != files.keys() - {"manifest.json"} or any(
-            hashlib.sha256(files[p]).hexdigest() != h for p, h in listed.items()):
+    files.pop("manifest.json")
+    listed = manifest.get("files") or {}
+    if listed.keys() != files.keys() or any(hashlib.sha256(files[p]).hexdigest() != h for p, h in listed.items()):
         raise ValueError(f"{root}: its files are not exactly its manifest's, so not a sealed release")
-    return files
+    return files, manifest
 
 
-def _own_names(files: dict[str, bytes]) -> list[tuple[bytes, bytes]]:
-    """A release's own names, each with the one name it is read as: its tag and tag time as JSON
-    strings, and its canary."""
-    prov = json.loads(files.get("provenance.json") or b"{}")
-    names = [(json.dumps(prov[k]).encode(), f'"<{k}>"'.encode()) for k in ("tag", "taggedAt") if k in prov]
-    return names + ([(f"k2_release_{prov['setSha256'][:12]}".encode(), b"<canary>")] if "setSha256" in prov else [])
+def _state(old: object, new: object) -> str:
+    return "added" if old is None else "removed" if new is None else "changed"
 
 
-def _anonymous(data: bytes, names: list[tuple[bytes, bytes]]) -> bytes:
-    for own, one in names:
-        data = data.replace(own, one)
-    return data
+def _normalised(path: str, data: bytes) -> object:
+    keys = next((k for glob, k in NORMALISE if _rx(glob).match(path)), None)
+    if keys is None:
+        return data
+    doc = json.loads(data)
+    return {k: v for k, v in doc.items() if k not in keys} if isinstance(doc, dict) else doc
 
 
-def _entries(name: str, table, old: dict, new: dict, unknown: list[str], diffs: dict[str, list[str]]) -> None:
-    for key in sorted(old.keys() | new.keys()):
-        cls = _match(table, key)
+class Diff:
+    def __init__(self) -> None:
+        self.unclassified: list[str] = []
+        self.errors: list[str] = []
+        self.found: dict[str, list[str]] = {DP: [], SERVING: []}
+
+    def item(self, cls: str | None, layer: str, item: str, old: object, new: object) -> None:
+        """One item of a layer: unclassified, or a difference of its class (an `other` one says nothing)."""
+        self.note(cls, layer, item, None if old == new else _state(old, new))
+
+    def note(self, cls: str | None, layer: str, item: str, state: str | None) -> None:
         if cls is None:
-            unknown.append(f"{name} {key}")
-        elif cls != OTHER and old.get(key) != new.get(key):
-            state = "added" if key not in old else "removed" if key not in new else "changed"
-            diffs[cls].append(f"{name} {key}: " + (f"{old[key]} -> {new[key]}" if state == "changed" and name == "image" else state))
+            self.unclassified.append(f"{layer} {item}")
+        elif cls in self.found and state and f"{layer} {item} {state}" not in self.found[cls]:  # both compose files
+            self.found[cls].append(f"{layer} {item} {state}")
+
+    def entries(self, layer: str, table, old: dict, new: dict, prefix: str = "") -> None:
+        for key in sorted(old.keys() | new.keys()):
+            self.item(match(table, key), layer, prefix + key, old.get(key), new.get(key))
 
 
-def diff(old: dict[str, bytes], new: dict[str, bytes]) -> tuple[list[str], dict[str, list[str]]]:
-    """(unclassified, {DP: [difference], SERVING: [difference]}) between two releases' files. Entries
-    are classified whether or not they changed, so the tables cannot fall behind unseen."""
-    unknown: list[str] = []
-    diffs: dict[str, list[str]] = {DP: [], SERVING: []}
-    names_a, names_b = _own_names(old), _own_names(new)
+def compare(old: dict[str, bytes], new: dict[str, bytes], old_manifest: dict, new_manifest: dict,
+            repo_paths: list[tuple[str, str]], d: Diff) -> None:
+    """Every layer but the repository's reading of the commits: `repo_paths` is its (state, path) list."""
+    composes: list[tuple[dict, dict]] = []
     for p in sorted(old.keys() | new.keys()):
         cls, a, b = classify(p), old.get(p), new.get(p)
-        if cls is None:
-            unknown.append(p)
-        elif a is None or b is None:  # a whole file; one of the entry-compared ones counts as data path
-            if cls != OTHER:
-                diffs[SERVING if cls == SERVING else DP].append(f"{'added' if a is None else 'removed'} {p}")
-        elif cls in (DP, SERVING):
-            if a != b and _anonymous(a, names_a) != _anonymous(b, names_b):
-                diffs[cls].append(f"changed {p}")
-        elif cls == MANIFEST:
-            ma, mb = json.loads(a), json.loads(b)
-            unknown += [f"{p} {k}" for k in sorted(ma.keys() | mb.keys()) if k not in (*MANIFEST_DERIVED, "images")]
-            _entries("image", SERVICES, ma.get("images") or {}, mb.get("images") or {}, unknown, diffs)
-        elif cls == ONESHOTS:
-            oa, ob = json.loads(a), json.loads(b)
-            unknown += [f"{p} {k}" for k in sorted(oa.keys() | ob.keys()) if k != "oneshots"]
-            _entries(p, ONESHOT_KEYS, oa.get("oneshots") or {}, ob.get("oneshots") or {}, unknown, diffs)
+        if cls in (DP, SERVING, OTHER, None):
+            d.item(cls, "file", p, None if a is None else _normalised(p, a), None if b is None else _normalised(p, b))
+        elif cls == RULES:
+            d.item(DP, "rules", p, a if a is None else CANARY.sub(b"k2_release_CANARY", a),
+                   b if b is None else CANARY.sub(b"k2_release_CANARY", b))
+        elif cls == ONESHOT:
+            d.entries("oneshot", ONESHOT_KEYS, (json.loads(a) if a else {}).get("oneshots") or {},
+                      (json.loads(b) if b else {}).get("oneshots") or {})
         elif cls == COMPOSE:
-            ca, cb = yaml.safe_load(a) or {}, yaml.safe_load(b) or {}
-            for key in sorted(ca.keys() | cb.keys()):
-                if key in COMPOSE_SECTIONS:
-                    _entries(f"{p} {key.removesuffix('s')}", COMPOSE_SECTIONS[key], ca.get(key) or {}, cb.get(key) or {},
-                             unknown, diffs)
-                elif not key.startswith("x-"):  # an x- block is an anchor, compared where a service merges it
-                    unknown.append(f"{p} {key}")
-    return unknown, diffs
+            composes.append((yaml.safe_load(a) or {} if a else {}, yaml.safe_load(b) or {} if b else {}))
+    for ca, cb in composes:
+        for key in sorted(ca.keys() | cb.keys()):
+            if key in COMPOSE_SECTIONS:
+                kind, table = COMPOSE_SECTIONS[key]
+                d.entries("compose", table, ca.get(key) or {}, cb.get(key) or {}, f"{kind}:")
+            elif not key.startswith("x-"):  # an x- block is an anchor, compared where a service merges it
+                d.unclassified.append(f"compose {key}")
+    d.entries("image", SERVICES, old_manifest.get("images") or {}, new_manifest.get("images") or {})
+    for state, path in repo_paths:
+        cls = match(REPO_PATHS, path)
+        if cls != COMPOSE:  # docker-compose.yml: the compose layer, from each release's own copy
+            d.note(cls, "repo", path, state)
+
+
+def repo_changes(repo: Path, old_commit: str, new_commit: str) -> list[tuple[str, str]]:
+    """(added|removed|changed, path) for each path the two commits' trees differ in; ValueError naming a
+    commit the repository lacks."""
+    for c in (old_commit, new_commit):
+        if subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{c}^{{commit}}"], capture_output=True).returncode:
+            raise ValueError(f"commit {c} is not in {repo}")
+    out = subprocess.run(["git", "-C", str(repo), "diff", "--name-status", "--no-renames", "-z", old_commit, new_commit],
+                         capture_output=True, check=True).stdout.decode().split("\0")
+    states = {"A": "added", "D": "removed"}
+    return [(states.get(out[i][:1], "changed"), out[i + 1]) for i in range(0, len(out) - 1, 2)]
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
-        return 2
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("release", type=Path)
+    ap.add_argument("frm", metavar="from", type=Path)
+    ap.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[2])
+    a = ap.parse_args(argv)
+    print(f"soak-diff: from {a.frm.resolve().name} to {a.release.resolve().name}")
+    d = Diff()
     try:
-        old, new = read(Path(argv[0])), read(Path(argv[1]))
-    except (OSError, ValueError) as e:
-        print(f"soak-diff: {e}", file=sys.stderr)
+        (new, new_m), (old, old_m) = read(a.release), read(a.frm)
+        compare(old, new, old_m, new_m, repo_changes(a.repo, old_m.get("commit", ""), new_m.get("commit", "")), d)
+    except (OSError, ValueError, subprocess.CalledProcessError) as e:
+        d.errors.append(str(e))
+    lines = [f"UNCLASSIFIED {u}" for u in d.unclassified] + [f"ERROR {e}" for e in d.errors]
+    lines += [f"{cls.upper()} {x}" for cls in (DP, SERVING) for x in d.found[cls]]
+    for line in lines:
+        print(f"soak-diff: {line}")
+    if d.unclassified or d.errors:
         return 2
-    unknown, diffs = diff(old, new)
-    if unknown:
-        for u in unknown:
-            print(f"soak-diff: UNCLASSIFIED {u}")
-        return 2
-    for cls in (DP, SERVING):
-        print(f"soak-diff: {cls} {'CHANGED' if diffs[cls] else 'SAME'}")
-        for d in diffs[cls]:
-            print(f"  {d}")
-    return 1 if diffs[DP] else 0
+    print(f"soak-diff: data path {'CHANGED' if d.found[DP] else 'SAME'}")
+    print(f"soak-diff: serving {'CHANGED' if d.found[SERVING] else 'SAME'}")
+    return 1 if d.found[DP] else 0
 
 
 if __name__ == "__main__":
