@@ -64,6 +64,8 @@ def state():
 
 out = {}
 for name, at in (("young", C.now()), ("aged", C.now() + timedelta(days=2))):
+    if name == "aged":  # Iceberg refuses an orphan cut-off under 24 hours old, which a clock set forward gives; expiry is the claim here
+        lake.remove_orphans = lambda r, text: 0
     before = state()
     code, result = M.maintain(pipeline, retention, lake, None, at)
     out[name] = {"code": code, "result": result, "before": before, "after": state()}
