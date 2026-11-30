@@ -46,6 +46,14 @@ POLICIES=$here/minio/policies
 
 die() { echo "  ✗ $*" >&2; exit 1; }
 
+# all (the default: every step) or domains, deploy's run for a release that adds a data domain
+# (scripts/deploy.py, new_warehouses): steps 1 to 4 as always, each a no-op on a live lake but the new
+# warehouse, and step 5's policies rendered with it; no engine user's secret set, no policy attached,
+# no user's policies checked. So a rotation not yet applied (a secret in .env MinIO does not hold) or a
+# user an operator disabled is left as it is: `make lake-init` (all) is their step, never a deploy's.
+SCOPE=${K2_LAKE_INIT_SCOPE:-all}
+[[ $SCOPE == all || $SCOPE == domains ]] || die "K2_LAKE_INIT_SCOPE is '$SCOPE': all or domains"
+
 # Refuse before anything changes. Each engine's pair is K2_<ENGINE>_S3_ACCESS_KEY and
 # _SECRET_KEY (.env.example); a pair that is the root's, or a user two engines share,
 # would hand one engine another's rights.
@@ -237,6 +245,10 @@ for e in "${engines[@]}"; do
   ak=K2_${e^^}_S3_ACCESS_KEY sk=K2_${e^^}_S3_SECRET_KEY policy=k2-$e
   render "$e" > "/tmp/$policy.json"
   mc admin policy create k2 "$policy" "/tmp/$policy.json" > /dev/null
+  if [[ $SCOPE == domains ]]; then
+    echo "  $e → $policy (policy only)"
+    continue
+  fi
   printf '%s\n' "${!sk}" | mc admin user add k2 "${!ak}" > /dev/null   # the secret on stdin (spike (b))
   info=$(mc admin user info k2 "${!ak}" --json)
   re='"policyName"[[:space:]]*:[[:space:]]*"([^"]*)"'
@@ -248,4 +260,5 @@ for e in "${engines[@]}"; do
   echo "  $e → $policy"
 done
 
-echo "✓ lake ready: catalog $LK/catalog, warehouse $WAREHOUSE, domain warehouses ${domains[*]}, remote signing off; users ${engines[*]}"
+note= && [[ $SCOPE == all ]] || note=" (scope domains: their policies only, no user changed)"
+echo "✓ lake ready: catalog $LK/catalog, warehouse $WAREHOUSE, domain warehouses ${domains[*]}, remote signing off; users ${engines[*]}$note"

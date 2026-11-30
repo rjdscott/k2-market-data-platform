@@ -1147,6 +1147,9 @@ services:
       # Empty: the script reads the plan through the trino pointer. Deploy sets it to the
       # release being deployed, so a first deploy and a new warehouse read that release.
       K2_STORAGE_PLAN: ${K2_STORAGE_PLAN:-}
+      # all, or domains when deploy runs it for a release that adds a data domain: the warehouses
+      # and the policies alone, no engine user touched (init-lake.sh; scripts/deploy.py new_warehouses).
+      K2_LAKE_INIT_SCOPE: ${K2_LAKE_INIT_SCOPE:-all}
     entrypoint: ["/bin/bash", "/k2/releases/${K2_LAKE_INIT_RELEASE:-pointers/trino}/platform/docker/lake/init-lake.sh"]
     depends_on:
       minio:

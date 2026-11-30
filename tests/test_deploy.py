@@ -195,7 +195,7 @@ if rest[0] == "up":
     oneshot = svc in S.get("oneshots", [])
     S["containers"].append({"id": uuid.uuid4().hex, "service": svc, "created": f"{time.time_ns()}",
                             "image": S["images"][pinned[svc]["image"]], "status": "exited" if oneshot else "running"})
-    save(); log("up", svc, pinned[svc]["image"], E.get("K2_LAKE_INIT_RELEASE", "")); sys.exit(0)
+    save(); log("up", svc, pinned[svc]["image"], E.get("K2_LAKE_INIT_RELEASE", ""), E.get("K2_LAKE_INIT_SCOPE", "")); sys.exit(0)
 sys.exit(f"fake docker: no answer for {A}")
 '''
 
@@ -1118,6 +1118,105 @@ sys.exit(f"fake docker: no answer for {A}")
         assert "lake-init" not in p.oneshots and any(x.startswith(f"lake-init: {old.id} carries no {deploy.LAKE_INIT}") for x in p.skipped)
         world.log.unlink()
         assert world.deploy(old) == 0 and world.ups() == ["standin"]
+
+    # --- a release that adds a data domain (B1-N1) ------------------------------------
+
+    def domains(*extra: str) -> dict[str, bytes]:
+        """The good set's domains and each of `extra`, a domain with no product yet: one more warehouse each."""
+        more = "".join(f"  {d}:\n    owner: insight-team\n    kind: consumer-aligned\n    description: Made up, no product yet.\n"
+                       for d in extra)
+        return {"contracts/domains.yaml": (GOOD / "contracts/domains.yaml").read_bytes() + more.encode()}
+
+    def lake_inits(w: World) -> list[list[Any]]:
+        """Each lake-init run: [image, the release it ran from, its scope]."""
+        return [e[2:] for e in w.timeline() if e[:2] == ["up", "lake-init"]]
+
+    def test_a_release_adding_a_domain_runs_lake_init_per_domain_before_its_namespaces_and_once(world: World) -> None:
+        r1 = world.release()
+        world.live(r1)
+        r2 = world.release(over=domains("field-ops"))
+        assert deploy.warehouses(r2) - deploy.warehouses(r1) == {"field_ops"}
+        said: list[str] = []
+        world.ctx.say = said.append
+        assert world.deploy(r2) == 0
+        tl = world.timeline()
+        up = next(i for i, e in enumerate(tl) if e[:2] == ["up", "lake-init"])
+        assert tl[up][3:] == [r2.id, "domains"]  # the target's own script and plan, its per-domain part
+        assert up < next(i for i, e in enumerate(tl) if e[:2] == ["tools", "namespaces"]), "the warehouse before its namespaces"
+        assert lake_inits(world) == [[A, r2.id, "domains"]] and world.ups() == ["lake-init", "trino"]  # its catalogs: Trino restarts
+        assert any("lake-init at ddl, its per-domain part: the release adds warehouse(s) field_ops" in x for x in said)
+        assert any(x.strip() == "one-shots run: lake-init" for x in said)
+        world.log.unlink()
+        r3 = world.release(over=domains("field-ops") | policy(60))  # from r2, rules only: no warehouse new
+        assert world.deploy(r3) == 0 and lake_inits(world) == []
+
+    def test_no_new_warehouse_or_a_lake_init_running_whole_already_leaves_the_plan_as_it_was(world: World) -> None:
+        r1 = world.release()
+        p = deploy.make_plan(world.ctx, r1, [None])
+        assert deploy.new_warehouses(p) == [] and (p.oneshots, p.lake_init_scope) == (["lake-init"], "all")  # a first deploy
+        world.live(r1)
+        r2 = world.release(over=policy(60))
+        p = deploy.make_plan(world.ctx, r2, [r1])
+        assert deploy.new_warehouses(p) == [] and (p.oneshots, p.lake_init_scope) == ([], "all")
+        r3 = world.release(over=domains("field-ops") | policy(60), images={"lake-init": B})  # lake-init's image moves too: whole
+        p = deploy.make_plan(world.ctx, r3, [r1])
+        assert deploy.new_warehouses(p) == [] and (p.oneshots, p.lake_init_scope) == (["lake-init"], "all")
+        assert world.deploy(r3) == 0 and lake_inits(world) == [[B, r3.id, "all"]]
+
+    def test_a_kill_after_the_ddl_step_then_a_rerun_runs_the_per_domain_part_again_and_converges(
+            world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        r1 = world.release()
+        world.live(r1)
+        r2 = world.release(over=domains("field-ops"))
+        real = deploy.ddl
+
+        def killed(ctx: Any, p: Any) -> list[str]:
+            real(ctx, p)
+            raise KeyboardInterrupt  # SIGKILL right after the step's work: no record, no except Exception
+        monkeypatch.setattr(deploy, "ddl", killed)
+        with pytest.raises(KeyboardInterrupt):
+            world.deploy(r2)
+        monkeypatch.setattr(deploy, "ddl", real)
+        deploy.record(world.ctx, r2, r1.id, "swap", "ok", set())  # and a later attempt that got past the swap
+        assert world.deploy(r2) == 0
+        assert lake_inits(world) == [[A, r2.id, "domains"], [A, r2.id, "domains"]]  # planned again from r1: idempotent
+        assert os.readlink(world.root / "pointers/trino") == f"../{r2.id}"
+
+    def test_a_failed_new_domain_release_rolls_back_without_lake_init_and_the_live_one_verifies(
+            world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(deploy, "identity", lambda ctx: ["identity.sh: stood in"])
+        r1 = world.release()
+        world.live(r1)
+        r2 = world.release(over=domains("field-ops"))
+        assert world.deploy(r2, "verify-mismatch") == deploy.EXIT_FAILED
+        assert os.readlink(world.root / "pointers/trino") == f"../{r1.id}"
+        assert lake_inits(world) == [[A, r2.id, "domains"]]  # the forward run's alone: a rollback runs no one-shot
+        with deploy.lock(world.root):
+            assert deploy.verify_live(world.ctx) == 0  # the warehouse it made stays, and r1 names none of it
+        world.log.unlink()
+        assert world.deploy(r2) == 0 and lake_inits(world) == [[A, r2.id, "domains"]]  # again from r1: made or skipped
+
+    def test_a_release_adding_one_domain_and_dropping_another_is_refused_before_anything_moves(world: World) -> None:
+        r1 = world.release(over=domains("field-ops"))
+        world.live(r1)
+        r2 = world.release(over=domains("yard-ops"))
+        with pytest.raises(deploy.Refused, match="adds warehouse.s. yard_ops and drops field_ops"):
+            world.deploy(r2)
+        assert world.ups() == [] and records(world)[-1]["step"] == "preflight" and records(world)[-1]["outcome"] == "failed"
+        r3 = world.release(over=domains())  # the drop alone: no lake-init, the warehouse and its grants left as they are
+        assert world.deploy(r3) == 0 and lake_inits(world) == []
+
+    @pytest.mark.parametrize("shape", ["no service", "no script"])
+    def test_a_new_domain_without_a_lake_init_of_its_own_is_refused(world: World, shape: str) -> None:
+        r1 = world.release()
+        world.live(r1)
+        doc = compose_doc()
+        if shape == "no service":
+            del doc["services"]["lake-init"]
+        r2 = world.release(compose=doc, over=domains("field-ops"), lake_init=shape != "no script")
+        with pytest.raises(deploy.Refused, match="only lake-init makes"):
+            world.deploy(r2)
+        assert world.ups() == []
 
     def test_preflight_refuses_when_a_storage_key_the_live_suite_signs_with_is_not_in_the_environment(
             world: World, monkeypatch: pytest.MonkeyPatch) -> None:
