@@ -1361,3 +1361,101 @@ The key is the identity's five columns. An event that does not validate against 
 `svc.catalog` alone SELECT on the reader view; everyone else, `svc.platform` included, is denied
 it, its base, bronze and the landing. Dataset names here may be base names (`<fence>__base`), which
 is why the product is platform-only and the route serves none of them.
+
+## REST complete, 2026-11-30 (phases 006 and 007, step I-5)
+
+Frozen for W3-1 to W3-6c and W4-12b, from plan 007, R2 and the breakdown's defaults; `as_of`'s
+slots are I-9's, below. `services/k2-api/openapi.yaml` moved with this section (the cursor,
+`as_of`, `asOf`, the three headers, 410 `retired`, `snapshot_moved`), and
+`tests/test_frozen_interfaces.py` holds it. Until each step builds its part, k2-api answers as
+phase 003 left it (`services/k2-api/k2api/app.py:330-333`, `:435-436`).
+
+**The state headers** (W3-1), read from the release's catalog document (`status`, `lifecycleChange`;
+`platform/k2gen/k2gen/emit/catalog.py:154-155`), the breakdown's reading of plan 007's "lifecycle
+table":
+
+| Header | On | Value |
+|---|---|---|
+| `K2-Product-State` | every answer of the product, contract, data and lineage routes, a 410 included | `active`, `paused`, `deprecated` or `retired` |
+| `Deprecation` | a `deprecated` product's answers | `@<seconds since the epoch>` of `lifecycleChange.since` at 00:00:00 UTC (RFC 9745) |
+| `Sunset` | a `deprecated` product whose `lifecycleChange` has `sunset` | that day at 00:00:00 GMT as an HTTP-date, `Sun, 01 Aug 2027 00:00:00 GMT` (RFC 8594) |
+
+**410 `retired`** on those four routes while the product is `retired` in the release, body
+`{"error": "retired", "message": "<product id> is retired since <since>"}`; 404 `not_found` once its
+documents leave the release.
+
+**The keyset cursor** (W3-2a, W3-2b). Offered on an output whose declared key (`primary_key`,
+`app.py:216-221`) is not empty, has every column `required` in the catalog document, and holds only
+types an equality filter takes (`FILTERABLE`, `app.py:39-40`); any other output keeps 422
+`result_too_large` over `limit` (a null in a key would be skipped by the predicate, and a type the
+filter cannot bind cannot be one). The page is ordered by the key ascending, as today
+(`app.py:409-413`), and read `limit + 1` rows deep: `next` is null when at most `limit` rows came
+back, else the cursor of the page's last row, the extra row dropped. The key columns are read even
+when `fields` leaves them out, and returned only as `fields` asks.
+
+`next` is base64url without padding of the compact JSON
+`{"v": 1, "snapshot": "<decimal>", "slot": <0 to 7> | null, "asOf": "<YYYY-MM-DD>" | null, "key": [<value>, ...]}`:
+the tested snapshot (or the slot's) the page was read at, the slot and day with `as_of`, and the
+last row's key values in key order, each as that row's JSON holds it. The next page's request
+carries `cursor` and the first page's `fields`, `limit`, `filter.*` and `as_of`. It is refused 400
+`bad_cursor` when it does not decode, `v` is not 1, `key` does not hold one value per key column of
+the column's type (`typed`, `app.py:287-318`), its `asOf` is not the request's `as_of` (both absent,
+or equal), or the output offers no cursor. The next page adds, ANDed with the filters, the expanded
+lexicographic predicate over key `(k1, ..., kn)` and values `(v1, ..., vn)`:
+`(k1 > ?) OR (k1 = ? AND k2 > ?) OR ... OR (k1 = ? AND ... AND kn > ?)`, every value bound, never
+spliced. Before it reads, the tested ref (or the slot tag) is read from `$refs` as today: a snapshot
+other than the cursor's is 422 `snapshot_moved`, and a client walks again from the first page
+(a view cannot be read at an older snapshot, ADR-061). A walk with no publish across it repeats and
+skips no row (W3-2b, W3-6b).
+
+**`as_of`** (W3-3a, W3-3b). `as_of=<YYYY-MM-DD>`, a UTC day. Not a real day: 400 `bad_as_of`. Then,
+with `today` k2-api's UTC date at the request:
+
+1. the output's tested ref is `main` (a connector or platform table): 422 `as_of_unavailable`;
+2. the day is before `today - 7` or after `today - 1`: 422 `as_of_unavailable`;
+3. the base's `$refs` (`views.json`, as `tested_snapshot` reads them, `app.py:357-376`) as svc.api:
+   of the markers `asof_<i>_<yyyymmdd>` (I-9) dated at or before the day, the newest; none, or one
+   dated before `today - 8`, or the slot tag `asof_<i>` absent or on another snapshot than the
+   marker: 422 `as_of_unavailable`. (A marker older than `today - 8` may stand where a later day's
+   publish was overwritten, so it is never trusted; one at `today - 8` or later cannot be.)
+4. the slot view `<relation>__asof_<i>` is read as the caller, probed first as the reader view is
+   (`app.py:415-423`), the slot tag read before and after as the tested ref is, so a slot moved
+   under the read is read again once, then 503 `snapshot_moving`;
+5. the page's `snapshot` is the slot's, and it gains `asOf: {"requested": "<the day>", "published":
+   "<the marker's day>"}`; without `as_of` the key is absent.
+
+A slot moves only in a publish's tag commit, so a day's answer never shows a build that failed its
+tests (W3-6c). k2-api computes the names (`asof_<i>`, the marker, `__asof_<i>`) with I-9's rules
+itself: its image holds no k2gen (`services/k2-api/Dockerfile:21-23`).
+
+**A key's revocation alone** (W3-4a). `make api-key-revoke PRINCIPAL=<id>` (in `mk/api.mk`, new),
+`principal-secret.py api-key --revoke --principal <id>`: under `api/keys.json`'s flock it removes
+every hash that maps to the principal, and removes `api-keys/<id>.key` if it is there; the password,
+its line in `trino/password.db` and the principal's other files are untouched. Exit 0 with
+`principal-secret: <id>: revoked <n> key(s)` on stderr; exit 1, nothing changed, when the principal
+has no key and no key file. `make api-key PRINCIPAL=<id> ROTATE=1` (`mk/principals.mk:15-17`) stays
+the rotation.
+
+**The key record (R2)** (W3-4b), `<releases root>/key-log.jsonl` (`${K2_RELEASES:-$HOME/k2-releases}`,
+on the host, as deploy appends `deploy-log.jsonl`, `scripts/deploy.py:268-279`), one JSON line per
+change, keys sorted, fields exactly:
+
+| Field | Type | Value |
+|---|---|---|
+| `at` | string | UTC, `YYYY-MM-DDTHH:MM:SS.ffffffZ`, when the change was written |
+| `principal` | string | the principal id |
+| `kind` | string | `api-key` or `password` |
+| `action` | string | `issue` (none before), `rotate` (`ROTATE=1` over one), `revoke` (`api-key --revoke`), `remove` (`make principal-remove`, one line per kind it removed) |
+| `operator` | string | the host user, `getpass.getuser()`, as deploy records it (`scripts/deploy.py:215`) |
+| `toFile` | boolean | issue, rotate: `TO_FILE=1` given; revoke, remove: a file of that kind was removed |
+
+Never a key, a password or a hash of either, nor a file's content; no schema file (the breakdown's
+default), the test holds the fields. The order, inside the secret file's flock: the secret change is
+written; the line is appended under an exclusive flock on `key-log.jsonl` and fsynced; if the append
+fails, the secret file is written back to what it held and the command exits 1, `secret change
+refused: the key record could not be written`, so no change goes unrecorded.
+
+**The rotation bound (R2)**: 10 s from `make api-key ... ROTATE=1`'s exit to the old key's 401 and
+the new key's 200, and from `make api-key-revoke`'s exit to the key's 401. k2-api stats
+`keys.json` on every authenticated request (`services/k2-api/k2api/keys.py:27-49`); the bound is the
+file share's lag. `scripts/verify/key-rotation.sh` (W3-5a) polls every 0.25 s and prints each delay.

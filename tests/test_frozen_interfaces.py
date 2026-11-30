@@ -113,15 +113,21 @@ def test_the_catalog_lineage_closures_are_all_or_none_and_typed():
                                       "with up alone": False, "with an edge of no kind": False}
 
 
-def test_as_of_is_declared_only_to_be_refused():
-    # Not offered until the owner decides in phase 007: a client sending it gets 422
-    # as_of_unavailable, never the current rows as if it had been honoured.
+def test_as_of_is_a_day_slot_or_refused_and_a_moved_walk_is_refused():
+    # I-5, I-9 (phase 007): as_of is a past UTC day read through its slot view, else 422
+    # as_of_unavailable, never the current rows as if it had been honoured; a cursor across a
+    # publish is 422 snapshot_moved.
     doc = yaml.safe_load(OPENAPI.read_text())
     data = doc["paths"]["/v1/data/{domain}/{product}/{table}"]["get"]
-    assert "as_of" in {p["name"] for p in data["parameters"]}
+    as_of = next(p for p in data["parameters"] if p["name"] == "as_of")
+    assert as_of["schema"]["pattern"] == "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" and "as_of_unavailable" in as_of["description"]
     assert data["responses"]["422"] == {"$ref": "#/components/responses/Unprocessable"}
     answer = doc["components"]["responses"]["Unprocessable"]["content"]["application/json"]["schema"]
-    assert answer["allOf"][1]["properties"]["error"] == {"enum": ["as_of_unavailable", "result_too_large"]}
+    assert answer["allOf"][1]["properties"]["error"] == {"enum": ["as_of_unavailable", "result_too_large", "snapshot_moved"]}
+    page = doc["components"]["schemas"]["DataPage"]
+    assert page["required"] == ["release", "snapshot", "rows", "next"]  # asOf is there only with as_of
+    assert page["properties"]["asOf"]["required"] == ["requested", "published"]
+    assert "retired" in doc["components"]["responses"]["Gone"]["description"]
     assert "__base" not in OPENAPI.read_text()  # readers' names only (A11)
 
 

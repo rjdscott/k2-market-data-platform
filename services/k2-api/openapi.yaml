@@ -19,10 +19,10 @@ info:
     of this document.
     Phase 003 builds every route here without cursors: a data request matching more rows than
     `limit` is refused with 422 `result_too_large`, so `next` is null exactly when no row
-    follows. Phase 007 adds cursors (a truncated page then carries a non-null `next`), the
-    product state headers and 410. `as_of` is not offered: the owner decides it in phase 007,
-    and until then any value is refused with 422 `as_of_unavailable`, so a client never
-    silently gets the current rows instead.
+    follows. Phase 007 (docs/development/phase-001-interfaces.md, I-5 and I-9) adds cursors (a
+    truncated page then carries a non-null `next`), the product state headers, 410 `retired`
+    and `as_of`: a past UTC day of the last seven, read through that day's guarded slot view,
+    never the current rows instead; any other `as_of` is 422 `as_of_unavailable`.
 servers:
   - url: http://127.0.0.1:8095
 security: []
@@ -155,12 +155,22 @@ paths:
           schema: {type: integer, minimum: 1, maximum: 10000, default: 10000}
         - name: cursor
           in: query
-          description: The `next` of a previous page (phase 007)
+          description: |
+            The `next` of the previous page, sent with that page's other parameters unchanged
+            (phase 007). Opaque. A cursor that does not decode, names another `as_of`, or is sent
+            for an output that offers none is 400 `bad_cursor`; one whose snapshot is no longer
+            the tested one (a publish since the walk began) is 422 `snapshot_moved`, and the walk
+            starts again from the first page.
           schema: {type: string}
         - name: as_of
           in: query
-          description: Not offered (owner decision in phase 007); any value is refused with 422 as_of_unavailable
-          schema: {type: string}
+          description: |
+            A UTC day, YYYY-MM-DD, from seven days before today to yesterday (phase 007): the rows
+            as the newest publish at or before that day's end left them, read through the
+            output's day slot view as the caller. Not a real day is 400 `bad_as_of`; outside the
+            window, before the output's slots hold that day, or on an output whose tested ref is
+            `main` is 422 `as_of_unavailable`.
+          schema: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
       responses:
         "200":
           description: One page of rows
@@ -231,13 +241,13 @@ components:
       schema: {type: string, pattern: "^[a-z][a-z0-9_]*$"}
   headers:
     ProductState:
-      description: The product's lifecycle state in the release (phase 007)
+      description: The product's lifecycle state in the release's catalog document (phase 007), on every answer of the product, contract, data and lineage routes, a 410 included
       schema: {type: string, enum: [active, paused, deprecated, retired]}
     Deprecation:
-      description: Set once the product is deprecated (RFC 9745; phase 007)
+      description: "On a deprecated product only: `@<seconds since the epoch>` of lifecycleChange.since at 00:00:00 UTC (RFC 9745's Date; phase 007)"
       schema: {type: string}
     Sunset:
-      description: When a deprecated product retires (RFC 8594; phase 007)
+      description: "On a deprecated product whose lifecycleChange states a sunset: that day at 00:00:00 GMT as an HTTP-date, `Sun, 01 Aug 2027 00:00:00 GMT` (RFC 8594; phase 007)"
       schema: {type: string}
   schemas:
     Release:
@@ -280,13 +290,20 @@ components:
       type: object
       required: [release, snapshot, rows, next]
       properties:
+        asOf:
+          description: "With as_of: the day asked for and the UTC day of the publish read (phase 007); absent without as_of"
+          type: object
+          required: [requested, published]
+          properties:
+            requested: {type: string, format: date}
+            published: {type: string, format: date}
         release: {type: string}
         snapshot: {type: string, pattern: "^-?[0-9]+$", description: "The tested snapshot id the rows were read at, as a decimal string: an Iceberg id is 64 bits, more than a JavaScript number holds exactly"}
         rows:
           type: array
           items: {type: object}
         next:
-          description: The cursor of the next page; null exactly when no row follows this page, never null on a truncated one (until phase 007 no page is truncated, see result_too_large)
+          description: The cursor of the next page; null exactly when no row follows this page, never null on a truncated one. An output whose key is not declared, not required on every column, or holds a column no filter takes offers no cursor, and answers result_too_large instead
           type: [string, "null"]
     Lineage:
       description: |
@@ -358,16 +375,16 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
     Gone:
-      description: The product is retired (phase 007)
+      description: "retired: the product is retired in the release (phase 007); once it leaves the release, 404"
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
     Unprocessable:
-      description: "as_of_unavailable: `as_of` was given, and it is not offered (owner decision in phase 007); result_too_large: more rows match than `limit` (phase 003, until cursors in phase 007)"
+      description: "as_of_unavailable: no day slot answers `as_of` (outside the window, not yet held, or a main-ref output); result_too_large: more rows match than `limit` on an output that offers no cursor; snapshot_moved: a cursor's snapshot is no longer the tested one (phase 007)"
       content:
         application/json:
           schema:
             allOf:
               - $ref: "#/components/schemas/Error"
               - properties:
-                  error: {enum: [as_of_unavailable, result_too_large]}
+                  error: {enum: [as_of_unavailable, result_too_large, snapshot_moved]}
