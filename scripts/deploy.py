@@ -2075,6 +2075,55 @@ def build_images(ctx: Ctx, tree: Path, compose_doc: dict[str, Any]) -> dict[str,
     return refs
 
 
+# make release's three one-shots (B1-C3; I-4, docs/development/phase-001-interfaces.md, "Lineage"): the tag's
+# tools image writes the set's dbt project, the tag's dbt-runner image parses it into dbt's manifest, and tools
+# compiles the set with the manifest's model edges. Each has no network, runs as the host user and hands the next
+# its output on stdin, so the git directory (read-only) and, last, the releases root are all that is mounted:
+# Docker Desktop shares the home directory, not /tmp, and no service but tools writes the root (ADR-058 part 2).
+# Only `k2gen release` without --dbt-manifest (scripts/verify/ci-validate.sh, spine-e2e's offline release
+# stage) compiles a catalog that says modelEdges notCompiled; every release make release seals passed it.
+DBT_TREE = 'k2gen docset --tag "$1" --repo /repo.git --out /tmp/set >&2 && k2gen dbt-tree --set /tmp/set --out /tmp/dbt >&2 && tar -C /tmp/dbt -cf - .'
+DBT_PARSE = ("mkdir /tmp/dbt && tar -x -C /tmp/dbt && dbt parse --project-dir /tmp/dbt --profiles-dir /opt/k2/dbt "
+             "--target-path /tmp/target --log-path /tmp/logs --no-partial-parse >&2 && cat /tmp/target/manifest.json")
+COMPILE = ('printf %s "$K2_IMAGES" > /tmp/images.json && cat > /tmp/manifest.json && '
+           'k2gen docset --tag "$1" --repo /repo.git --out /tmp/set && k2gen release --set /tmp/set --previous "$2" '
+           '--images /tmp/images.json --out /k2/releases --dbt-manifest /tmp/manifest.json')
+# dbt parse renders dbt/profiles.yml, which names a host and a password, and connects to nothing: `k2-dbt docs`'s
+# placeholders (docker/dbt-runner/k2_dbt.py docs_env), a host that never resolves, and its confinement (sites).
+PARSE_FLAGS = ("--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "--cap-drop", "ALL", "--security-opt",
+               "no-new-privileges:true", "--pids-limit", "256", "--cpus", "0.5", "--memory", "768m",
+               "-e", "K2_TRINO_HOST=trino.invalid", "-e", "DBT_ENV_SECRET_K2_TRINO_PASSWORD=unused",
+               "-e", "DBT_SEND_ANONYMOUS_USAGE_STATS=false", "-e", "DBT_USE_COLORS=false", "-e", "LANG=C.UTF-8")
+
+
+def compile_step(image: str, script: str, *args: str, flags: tuple[str, ...] = (), data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+    """One of make release's one-shots: `script` run by sh in `image` with `args`, `data` on its stdin."""
+    return subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
+                           *flags, image, "sh", "-c", script, "sh", *args], input=data, capture_output=True)
+
+
+def step_tail(done: subprocess.CompletedProcess[bytes], n: int = 6) -> str:
+    return " | ".join(done.stderr.decode(errors="replace").strip().splitlines()[-n:])
+
+
+def dbt_manifest(tag: str, refs: dict[str, str], repo: tuple[str, ...]) -> bytes:
+    """dbt's manifest of the tag's dbt project, parsed in the tag's dbt-runner image (built from the tag's tree by
+    build_images, as every local image is, or named by IMAGES=), which mounts nothing; any failure refuses."""
+    tree = compile_step(refs["tools"], DBT_TREE, tag, flags=repo)
+    if tree.returncode:
+        raise Refused(f"{tag}: the tools image could not write its dbt project (k2gen docset, dbt-tree): {step_tail(tree)}")
+    parsed = compile_step(refs["dbt-runner"], DBT_PARSE, flags=PARSE_FLAGS, data=tree.stdout)
+    if parsed.returncode:
+        raise Refused(f"{tag}: dbt parse in {refs['dbt-runner']} exited {parsed.returncode}: {step_tail(parsed)}; nothing compiled")
+    try:
+        manifest = json.loads(parsed.stdout)
+    except ValueError:
+        manifest = None
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("parent_map"), dict):
+        raise Refused(f"{tag}: dbt parse in {refs['dbt-runner']} gave no manifest with a parent_map; nothing compiled")
+    return parsed.stdout
+
+
 def compile_release(ctx: Ctx, tag: str, images: Path | None) -> str:
     if run("git", "-C", str(ctx.home), "cat-file", "-t", f"refs/tags/{tag}", check=False).stdout.strip() != "tag":
         raise Refused(f"{tag}: not an annotated tag in {ctx.home}")
@@ -2088,22 +2137,24 @@ def compile_release(ctx: Ctx, tag: str, images: Path | None) -> str:
     refs = json.loads(images.read_text()) if images else build_images(ctx, tree, doc)
     if "tools" not in refs:
         raise Refused("the tag's compose has no tools service, which compiles and deploys a release")
+    if "dbt-runner" not in refs:
+        raise Refused("the tag's compose has no dbt-runner service" + (f" (or {images} names none)" if images else "")
+                      + ", whose image parses the release's dbt project for the catalog's model edges (I-4)")
     good, _ = resolve(ctx)
     gitdir = Path(run("git", "-C", str(ctx.home), "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
+    repo = ("-v", f"{gitdir}:/repo.git:ro")
+    manifest = dbt_manifest(tag, refs, repo)
     ctx.root.mkdir(parents=True, exist_ok=True)  # created once, here, by the host user: never by docker as root
-    # Only the git directory and the root are mounted: Docker Desktop shares the home directory, not /tmp.
-    out = run("docker", "run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
-              "-v", f"{gitdir}:/repo.git:ro", "-v", f"{ctx.root}:{model.RELEASES_MOUNT}",
-              "-e", f"K2_IMAGES={json.dumps(refs)}", refs["tools"], "sh", "-c",
-              'printf %s "$K2_IMAGES" > /tmp/images.json && k2gen docset --tag "$1" --repo /repo.git --out /tmp/set && '
-              'k2gen release --set /tmp/set --previous "$2" --images /tmp/images.json --out /k2/releases',
-              "sh", tag, f"{model.RELEASES_MOUNT}/{good.id}" if good else "none", check=False)
-    if out.returncode:  # the checks library's findings come first on stderr: name them, not the traceback
-        found = [x for x in out.stderr.splitlines() if x.startswith(("error ", "warning "))]
-        raise Refused(f"{tag} does not compile: " + ("; ".join(found) or tail(out, 6)))
-    for line in out.stderr.strip().splitlines():
+    done = compile_step(refs["tools"], COMPILE, tag, f"{model.RELEASES_MOUNT}/{good.id}" if good else "none",
+                        flags=(*repo, "-v", f"{ctx.root}:{model.RELEASES_MOUNT}", "-e", f"K2_IMAGES={json.dumps(refs)}"),
+                        data=manifest)
+    stderr = done.stderr.decode(errors="replace")
+    if done.returncode:  # the checks library's findings come first on stderr: name them, not the traceback
+        found = [x for x in stderr.splitlines() if x.startswith(("error ", "warning "))]
+        raise Refused(f"{tag} does not compile: " + ("; ".join(found) or step_tail(done)))
+    for line in stderr.strip().splitlines():
         ctx.say(f"  {line}")
-    rid = out.stdout.strip().splitlines()[-1]
+    rid = done.stdout.decode().strip().splitlines()[-1]
     # Docker Desktop keeps a chmod made in a container in its own metadata, so the host still sees the
     # tree writable: seal it here as well, the compiler's way, then check it as a deploy will.
     k2release._seal(ctx.root / rid)

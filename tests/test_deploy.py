@@ -16,6 +16,7 @@ scripts/verify/deploy_rehearsal.py (`make deploy-rehearsal`).
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import http.server
 import importlib.util
@@ -120,6 +121,26 @@ if A[:2] == ["image", "inspect"]:
     print(S["images"][ref]); sys.exit(0)
 if A[0] == "pull":
     S["images"][A[-1]] = "sha256:" + A[-1][-64:]; save(); log("pull", A[-1]); sys.exit(0)
+if A[0] == "run" and "-c" in A:  # make release's one-shots (compile_step): sh here, each container path its host one
+    import glob, io, re, tarfile, tempfile
+    i = A.index("-c")
+    image, flags, script, args = A[i - 2], A[1:i - 2], A[i + 1], A[i + 3:]
+    log("run", image, *flags)
+    tmp = tempfile.mkdtemp(dir=E["FAKE_TMP"])
+    paths = {v.split(":")[1]: v.split(":")[0] for j, v in enumerate(flags) if flags[j - 1] == "-v"} | {"/tmp/": tmp + "/"}
+    mapped = lambda s: re.sub("|".join(map(re.escape, paths)), lambda m: paths[m[0]], s)
+    data = sys.stdin.buffer.read()
+    if image.startswith("dbt-runner"):  # dbt parse: each model file a node (raw_code its text stripped), the state's parent map
+        if S.get("parse_rc"):
+            sys.stderr.write("Compilation Error in model x\n"); sys.exit(S["parse_rc"])
+        tarfile.open(fileobj=io.BytesIO(data)).extractall(tmp + "/dbt", filter="data")
+        nodes = {"model.k2." + os.path.basename(p)[:-4]: {"resource_type": "model", "raw_code": open(p).read().strip()}
+                 for p in glob.glob(tmp + "/dbt/models/**/*.sql", recursive=True)}
+        sys.stdout.write(S["parse_out"] if "parse_out" in S else json.dumps({"nodes": nodes, "parent_map": S.get("parents", {})}))
+        sys.exit(0)
+    env = {**E, **dict(v.split("=", 1) for j, v in enumerate(flags) if flags[j - 1] == "-e")}
+    out = subprocess.run(["sh", "-c", mapped(script), "sh", *map(mapped, args)], input=data, capture_output=True, env=env)
+    sys.stdout.buffer.write(out.stdout); sys.stderr.buffer.write(out.stderr); sys.exit(out.returncode)
 if A[0] == "run":  # the dbt docs one-shot, by plain docker run
     log("run", *A[1:]); sys.exit(S.get("run_rc", 0))
 if A[0] == "kill":
@@ -1645,3 +1666,102 @@ sys.exit(f"fake docker: no answer for {A}")
         monkeypatch.setattr(deploy, "drift", lambda ctx, rel: {"exit": 1, "doc": {"differences": [plant], "pending": ["p"]}, "text": skips})
         _, wrong = deploy.s20_checks(None, None)  # type: ignore[arg-type]
         assert len(wrong) == 1 and plant in wrong[0], wrong
+
+    # --- make release: the dbt manifest's model edges (B1-C3) -------------------------------
+
+    DBT = "dbt-runner:" + "4" * 12
+    TAG = "v0.0.1-c3.1"
+    GOLD_NODE, SILVER_NODE = "model.k2.daily_load__gold_daily_load", "model.k2.station_readings__silver_readings"
+
+    def tagged(world: World, monkeypatch: pytest.MonkeyPatch, dbt_runner: bool = True) -> Any:
+        """A repository holding the good set and a compose file at an annotated tag, and the ctx make release
+        runs with; k2gen on PATH, as in the tools image (the fake docker runs each one-shot's sh here)."""
+        repo = world.tmp / "repo"
+        shutil.copytree(GOOD, repo)
+        doc = compose_doc()
+        if dbt_runner:
+            doc["services"]["dbt-runner"] = {"build": {"context": ".", "dockerfile": "docker/dbt-runner/Dockerfile"},
+                                             "image": "dbt-runner:local", "profiles": ["build"], "restart": "no"}
+        (repo / "docker-compose.yml").write_text(yaml.safe_dump(doc))
+        git = ["git", "-C", str(repo), "-c", "user.name=Example Owner", "-c", "user.email=owner@example.org"]
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        for argv in (["add", "-A"], ["commit", "-q", "-m", "a release"], ["tag", "-a", TAG, "-m", "a release"]):
+            subprocess.run([*git, *argv], check=True)
+        (world.tmp / "bin/k2gen").write_text(  # K2_OLD_K2GEN: a tag's k2gen from before dbt-tree
+            '#!/bin/sh\n[ "$1" = dbt-tree ] && [ -n "$K2_OLD_K2GEN" ] && { echo "k2gen: error: invalid choice: dbt-tree" >&2; exit 2; }\n'
+            f'exec "{sys.executable}" -m k2gen.cli "$@"\n')
+        (world.tmp / "bin/k2gen").chmod(0o755)
+        monkeypatch.setenv("FAKE_TMP", str(world.tmp))
+        (world.tmp / "ctx").mkdir()
+        return dataclasses.replace(world.ctx, home=repo, tmp=world.tmp / "ctx")
+
+    def images_file(world: World, **more: str) -> Path:
+        path = world.tmp / "images.json"
+        path.write_text(json.dumps({"trino": TRINO, "standin": A, "lakekeeper": LK, "lake-init": A, "tools": TOOLS} | more))
+        return path
+
+    def runs(world: World) -> list[list[str]]:
+        return [e[1:] for e in world.timeline() if e[0] == "run"]
+
+    @pytest.mark.parametrize("given", [True, False], ids=["IMAGES=", "built from the tag"])
+    def test_make_release_parses_the_tags_dbt_project_in_its_dbt_runner_image_and_seals_its_model_edges(
+            world: World, monkeypatch: pytest.MonkeyPatch, given: bool) -> None:
+        ctx = tagged(world, monkeypatch)
+        world.write(world.read() | {"parents": {GOLD_NODE: [SILVER_NODE, "source.k2.station_readings.silver_readings"]}})
+        refs = json.loads(images_file(world, **{"dbt-runner": DBT}).read_text())
+        built: list[str] = []
+        monkeypatch.setattr(deploy, "build_images", lambda ctx, tree, doc: built.append(doc["services"]["dbt-runner"]["build"]["dockerfile"]) or refs)
+        rid = deploy.compile_release(ctx, TAG, images_file(world, **{"dbt-runner": DBT}) if given else None)
+        assert built == ([] if given else ["docker/dbt-runner/Dockerfile"])  # without IMAGES=, the tag's own tree builds it
+        (tree, parse, compile_) = runs(world)
+        assert [tree[0], parse[0], compile_[0]] == [TOOLS, DBT, TOOLS]
+        for flags in (tree, parse, compile_):
+            assert [flags[j + 1] for j, f in enumerate(flags) if f == "--network"] == ["none"] and "--user" in flags
+        assert "-v" not in parse and {"--read-only", "--cap-drop", "K2_TRINO_HOST=trino.invalid"} <= set(parse)  # it mounts nothing
+        assert [v for j, v in enumerate(tree) if tree[j - 1] == "-v"] == [f"{ctx.home / '.git'}:/repo.git:ro"]  # no releases root
+        assert f"{world.root}:{model.RELEASES_MOUNT}" in compile_
+        rel = deploy.open_release(ctx, rid)
+        pages = [json.loads((rel.root / p).read_text()) for p in rel.manifest.files if p.startswith("compiled/catalog/products/")]
+        assert len(pages) == 2 and all(page["lineage"]["modelEdges"] == "compiled" for page in pages)
+        assert {"from": "sensor-net.station-readings.silver_readings", "to": "ops-insight.daily-load.gold_daily_load",
+                "kind": "model"} in next(pg for pg in pages if pg["id"] == "ops-insight.daily-load")["lineage"]["up"]["edges"]
+        assert sorted(x.name for x in world.root.iterdir()) == [rid]  # nothing else under the root: no scratch, no manifest
+        assert rel.manifest.images["dbt-runner"] == DBT
+
+    @pytest.mark.parametrize(("state", "says", "parsed"), [
+        ({"parse_rc": 1}, f"dbt parse in {DBT} exited 1: Compilation Error in model x; nothing compiled", True),
+        ({"parse_out": ""}, f"dbt parse in {DBT} gave no manifest with a parent_map", True),
+        ({"parse_out": json.dumps({"nodes": {}})}, "gave no manifest with a parent_map", True),
+        ({"parse_out": json.dumps({"nodes": {}, "parent_map": {}})}, "its models are not this set's dbt tables", True),
+        ({"old_k2gen": True}, "the tools image could not write its dbt project (k2gen docset, dbt-tree): k2gen: error: invalid choice", False),
+    ], ids=["parse fails", "no manifest", "no parent map", "another tree's manifest", "a tag's k2gen before dbt-tree"])
+    def test_make_release_without_the_manifest_refuses_and_seals_nothing(world: World, monkeypatch: pytest.MonkeyPatch,
+                                                                         state: dict[str, Any], says: str, parsed: bool) -> None:
+        ctx = tagged(world, monkeypatch)
+        if state.pop("old_k2gen", False):
+            monkeypatch.setenv("K2_OLD_K2GEN", "1")
+        world.write(world.read() | state)
+        with pytest.raises(deploy.Refused, match=re.escape(says)):
+            deploy.compile_release(ctx, TAG, images_file(world, **{"dbt-runner": DBT}))
+        assert [r[0] for r in runs(world)] == ([TOOLS, DBT] + ([TOOLS] if "its models" in says else []) if parsed else [TOOLS])
+        assert not world.root.exists() or [x.name for x in world.root.iterdir()] == []
+
+    def test_make_release_refuses_a_tag_or_images_naming_no_dbt_runner_before_any_one_shot(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        ctx = tagged(world, monkeypatch, dbt_runner=False)
+        with pytest.raises(deploy.Refused, match="the tag's compose has no dbt-runner service .* names none"):
+            deploy.compile_release(ctx, TAG, images_file(world))
+        monkeypatch.setattr(deploy, "build_images", lambda ctx, tree, doc: json.loads(images_file(world).read_text()))
+        (world.tmp / "ctx2").mkdir()
+        with pytest.raises(deploy.Refused, match="the tag's compose has no dbt-runner service, whose image parses"):
+            deploy.compile_release(dataclasses.replace(ctx, tmp=world.tmp / "ctx2"), TAG, None)
+        assert runs(world) == []
+
+    def test_the_dbt_runner_image_is_built_from_the_tags_tree_its_base_pinned() -> None:
+        """ADR-058 part 1 for the image that parses: a local build of compose's, so build_images builds it from
+        the tag's tree, and its Dockerfile's every base and copied image by digest."""
+        doc = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["dbt-runner"]
+        assert doc["build"] == {"context": ".", "dockerfile": "docker/dbt-runner/Dockerfile"} and deploy.LOCAL.match(doc["image"].split(":")[0])
+        dockerfile = (ROOT / "docker/dbt-runner/Dockerfile").read_text()
+        pulled = [x for x in dockerfile.splitlines() if x.startswith("FROM") or (x.startswith("COPY --from=") and ":" in x.split()[1])]
+        assert len(pulled) == 3 and all("@sha256:" in x for x in pulled)  # COPY --from=venv is its own stage
+        assert "COPY dbt/profiles.yml /opt/k2/dbt/profiles.yml" in dockerfile  # the --profiles-dir DBT_PARSE names
