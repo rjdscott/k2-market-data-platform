@@ -31,6 +31,7 @@ names, today beside the target.
 | 22 | [Access and identity](22-access-and-identity.md) | who can see what and why it holds: passwords over TLS, default-deny rules, named policies, the reader view over the tested tag, the catalog fence, storage keys per engine, the REST API k2-api, the catalog site, known limits |
 | 23 | [What runs, and crypto as products](23-crypto-as-products.md) | The five Kraken and derived products and how they chain, where each engine and key acts, what each reader role sees, `complete`, `partial` and `degraded`, holds |
 | 25 | [Joins across domains](25-joins-across-domains.md) | `candles-eur` and `fx-crosses`, the two times a join to history is as of (`k2_as_of`), what a contract declares and k2gen checks, inheritance of access policy, what a reader sees, an absent input |
+| 26 | [Metadata: usage, lineage, lifecycle and past days](26-metadata-usage-and-lineage.md) | who queried what (Trino's event listener, `governance.query-usage`) and the privacy note, lineage compiled per release and emitted per run (OpenLineage, `/v1/lineage`), retirement and state headers, retention as code, `as_of` by day slots, the REST cursor, the catalog site's search, key revocation, `make demo`, known limits |
 | A1 | [Technology stack](A1-technology-stack.md) | versions and the ADR behind each |
 
 Decisions live in [`../adr/`](../adr/README.md), and the labels and terms they use

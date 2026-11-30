@@ -9,14 +9,15 @@
 
 A market data platform for quantitative research. Three crypto exchanges are captured
 verbatim over public WebSocket feeds into Redpanda. The Iceberg lakehouse (Lakekeeper, MinIO,
-Spark, Airflow, with Trino for SQL over it) is filled by products: since phase `004` of the plan
-below, live as the release candidate `v3.0.0-alpha.6-rc.1`, Kraken's trades land from Redpanda
-every five minutes into `kraken-trades`, beside Kraken's instrument list, a security master, and
-`canonical-trades` and `candles` derived from them; Binance and Coinbase reach Redpanda only. The
-first products, ISO 4217 currencies, TARGET calendars and the ECB's daily euro reference rates,
-run beside them. Each product is landed, audited, built by dbt, listed in a catalog site and served
-through SQL and a read-only REST API to the principals granted it (none yet on Kraken's: their grants
-are empty until the venue's terms are recorded). The ClickHouse hot tier is paused while the
+Spark, Airflow, with Trino for SQL over it) is filled by products, live as the release candidate
+`v3.0.0-alpha.8-rc.3` of the plan below: Kraken's trades land from Redpanda every five minutes into
+`kraken-trades`, beside Kraken's instrument list, a security master, and `canonical-trades`, `candles`
+and euro-valued `candles-eur` derived from them; Binance and Coinbase reach Redpanda only. ISO 4217
+currencies, TARGET calendars, the ECB's daily euro reference rates and their `fx-crosses` run beside
+them, and the platform records its own use: who queried which product, and what each run read and
+wrote. Each product is landed, audited, built by dbt, listed in a searchable catalog site with its
+lineage and served through SQL and a read-only REST API to the principals granted it (none yet on
+Kraken's: their grants are empty until the venue's terms are recorded). The ClickHouse hot tier is paused while the
 platform is built ([ADR-057](./docs/adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)).
 One host, inside a 25 CPU / 48 GiB ceiling. Not a trading path.
 
@@ -68,7 +69,7 @@ runs today**. Each phase of the plan updates them in the pull request that makes
 | Complete | One Rust process per venue holds a single socket carrying trades and L2 book, stamps `recv_ts_ns` before parsing, verifies Kraken's CRC32 on every update, tracks each venue's sequence numbers, and publishes every frame verbatim. The L2 book is paused on every venue while the platform is built, by a per-venue switch ([ADR-050](./docs/adr/ADR-050-order-book-capture-paused-during-platform-build.md)). |
 | Retained | Redpanda keeps the raw topics for 48 hours or 2 GiB per partition, and trades and book for 7 days. `kraken-trades` lands every record of Kraken's raw topic into a landing that is never expired ([ADR-063](./docs/adr/ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md)); its first run started at the log start, and nothing older is recovered. Binance's and Coinbase's frames are kept by Redpanda alone. The old lake ingest, its four layers and its dbt marts are archived in [`legacy/v3-lake-ingest/`](./legacy/v3-lake-ingest/), and their tables were dropped after a verified copy (`make drop`). |
 | Disposable serving | ClickHouse `gold` is paused behind the compose profile `hot-gold` while the platform is built, its DDL still tested by `make test-clickhouse` ([ADR-057](./docs/adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)). Dedup is a `ReplacingMergeTree` key; candles are computed on read, so a replay cannot corrupt one. |
-| Products | Each product is defined once in its contract under [`contracts/`](./contracts/) and compiled into a sealed release. One Airflow DAG runs each product; a file product's fetch runs in a one-shot that holds no key and downloads only from its listed hosts, then runs the product's parser, which can reach the internet but no network of the stack ([SECURITY.md](./SECURITY.md)); Spark lands the bytes unchanged, audits the batch and only then publishes bronze, a failed batch holding back the next; a Kafka product lands every record of its offset range in one commit, with the offsets inside the snapshot, then stages bronze from that landing by offset ([ADR-063](./docs/adr/ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md)); dbt builds silver and gold with tests that roll a failed build back, and readers see only tested rows, through Trino or k2-api. Today: `market-capture.kraken-trades`, `market-capture.kraken-instruments`, `reference-data.security-master`, `market-analytics.canonical-trades`, `market-analytics.candles` (1m, 5m, 1h, 1d), `reference-data.currency-master`, `reference-data.calendars`, `fx-reference.ecb-fx-rates` and `governance.quality-results`. |
+| Products | Each product is defined once in its contract under [`contracts/`](./contracts/) and compiled into a sealed release. One Airflow DAG runs each product; a file product's fetch runs in a one-shot that holds no key and downloads only from its listed hosts, then runs the product's parser, which can reach the internet but no network of the stack ([SECURITY.md](./SECURITY.md)); Spark lands the bytes unchanged, audits the batch and only then publishes bronze, a failed batch holding back the next; a Kafka product lands every record of its offset range in one commit, with the offsets inside the snapshot, then stages bronze from that landing by offset ([ADR-063](./docs/adr/ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md)); dbt builds silver and gold with tests that roll a failed build back, and readers see only tested rows, through Trino or k2-api. Today: `market-capture.kraken-trades`, `market-capture.kraken-instruments`, `reference-data.security-master`, `market-analytics.canonical-trades`, `market-analytics.candles` (1m, 5m, 1h, 1d), `reference-data.currency-master`, `reference-data.calendars`, `fx-reference.ecb-fx-rates`, `fx-reference.fx-crosses`, `market-analytics.candles-eur`, `governance.quality-results`, and since phase 006 `governance.query-usage` (Trino's completed queries, from its event listener, [ADR-064](./docs/adr/ADR-064-query-usage-from-trinos-own-event-listener.md)) and `governance.lineage-events` (the run path's OpenLineage events, [ADR-065](./docs/adr/ADR-065-lineage-events-from-the-run-path-posted-after-each-run.md)). Each table's snapshot history is kept for the days its contract declares ([ADR-067](./docs/adr/ADR-067-retention-declared-per-table-and-applied-per-product.md)). |
 | Proven | 16 alert rules as code, and three per product DAG compiled into each release, routed by Alertmanager to Slack; chaos scripts with measured recovery, the Kafka products' own on throwaway lakes; `make product-verify`, which accounts for every offset of a Kafka product from its landing to bronze; a fresh-clone release check before every tag. Every gate that read the old lake tables prints a `SKIP` line. |
 
 [![K2 Pipeline Overview on a live run: every scrape target up, trade records per venue, Redpanda throughput, and the pipeline's CPU and memory](docs/images/dashboards/01-pipeline-overview.png)](docs/operations/dashboards.md)
@@ -211,8 +212,11 @@ joins across three domains, on `candles-eur`.
 
 Grafana is on http://localhost:3000, Airflow on http://localhost:8090 and Trino on
 https://localhost:8443, by password only ([ADR-060](./docs/adr/ADR-060-trino-logins-by-password-over-tls-under-a-local-ca.md)).
-k2-api is on http://127.0.0.1:8095: the catalog site at `/catalog/`, the dbt docs at
-`/dbt-docs/`, and a product's rows at `/v1/data/...` with an API key. Every console, its
+k2-api is on http://127.0.0.1:8095: the catalog site at `/catalog/` (its search page at
+`/catalog/search.html`), the dbt docs at `/dbt-docs/`, a product's lineage at `/v1/lineage/<product>`,
+and a product's rows at `/v1/data/...` with an API key, paged by a cursor and, for the last seven days,
+`as_of=<day>` ([chapter 26](./docs/architecture/26-metadata-usage-and-lineage.md)). `make demo` runs the
+four demo moments on the live release ([runbook](./docs/runbooks/run-the-demo-and-reset-it.md)). Every console, its
 URL, what it is for and which `.env` variable holds its login is one table:
 [consoles and endpoints](./docs/operations/README.md#4-consoles-and-endpoints).
 Every port listens on `127.0.0.1` only, which keeps other machines out but not other users
@@ -232,7 +236,7 @@ of 68 / 287 / 10). A gate that read the old lake tables prints `SKIP` and the ph
 | ClickHouse schema: 10 assertions [^ch], including the v2 OHLCV regression | `make test-clickhouse` |
 | Trino access rules: a compiled release's own etc and rules on a throwaway lake, every login by password over HTTPS; each role sees exactly its policy's rows and masks, and a widened rule must fail ([ADR-059](./docs/adr/ADR-059-access-rules-compiled-default-deny-over-two-catalogs-per-domain.md), [ADR-061](./docs/adr/ADR-061-readers-see-dbt-outputs-through-a-view-over-the-tested-tag.md)); no stack | `make test-trino` |
 | k2gen: its checks, its emitters against their goldens, each check made to fail; no stack | `make test-k2gen` |
-| The release and rules spine end to end from a scratch clone: a release, `make access-verify`, `make test-access`, the rules suite, the deploy rehearsal; run at merge points | `make spine-e2e` |
+| The release and rules spine end to end from a scratch clone, nine stages: a release, `make access-verify`, `make test-access`, the rules suite, the run path, `make api-verify`, key rotation, retention, the deploy rehearsal; run at merge points | `make spine-e2e` |
 | dbt: lint, parse and compile, then every product built with its unit tests on a throwaway lake | `make test-dbt` |
 | The fetch container's guard and run contract, every lookup and socket faked | `make test-connectors` |
 | k2-api against a fake Trino that enforces a compiled release's rules | `make test-api` |

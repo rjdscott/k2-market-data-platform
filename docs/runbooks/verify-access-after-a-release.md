@@ -71,6 +71,26 @@ make access-verify RELEASE=$HOME/k2-releases/<release id>
 # access-verify: result /home/<you>/k2-releases/verify/<release id>.access-release.json
 ```
 
+With no `RELEASE`, since phase 006, the target runs the live release (`${K2_RELEASES}/pointers/trino`) on
+the throwaway lake, every row of it: plan 006's `make access-verify` "over every expectation of every
+product". Since phase 006 the stage also moves each output's day slot and marker beside `audited` and
+makes the slot views, and a row may name `<view>__asof_newest` (or `'asof_newest'` as a version of a
+base), resolved at each run to the newest slot within its life, so the canary's slot rows hold on any day
+([ADR-066](../adr/ADR-066-past-days-through-eight-daily-slots-each-its-own-view.md)). The REST side of
+the same promises, every route and a cursor walk and `as_of` beside the `via: rest` rows, is `make
+api-verify` (same arguments, `RELEASE=` or `LIVE=1`; [chapter 26](../architecture/26-metadata-usage-and-lineage.md)).
+
+```bash
+make access-verify                  # the live release, every row, on a throwaway lake (a container job)
+make api-verify                     # the live release's k2-api routes against SQL, on a throwaway lake
+```
+
+No run of either no-argument form on the live release is recorded here; `make api-verify` on a
+release of the serving branch, in `make spine-e2e`, printed `api-verify: 22 PASS, 0 FAIL, 0 SKIP`
+(2026-11-30). `make api-verify LIVE=1` fails on the live stack today: every data row skips there, as in
+the live access suite, so its check that every served path was asked fails on the data route; `make
+demo`'s moment (b) proves the data route live ([run-the-demo-and-reset-it.md](./run-the-demo-and-reset-it.md)).
+
 The JSON result is `{release, setSha256, scope, trino, at, exit, counts, rows}`, with each row as
 written and its verdict and reason. `OUT=<file>` writes it elsewhere, and `PREFIX=<name>` names the
 lake (default `access-verify`). The target needs 6 GiB of memory free.
@@ -352,7 +372,7 @@ restored one answered after 5.0 to 5.1 s (n=5 each, Trino's refresh period 5 s, 
 
 ---
 
-**Last verified:** section 2 on 2026-11-27, on the live stack, release `v3.0.0-alpha.4-rc.3-48ad71fba732`
+**Last verified:** section 1's `make api-verify` on 2026-11-30 inside `make spine-e2e` on `phase/006-007-serving` (throwaway); no run of its no-argument forms recorded. Section 2 on 2026-11-27, on the live stack, release `v3.0.0-alpha.4-rc.3-48ad71fba732`
 (the live suite inside `make release-verify`: 82 PASS, 0 FAIL, 30 SKIP; the key file made with
 `TO_FILE=1`). Sections 1 and 3 to 6 on 2026-11-26 against `eed362d`, on throwaway lakes. Not yet live: a
 failing row, the drift check's `LEFT` lines on this stack, and a REST row run rather than skipped.
