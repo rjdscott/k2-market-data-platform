@@ -78,6 +78,7 @@ lineage changes a data task's state: the facet method never raises.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -130,6 +131,11 @@ KILL = ('p=$(cat "$0" 2>/dev/null) || exit 0; kill -TERM "$p" 2>/dev/null; i=0; 
         'kill -KILL "$p" 2>/dev/null; rm -f "$0"; true')
 TRINO = "trino://trino:8443"  # I-4: a lake dataset's namespace, its name <catalog>.<schema>.<table>
 RELATION = re.compile(r"[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*){2}")
+# The OpenLineage spool, volume k2-openlineage in airflow-scheduler (docker-compose.yml): events/ the
+# provider writes (AIRFLOW__OPENLINEAGE__TRANSPORT) and record fills with build's events,
+# claimed/<dag_id>__<run_id>/ each record's, unparsed/ the files set aside.
+SPOOL = "/var/lib/k2/openlineage"
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")  # run-record.schema.json's
 
 
 def read_json(path: str | Path) -> dict:
@@ -441,10 +447,13 @@ def offset_gap(ti, product: str, release: str, reason: str) -> dict | None:
             "table_name": result.get("landing"), "detail": json.dumps(detail, separators=(",", ":"))}
 
 
-def rows(ti, product: str, release: str) -> list[dict]:
+def rows(ti, product: str, release: str, lineage: dict[str, str] | None = None) -> list[dict]:
     """One task-level row per task of the run that ran: success is passed, failed is failed, and
     fetch skipped is passed (exit 10, unchanged). A task that never ran (skipped, upstream failed)
-    has no row. Nothing here raises on an odd result: it only goes into detail."""
+    has no row. Nothing here raises on an odd result: it only goes into detail, without build's
+    `openlineage` events (I-4), which record delivers instead. With `lineage` (the provider on), each
+    row carries `openlineage_run_id`, its task's run id there or null; without it the rows are as
+    they were before the provider."""
     out = []
     for crumb in ti.get_task_breadcrumbs(ti.dag_id, ti.run_id):
         task, state = crumb.get("task_id"), str(crumb.get("state"))
@@ -452,7 +461,7 @@ def rows(ti, product: str, release: str) -> list[dict]:
             continue
         event = {"success": "passed", "failed": "failed"}.get(state)
         result = ti.xcom_pull(task_ids=task, key="result")
-        result = result if isinstance(result, dict) else {}
+        result = {k: v for k, v in result.items() if k != "openlineage"} if isinstance(result, dict) else {}
         if task == "fetch" and state == "skipped":
             event, result = "passed", {"exit": 10, "unchanged": True}
         if event is None:
@@ -461,12 +470,101 @@ def rows(ti, product: str, release: str) -> list[dict]:
         out.append({"run_id": run_id(ti), "product_id": product, "release_id": release, "task": RECORDED_AS.get(task, task),
                     "event": event, "rows_written": _int(result.get("rows")), "snapshot_after": _int(result.get("snapshotAfter")),
                     "duration_s": float(duration) if isinstance(duration, (int, float)) else None,
-                    "detail": json.dumps(result, separators=(",", ":"), default=str) if result else f"state {state}"})
+                    "detail": json.dumps(result, separators=(",", ":"), default=str) if result else f"state {state}",
+                    **({} if lineage is None else {"openlineage_run_id": lineage.get(task)})})
     return out
 
 
+def provider_on() -> bool:
+    """True when the OpenLineage provider imports and has a transport, so its listener is registered
+    (conf.is_disabled, the check the provider's own plugin makes); False on anything else."""
+    try:
+        from airflow.providers.openlineage import conf
+        return not conf.is_disabled()
+    except Exception:  # noqa: BLE001 - not installed, or broken: off, and every task as before
+        return False
+
+
+def dag_run_ol_id(dag_id: str, dag_run) -> str:
+    """The DAG run's OpenLineage run id, the parent of each of its task events, derived as the
+    provider's listener derives it (listener.py, on_running: the logical date, else run_after for a
+    run with none, and the clear number)."""
+    from airflow.providers.openlineage.utils.utils import build_dag_run_ol_run_id
+    return build_dag_run_ol_run_id(dag_id=dag_id, logical_date=getattr(dag_run, "logical_date", None) or dag_run.run_after,
+                                   clear_number=getattr(dag_run, "clear_number", 0))
+
+
+def dig(value: object, *keys: str) -> object:
+    for k in keys:
+        value = value.get(k) if isinstance(value, dict) else None
+    return value
+
+
+def event_files(directory: Path) -> list[Path]:
+    """I-4: the events of one spool directory, every regular file directly in it whose name does not
+    start with `.` (a temporary), by name; none for a directory that is not there."""
+    try:
+        return sorted(p for p in directory.iterdir() if not p.name.startswith(".") and not p.is_symlink() and p.is_file())
+    except FileNotFoundError:
+        return []
+
+
+def read_event(path: Path) -> dict | None:
+    """One spool file's event, or None: gone (another record claimed it), or not one JSON object,
+    which is a file the provider is still writing or one cut off at its emit timeout. A prefix of a
+    JSON object never parses, so an event that parses is whole."""
+    try:
+        event = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return event if isinstance(event, dict) else None
+
+
+def task_run_ids(events: list[dict], dag_id: str, parent: str) -> dict[str, str]:
+    """{task_id: run.runId} of each task instance's newest event (job `<dag_id>.<task_id>`, parent run
+    `parent`): the newest is the last try's, since each try has a run id of its own."""
+    newest: dict[str, tuple[datetime, str]] = {}
+    for e in events:
+        job, rid, time_text = dig(e, "job", "name"), dig(e, "run", "runId"), e.get("eventTime")
+        if not (isinstance(job, str) and job.startswith(dag_id + ".") and isinstance(rid, str) and UUID.fullmatch(rid)
+                and dig(e, "run", "facets", "parent", "run", "runId") == parent and isinstance(time_text, str)):
+            continue
+        try:
+            at = datetime.fromisoformat(time_text)
+        except ValueError:
+            continue
+        task = job[len(dag_id) + 1:]
+        if at.tzinfo is not None and (task not in newest or at > newest[task][0]):
+            newest[task] = (at, rid)
+    return {t: rid for t, (_, rid) in newest.items()}
+
+
+def spool_build_events(ti, events_dir: Path) -> tuple[list[str], list[str]]:
+    """I-4 step 2: each event of build's XCom `openlineage` array into events/ as `dbt-<sha256 of its
+    compact JSON>.json`, written as a dot-named temporary and renamed, so no reader sees half of one,
+    and a retried record writes the same names. (the names written, what is wrong): build's
+    `{"dropped": ...}`, or anything that is not that or an array of events, is wrong."""
+    result = ti.xcom_pull(task_ids="build", key="result")
+    events = result.get("openlineage") if isinstance(result, dict) else None
+    if events is None:  # no build, or a build that stopped before dbt ran
+        return [], []
+    if not (isinstance(events, list) and all(isinstance(e, dict) for e in events)):
+        return [], [f"build's events are not delivered: {json.dumps(events, default=str)[:200]}"]
+    names = []
+    for event in events:
+        text = json.dumps(event, separators=(",", ":"))
+        name = f"dbt-{hashlib.sha256(text.encode()).hexdigest()}.json"
+        tmp = events_dir / f".{name}.tmp"
+        tmp.write_text(text + "\n")
+        os.replace(tmp, events_dir / name)
+        names.append(name)
+    return names, []
+
+
 class Record(BaseOperator):
-    """The run record, as svc.runs, on every outcome; it fails only when it cannot write."""
+    """The run record, as svc.runs, on every outcome; it fails only when it cannot write. With the
+    OpenLineage provider on (I-4's `record`), each row carries its task's run id from the spool, and
+    after the rows build's events go into the spool."""
 
     def __init__(self, *, product: str, kafka: bool = False, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -478,18 +576,46 @@ class Record(BaseOperator):
             pin = pinned(ti)
         except AirflowFailException as e:  # resolve failed: no release to record against
             raise AirflowSkipException(f"nothing to record: {e}") from None
-        todo = rows(ti, self.product, pin["release"])
+        lineage = provider_on()
+        spool = Path(SPOOL)
+        ids = self.lineage_ids(ti, context["dag_run"], spool) if lineage else None
+        todo = rows(ti, self.product, pin["release"], ids)
         reason = data_loss_reason(context["dag_run"], self.kafka)  # resolve passed the same conf
         if reason is not None and (gap := offset_gap(ti, self.product, pin["release"], reason)):
-            todo.append(gap)
+            todo.append(gap if ids is None else {**gap, "openlineage_run_id": ids.get("load")})
         try:
             k2runs = load_k2runs(pin["releasePath"])
             conn = k2runs.connect()
             for row in todo:
                 k2runs.record(conn, **row)
         except Exception as e:  # noqa: BLE001 - any failure to write is this task's failure
+            if lineage:  # the build's events kept in the spool all the same, for a retry or the hour's sweep
+                self.deliver(ti, spool, [])
             raise AirflowException(f"run record not written for {run_id(ti)}: {type(e).__name__}: {e}") from None
         self.log.info("recorded %d rows: %s", len(todo), ", ".join(f"{r['task']} {r['event']}" for r in todo))
+        if lineage:
+            self.deliver(ti, spool, todo)
+
+    def lineage_ids(self, ti, dag_run, spool: Path) -> dict[str, str]:
+        """{task_id: run id} from this run's events in events/ and in its own claimed/ directory
+        (where a failed earlier try of this record left them); {} when the spool cannot be read.
+        Never raises: the rows are written whatever this finds."""
+        try:
+            parent = dag_run_ol_id(ti.dag_id, dag_run)
+            files = event_files(spool / "events") + event_files(spool / "claimed" / f"{ti.dag_id}__{ti.run_id}")
+            return task_run_ids([e for e in map(read_event, files) if e], ti.dag_id, parent)
+        except Exception as e:  # noqa: BLE001 - every row's id then null
+            self.log.warning("openlineage: the spool %s could not be read: %s: %s", spool, type(e).__name__, e)
+            return {}
+
+    def deliver(self, ti, spool: Path, written: list[dict]) -> list[str]:
+        """After the rows: build's events into events/ (I-4 step 2). Never raises: what went wrong."""
+        try:
+            names, problems = spool_build_events(ti, spool / "events")
+        except Exception as e:  # noqa: BLE001
+            names, problems = [], [f"build's events not spooled: {type(e).__name__}: {e}"]
+        self.log.info("openlineage: %d build events spooled%s", len(names), "".join(f"; {p}" for p in problems))
+        return problems
 
 
 def check_entry(i: int, e: object) -> dict:
