@@ -219,3 +219,4 @@ Open after E4:
   now cuts that history, and `make restore-prune` repairs a lake restored before it: `74ac261` and
   `c546bbb`, proven on a throwaway lake by `restore-path: 27 PASS, 0 FAIL in 981 s`. Not yet run on the
   live stack, so the live `maintain` of the products with such tables still fails.
+- The hourly expiry on the live stack, measured 2026-11-29: `holds` 39 snapshots to 1 at 06:51 UTC and `run_record` 6,969 to 399 at 07:51, each on a pass that failed after its cut on a manifest list the restore drill had not restored (the phase 004 audit's E7); clean from 08:50. `make restore-prune CONFIRM=v3.0.0-alpha.7-rc.3-17bce1cb6732` at 23:44 removed 278 entries on 8 tables; a second dry run found none.

@@ -520,7 +520,7 @@ failing hourly pass per table, and the daily products' tables (7 days of snapsho
 failing pass once those 7 days are behind them. `make restore-prune` cuts them all now, as a restore
 does since 2026-11-29 (section 3a step 7).
 
-**Recovery**, not yet run on the live stack. From the live checkout, `.env` loaded (the backup key):
+**Recovery**, run on the live stack on 2026-11-29 at 23:44 UTC (a dry run, `make backup`, the cut: 278 entries on 8 tables, `restore-prune: done`, a second dry run with nothing to remove). From the live checkout, `.env` loaded (the backup key):
 
 ```bash
 make restore-prune                              # a dry run: per restore table, what it would remove and what remains

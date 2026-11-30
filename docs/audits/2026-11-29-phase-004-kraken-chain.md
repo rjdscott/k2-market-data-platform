@@ -234,3 +234,4 @@ Found on the live stack after the drill above, a finding this audit did not have
   those 7 days cuts them, failing once more.
 - The same proof run found that since phase 005 the drill also leaves `candles-eur` for rebuild
   (downstream of candles), which claims 14 and 17 did not expect; resolved in `c546bbb`.
+- E7 on the live stack: `make restore-prune CONFIRM=v3.0.0-alpha.7-rc.3-17bce1cb6732`, 2026-11-29 23:44 UTC, after `make backup`: 278 snapshot entries removed from 8 restore tables, metadata only; a second dry run found none; no catalog snapshot's manifest list is missing from the store.
