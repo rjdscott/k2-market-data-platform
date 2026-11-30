@@ -3,6 +3,7 @@
 
     make password PRINCIPAL=<id> [ROTATE=1] [TO_FILE=1]
     make api-key PRINCIPAL=<id> [ROTATE=1] [TO_FILE=1]
+    make api-key-revoke PRINCIPAL=<id>
     make principal-remove PRINCIPAL=<id> [FORCE=1]
     make principals-status
 
@@ -35,6 +36,9 @@ trino/, api/, api-keys/ and principals/ back to mode 700, and each file it write
   rotation drops the principal's old key, rewrites the key file with TO_FILE=1, and without it
   removes the key file, which would no longer match. Only a principal k2-api may act as
   (compiled/api/principals.json, k2gen.emit.api) gets one.
+- `api-key --revoke`: the principal's key alone (I-5): every hash of api/keys.json that maps to it
+  and api-keys/<id>.key, under keys.json's flock; its password and other files untouched. Exit 1,
+  nothing changed, when it has neither. k2-api refuses the key at its next request.
 - `remove`: drops the principal's lines of trino/password.db, its entries of api/keys.json,
   principals/<id>.password and api-keys/<id>.key (each emptied in place, then unlinked, so a
   container's stale mount of it reads nothing); every other line and entry is kept byte for byte. It prints the names of what
@@ -391,6 +395,20 @@ def api_key(root: Path, principal: str, rotate: bool, to_file: bool = False) -> 
     print_once(key, f"API key for {principal}")
 
 
+def revoke(root: Path, principal: str) -> None:
+    keys_file, key = root / API_KEYS, root / key_file(principal)
+    with (locked(keys_file) if keys_file.exists() else nullcontext()) as f:  # never made by a revocation
+        keys: dict[str, str] = json.loads(text) if f is not None and (text := read(f).strip()) else {}
+        kept = {h: p for h, p in keys.items() if p != principal}
+        if len(kept) == len(keys) and not key.is_file():
+            die(f"{principal}: no API key in {keys_file} and no {key}; nothing revoked")
+        if len(kept) < len(keys):
+            write(f, json.dumps(kept, indent=2, sort_keys=True) + "\n")
+        if key.is_file():
+            drop(key)
+    print(f"principal-secret: {principal}: revoked {len(keys) - len(kept)} key(s)", file=sys.stderr)
+
+
 def remove(root: Path, principal: str) -> None:
     db, keys_file, stored = root / PASSWORD_DB, root / API_KEYS, root / model.password_file(principal)
     key = root / key_file(principal)
@@ -473,15 +491,20 @@ def main() -> None:
                         help="write a service's or test principal's password to principals/<id>.password, "
                              "or an API key to api-keys/<id>.key; print nothing")
     parser.add_argument("--force", action="store_true", help="remove: the credentials of a principal still known")
+    parser.add_argument("--revoke", action="store_true", help="api-key: remove the principal's key, nothing else")
     args = parser.parse_args()
+    if args.revoke and (args.action != "api-key" or args.rotate or args.to_file):
+        die("--revoke is for api-key alone, without --rotate or --to-file")
     root = secrets_root()
     keep_modes(root)
     ids, callers, held, partners = known()
     if args.action == "status":
         sys.exit(status(root, ids, callers, held, partners))
-    if args.action == "remove":
+    if args.action == "remove" or args.revoke:  # neither needs a declared principal: each only takes away
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.principal):
             die(f"{args.principal or 'PRINCIPAL=<id>'}: not a principal id")
+        if args.revoke:
+            return revoke(root, args.principal)
         if args.principal.startswith("k2_release_"):
             die(f"{args.principal}: a release canary; deploy owns its line (S19)")
         if args.principal in ids and not args.force:

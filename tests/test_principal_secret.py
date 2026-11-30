@@ -209,6 +209,27 @@ def test_a_removal_deletes_the_key_file_too(secrets: Path) -> None:
     assert "api-keys/p.canary-full.key" in err and "1 key(s) of api/keys.json" in err and "k2_" not in out + err
 
 
+def test_a_revocation_removes_the_key_alone(secrets: Path) -> None:
+    for args in (("password", "PRINCIPAL=p.canary-full", "TO_FILE=1"), ("api-key", "PRINCIPAL=p.canary-full", "TO_FILE=1")):
+        assert run(secrets, *args)[0] == 0
+    (other,) = KEY.findall(run(secrets, "api-key", "PRINCIPAL=p.canary-delayed", tty=True)[1])
+    db, password, keys = secrets / "trino/password.db", secrets / "principals/p.canary-full.password", secrets / "api/keys.json"
+    stored = secrets / "api-keys/p.canary-full.key"
+    before, key, inode = (db.read_bytes(), password.read_bytes()), stored.read_text(), keys.stat().st_ino
+
+    code, out, err = run(secrets, "api-key-revoke", "PRINCIPAL=p.canary-full")
+    assert code == 0 and out == "" and "principal-secret: p.canary-full: revoked 1 key(s)" in err, err
+    assert json.loads(keys.read_text()) == {sha(other): "p.canary-delayed"} and keys.stat().st_ino == inode
+    assert not stored.exists() and (db.read_bytes(), password.read_bytes()) == before and key not in out + err
+
+    code, _, err = run(secrets, "api-key-revoke", "PRINCIPAL=p.canary-full")  # nothing left: exit 1, nothing changed
+    assert code != 0 and "nothing revoked" in err and json.loads(keys.read_text()) == {sha(other): "p.canary-delayed"}
+
+    (secrets / "api-keys/p.gone.key").write_text("k2_" + "B" * 43)  # a key file alone, keys.json holding no hash of it
+    code, _, err = run(secrets, "api-key-revoke", "PRINCIPAL=p.gone")
+    assert code == 0 and "revoked 0 key(s)" in err and not (secrets / "api-keys/p.gone.key").exists()
+
+
 def test_status_marks_a_key_file_and_names_one_left_stale(secrets: Path) -> None:
     assert run(secrets, "api-key", "PRINCIPAL=p.canary-full", "TO_FILE=1")[0] == 0
     stored = secrets / "api-keys/p.canary-full.key"
@@ -303,6 +324,8 @@ ps.directory(d / 'trino' / 'password.db')
     (("password", "PRINCIPAL=svc.partner-dashboard", "TO_FILE=1"), "never holds a partner's credential"),  # kind: partner
     (("api-key", "PRINCIPAL=p.canary-full"), "not a terminal"),
     (("principal-remove",), "PRINCIPAL=<id>"),
+    (("api-key-revoke",), "PRINCIPAL=<id>"),
+    (("api-key-revoke", "PRINCIPAL=p.canary-full"), "nothing revoked"),
     (("principal-remove", "PRINCIPAL=../../x", "FORCE=1"), "not a principal id"),
 ])
 def test_a_refused_run_writes_nothing(secrets: Path, args: tuple[str, ...], why: str) -> None:
