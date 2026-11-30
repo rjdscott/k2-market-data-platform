@@ -238,7 +238,8 @@ def test_the_quality_builder_alone_reads_every_writers_results_and_svc_catalog_i
     assert len(want) == 14 and _relations(results) == want and len(results) == len(want)
     assert {r["user"] for r in results} == {"dbt_quality_results"} and all(r["privileges"] == ["SELECT"] for r in results)
     catalog = [r for r in rules["tables"] if "svc.catalog" in unescape(r.get("user", "")) and "$refs" not in r.get("table", "")]
-    assert _relations(catalog) == {"governance.run_records.run_record", "governance.run_records.holds", "governance.quality_results.test_results"}
+    assert _relations(catalog) == {"governance.run_records.run_record", "governance.run_records.holds", "governance.quality_results.test_results",
+                                   "governance.query_usage.query_usage", "governance.lineage_events.run_event"}
     assert all(r["privileges"] == ["SELECT"] for r in catalog)
     # A retired writer drops out; without the quality product, nobody reads any results table.
     retired = dataclasses.replace(m, products=tuple(dataclasses.replace(p, status="retired") if p.name == "access-canary" else p
@@ -250,6 +251,34 @@ def test_the_quality_builder_alone_reads_every_writers_results_and_svc_catalog_i
 
 
 # ---- fail closed ---------------------------------------------------------------------------------
+
+
+def test_the_usage_and_the_lineage_events_are_the_platforms_alone() -> None:
+    """I-2 and I-4 (B1-U6): of every principal the rules know, svc.catalog and svc.platform alone
+    SELECT the usage's view and svc.catalog alone the lineage events'; the publisher alone reads
+    each base through the reader catalog (its view's guard), the builder alone its bronze, nobody
+    the landing (Spark's), and in the build catalog the builder and svc.platform's maintenance."""
+    m = loaded("repository")
+    rules, groups = emitted(m)
+    users = trino_rules.known_principals(m)
+    for fence, table, bronze, view_readers in (("query_usage", "query_usage", "bronze_query_event", {"svc.catalog", "svc.platform"}),
+                                               ("lineage_events", "run_event", "bronze_run_event", {"svc.catalog"})):
+        want = {f"governance.{fence}.{table}": view_readers,
+                f"governance.{fence}__base.{table}": {f"pub_{fence}"},
+                f"governance_build.{fence}__base.{table}": {f"dbt_{fence}", "svc.platform"},
+                f"lake.{fence}.{bronze}": {f"dbt_{fence}"},
+                f"lake.{fence}.landing": set()}
+        for relation, readers in want.items():
+            assert {u for u in users if "SELECT" in _first(rules, u, relation)} == readers, relation
+        assert not [g for g in groups if g.startswith(f"{fence}__")]  # no grant: no reader group
+    # the view rules name the readers by exact name, nobody by pattern
+    for relation, who in (("governance.query_usage.query_usage", ["svc\\.catalog|svc\\.platform"]),
+                          ("governance.lineage_events.run_event", ["svc\\.catalog"])):
+        assert [r["user"] for r in rules["tables"] if f"{r.get('catalog')}.{r.get('schema')}.{r.get('table')}" == relation] == who
+    # a retired usage product takes its readers' rules with it
+    retired = dataclasses.replace(m, products=tuple(dataclasses.replace(p, status="retired") if p.id == trino_rules.QUERY_USAGE else p
+                                                    for p in m.products))
+    assert "SELECT" not in _first(emitted(retired)[0], "svc.platform", "governance.query_usage.query_usage")
 
 
 def edit_table(m: Model, product: str, change: Any) -> Model:
@@ -476,11 +505,20 @@ def test_properties_hold_over_random_valid_sets(m: Model) -> None:
                                                 and any(t.build.kind in ("dbt", "code") for t in p.tables)}, r
         if r.get("catalog", "").endswith("_build"):
             assert "group" not in r and r["allow"] == "all", r  # never a reader
-    # svc.platform holds nothing in a dbt or code product's reader namespace, in any catalog.
+    # svc.platform holds nothing in a dbt or code product's reader namespace, in any catalog, but
+    # SELECT on the views trino_rules.PLATFORM_READS gives it (the usage's, I-2).
     reader_ns = {model.reader_namespace(p.name) for p in m.products if any(t.build.kind in ("dbt", "code") for t in p.tables)}
+    granted = {model.reader_relation(t) for p in m.products if "svc.platform" in trino_rules.PLATFORM_READS.get(p.id, ())
+               for t in p.tables if t.build.kind in ("dbt", "code")}
     for r in rules["tables"] + rules["schemas"]:
-        if r.get("user") == "svc\\.platform" and r.get("catalog") != "system":
-            assert "schema" in r and not set(unescape(r["schema"])) & reader_ns, r
+        if "svc.platform" not in unescape(r.get("user", "")) or r.get("catalog") == "system":
+            continue
+        tables = unescape(r["table"]) if "table" in r else []
+        if tables and all(t.endswith("$refs") for t in tables):
+            continue  # model.REFS_READERS: a tag's snapshot id, never a row
+        if r.get("privileges") == ["SELECT"] and tables and {f"{r['catalog']}.{r['schema']}.{t}" for t in tables} <= granted:
+            continue  # trino_rules.PLATFORM_READS
+        assert "schema" in r and not set(unescape(r["schema"])) & reader_ns, r
     # A builder reads others only through read-only catalogs, by exact name, never in a `_build`.
     for p in m.products:
         dbt = re.escape(model.builder(p.name))

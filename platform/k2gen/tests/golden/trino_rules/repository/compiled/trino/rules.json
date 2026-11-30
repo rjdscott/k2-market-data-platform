@@ -1158,8 +1158,26 @@
     {
       "user": "svc\\.catalog",
       "catalog": "governance",
+      "schema": "lineage_events",
+      "table": "run_event",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog",
+      "catalog": "governance",
       "schema": "quality_results",
       "table": "test_results",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.catalog|svc\\.platform",
+      "catalog": "governance",
+      "schema": "query_usage",
+      "table": "query_usage",
       "privileges": [
         "SELECT"
       ]

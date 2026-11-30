@@ -30,10 +30,15 @@ through re.escape (Trino matches a rule's regex against the whole name), so `t` 
   Nobody else holds GRANT_SELECT anywhere.
 - svc.platform, the operator (OPERATOR here; svc.operator is the holds' writer): `all` on every `_build` catalog, SELECT in base namespaces there (table
   maintenance), the platform tables' DDL (model.PLATFORM_SQL), every `system` table, viewing and
-  killing any query, system information, every session property. It holds no privilege in a reader namespace.
+  killing any query, system information, every session property. In a reader namespace it holds
+  SELECT on the usage's views alone (PLATFORM_READS), rows it reads in their base already.
 - The builder of model.QUALITY_RESULTS alone also reads each model.test_results_writers product's
   `<domain>.<fence>__base.dq_test_results` (model.TEST_RESULTS), its own included, through the
-  reader catalog at main; svc.catalog reads its views by exact name, as it reads the run record.
+  reader catalog at main.
+- PLATFORM_READS: the governance products' views the platform's own services read by rule, by exact
+  name, as svc.catalog reads the run record (a platform principal takes no grant): svc.catalog the
+  quality results, the usage and the lineage events (the site; I-2, I-4), svc.platform the usage
+  alone (deploy's retirement check, I-7). No grant gives anyone else a row of the two.
 - The platform tables (model.PLATFORM_SQL: the run record and the holds), each by exact name, three
   rules apiece and no other: svc.platform SELECT and OWNERSHIP through `<domain>_build` (it creates
   them at deploy); the table's one writer there, never DELETE or UPDATE, so both stay append-only:
@@ -148,6 +153,9 @@ _PLATFORM = [re.search(r"CREATE TABLE (\w+)_build\.(\w+)\.(\w+) ", p.read_text()
 # gets INSERT alone and reads them, as every holds reader does, read-only (k2runs.HOLDS_READ).
 _WRITER = {"run_record": ("svc.runs", ["SELECT", "INSERT"]), "holds": (HOLDS_WRITER, ["INSERT"])}
 _READERS = {"run_record": ["svc.catalog"], "holds": ["svc.catalog", HOLDS_WRITER, OPERATOR, "svc.runs"]}
+# Who reads each governance product's views by rule (I-2, I-4; B1-U6).
+QUERY_USAGE, LINEAGE_EVENTS = "governance.query-usage", "governance.lineage-events"
+PLATFORM_READS = {QUALITY_RESULTS: ("svc.catalog",), QUERY_USAGE: ("svc.catalog", OPERATOR), LINEAGE_EVENTS: ("svc.catalog",)}
 
 
 def exact(names: Iterable[str]) -> str:
@@ -337,12 +345,14 @@ def emit(model: Model) -> dict[str, str]:
             {"user": exact([writer]), "catalog": exact([f"{rr_domain}_build"]), **where, "privileges": writes},
             {"user": exact(_READERS[rr_table]), "catalog": exact([rr_domain]), **where, "privileges": ["SELECT"]}]
 
-    # svc.catalog reads the quality results' views as it reads the run record: a platform principal
-    # takes no grant (checks.access, access.grant-to-platform), so the rule names it, by exact view.
-    quality = [reader_relation(t) for p in _live(model) if p.id == QUALITY_RESULTS for t in _built(p)]
-    for relation in quality:
-        reach(relation.split(".")[0], "svc.catalog", "read-only")
-    catalog_reads = [{"user": exact(["svc.catalog"]), **_split(r), "privileges": ["SELECT"]} for r in sorted(quality)]
+    # The platform's services read the governance views as svc.catalog reads the run record: a
+    # platform principal takes no grant (checks.access, access.grant-to-platform), so the rule names
+    # each, by exact view.
+    platform_reads = sorted((reader_relation(t), PLATFORM_READS[p.id]) for p in _live(model) if p.id in PLATFORM_READS for t in _built(p))
+    for relation, services in platform_reads:
+        for u in services:
+            reach(relation.split(".")[0], u, "read-only")
+    catalog_reads = [{"user": exact(services), **_split(r), "privileges": ["SELECT"]} for r, services in platform_reads]
 
     reader_groups = sorted({g for gs in group_catalogs.values() for g in gs})
     system_tables: list[dict[str, Any]] = []
