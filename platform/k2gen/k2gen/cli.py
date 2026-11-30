@@ -1,7 +1,7 @@
 """k2gen: the v2 spine's command line (platform/k2gen/INTERFACES.md).
 
     uv run --project platform/k2gen k2gen docset --tag <tag> --out <dir>
-    uv run --project platform/k2gen k2gen check --set <dir> --previous <dir|none>
+    uv run --project platform/k2gen k2gen check --set <dir> --previous <dir|none> [--usage <json>]
     uv run --project platform/k2gen k2gen dbt-tree --set <dir> --out <dir>
     uv run --project platform/k2gen k2gen release --set <dir> --previous <dir|none> --images <json> --out <root> [--dbt-manifest <json>]
     uv run --project platform/k2gen k2gen diff <old release> <new release>
@@ -11,6 +11,7 @@ were deleted in step S23: a release compiles everything it runs (k2gen.release).
 """
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -32,6 +33,8 @@ def parser() -> argparse.ArgumentParser:
     check = sub.add_parser("check", help="run the checks library on a document set; exit 1 on any error (A3)")
     check.add_argument("--set", required=True, type=Path, dest="set_dir", help="a document set directory")
     check.add_argument("--previous", required=True, type=_optional_dir, help="the previous release's document set, or none")
+    check.add_argument("--usage", type=Path, help="deploy's usage file (I-7): hold each retirement to its window of queries; "
+                       "without it that rule is not evaluated, a warning; a file not of its shape exits 2")
     tree = sub.add_parser("dbt-tree", help="write a document set's dbt project, the release's compiled/dbt/ file for file, for dbt parse (I-4)")
     tree.add_argument("--set", required=True, type=Path, dest="set_dir", help="a document set directory")
     tree.add_argument("--out", required=True, type=Path, help="an empty directory to write the dbt project to")
@@ -64,13 +67,29 @@ def _dbt_tree(set_dir: Path, out: Path) -> None:
 
 def _spine(args: argparse.Namespace) -> int:
     from k2gen import checks, diff, docset, release
+    from k2gen.checks import versions
 
     if args.command == "docset":
         docset.write(docset.load(args.tag, args.repo), args.out)
         return 0
     if args.command == "check":
+        usage = None
+        if args.usage:
+            try:
+                usage = json.loads(args.usage.read_bytes())
+                problem = versions.usage_problem(usage)
+            except (OSError, ValueError) as e:
+                problem = str(e)
+            if problem:
+                print(f"k2gen check: --usage {args.usage}: {problem}", file=sys.stderr)
+                return 2
         previous = docset.read(args.previous) if args.previous else None
-        findings = checks.run(docset.read(args.set_dir), previous)
+        docs = docset.read(args.set_dir)
+        findings = checks.run(docs, previous)
+        # the file's two codes in place of the warning; never on a set the documents check refused, as checks.run
+        if usage is not None and not any(f.severity == "error" and f.code.startswith(f"{checks.FIRST}.") for f in findings):
+            findings = sorted([f for f in findings if f.code != versions.NOT_EVALUATED] + versions.retirement(docs, previous, usage),
+                              key=lambda f: (f.path, f.code, f.message))
         for f in findings:
             where = f"{f.path} {f.pointer}" if f.pointer else f.path
             print(f"{f.severity} {f.code} {where}: {f.message}", file=sys.stderr)
