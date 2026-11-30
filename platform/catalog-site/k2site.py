@@ -52,6 +52,12 @@ CATALOG_INDEX = "compiled/catalog/index.json"  # k2gen.model.CATALOG_INDEX
 VIEWS = "compiled/trino/views.json"  # k2gen.model.VIEWS: each reader view's base
 RUNS = '"governance"."run_records"."run_record"'  # svc.catalog's exact table rule in rules.json
 TESTS = '"governance"."quality_results"."test_results"'  # likewise; the reader view
+USAGE = '"governance"."query_usage"."query_usage"'  # I-2's reader view, svc.catalog's rule (B1-U6)
+EVENTS = '"governance"."lineage_events"."run_event"'  # I-4's reader view, likewise
+USAGE_DAYS = 30  # the page's query count covers this many days before generation (I-6)
+PRINCIPALS = "documents/contracts/access/principals.yaml"  # k2gen.model.DOCUMENTS_DIR / model.PRINCIPALS
+PLATFORM_OWN = re.compile(r"(dbt_|pub_).*|k2_release_[0-9a-f]{12}")  # I-2: the platform's own by name, as deploy's
+MANIFEST = "manifest.json"  # the release's id, for the run-facts file
 RUN_WINDOW_DAYS = 35  # ponytail: runs older than this are not read; widen when a product runs less than monthly
 BUILDS = 5  # the last runs' outcomes a page lists (I-6)
 NOT_YET = {"TABLE_NOT_FOUND", "SCHEMA_NOT_FOUND"}  # a base before its first build, as k2-api reads it
@@ -60,6 +66,7 @@ POLICY_KINDS = ("delay", "mask", "rowScope")  # k2-v2.schema.json#/$defs/rolePol
 CURRENT = "current"  # the symlink the server reads through
 TREE = "tree-"  # each generated tree's name prefix
 NAME = re.compile(r"[a-z][a-z0-9_]*")
+BASE_SUFFIX = "__base"  # k2gen.model.BASE_SUFFIX: a base namespace's name ends in it, never shown
 RELATIVE = re.compile(r"(\.\./)*[a-z0-9][a-z0-9._/-]*")  # a site-relative path this module writes; no scheme
 
 # --- run-time facts ------------------------------------------------------------------------------
@@ -123,12 +130,16 @@ def read_facts(conn: Any, release: Path) -> dict[str, Any]:
     (I-6): `lastRun`, the newest run of the window; `builds`, its newest BUILDS runs, newest first,
     each {runId, at, ok, failedTasks}, a run of the product's DAG whichever tasks it has; `tests`, the
     newest dbt invocation's counts by status, and `testsByName`, its tests [{name, status, failures}]
-    sorted by name, never a test's message."""
+    sorted by name, never a test's message; `inputsRead`, the inputs the newest build's `started`
+    rows name, or None without a build; `usage`, I-2's query count over USAGE_DAYS by counted
+    principals, in total and per output table, or None while the view is not built; `jobs`, the newest
+    OpenLineage event of each job of the run lastRun names. Counts only: no principal leaves here."""
     _, docs = load(release)
     bases = {v["relation"]: v["base"] for v in json.loads((release / VIEWS).read_text())["views"]}
     ids = [d["id"] for d in docs]
     products: dict[str, dict[str, Any]] = {pid: {"outputs": {}, "lastRun": None, "tests": None, "state": None, "gaps": [],
-                                                 "testsByName": [], "builds": []} for pid in ids}
+                                                 "testsByName": [], "builds": [], "inputsRead": None, "usage": None,
+                                                 "jobs": []} for pid in ids}
     for doc in docs:
         for out in doc["outputs"]:
             if not out["relation"] or not out["testedRef"]:
@@ -173,6 +184,7 @@ AND ("task" = 'build' OR "event" = 'offset_gap')""", ids)  # ponytail: every bui
         products[pid]["gaps"] = k2runs.offset_gaps(rows)
         if any(r["task"] == "build" for r in rows):
             products[pid]["state"] = k2runs.state(rows)
+            products[pid]["inputsRead"] = inputs_read(rows)
     tests = _rows(conn, f"""WITH newest AS (
   SELECT "product_id", max_by("dbt_invocation_id", "run_started_at") AS inv, max("run_started_at") AS at
   FROM {TESTS} WHERE "product_id" IN ({marks}) GROUP BY "product_id")
@@ -185,7 +197,102 @@ FROM {TESTS} t JOIN newest n ON t."product_id" = n."product_id" AND t."dbt_invoc
         products[pid]["testsByName"].append({"name": name, "status": status, "failures": failures})
     for pf in products.values():
         pf["testsByName"].sort(key=lambda t: (t["name"] or "", t["status"] or ""))
+    for pid, used in usage(conn, release, docs).items():
+        products[pid]["usage"] = used
+    for pid, found in jobs(conn, {pid: pf["lastRun"]["runId"] for pid, pf in products.items() if pf["lastRun"]}).items():
+        products[pid]["jobs"] = found
     return {"available": True, "products": products}
+
+
+def _json(value: Any) -> Any:
+    """A JSON text column as its value; text that is not JSON as None."""
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except ValueError:
+        return None
+
+
+def inputs_read(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The inputs of the newest build run's `started` rows (k2_dbt.py writes one per output, each
+    listing every input), by contract id: snapshot as a decimal string, never the relation (I-4)."""
+    builds = [r for r in rows if r["task"] == "build"]
+    newest = max(builds, key=lambda r: r["recorded_at"])["run_id"]
+    found: dict[str, dict[str, Any]] = {}
+    for r in builds:
+        if r["run_id"] == newest and r["event"] == "started":
+            for i in _json(r["inputs"]) or []:
+                snap = i.get("snapshot")
+                found[i["contractId"]] = {"contractId": i["contractId"], "snapshot": None if snap is None else str(snap),
+                                          "state": i.get("state"), "lagMinutes": i.get("lagMinutes")}
+    return [found[c] for c in sorted(found)]
+
+
+def service_principals(release: Path) -> set[str]:
+    """The release's `kind: service` principals: the platform's own beside PLATFORM_OWN (I-2)."""
+    import yaml  # lazily, as trino is: the tools image has it (k2gen's), rendering does not need it
+
+    declared = yaml.safe_load((release / PRINCIPALS).read_bytes()) or {}
+    return {x["id"] for x in declared.get("principals") or [] if x.get("kind") == "service"}
+
+
+def usage(conn: Any, release: Path, docs: list[dict[str, Any]]) -> dict[str, dict[str, Any] | None]:
+    """Per product, {queries30d, byTable}: distinct queries of it by a counted principal (a session
+    user not the platform's own, I-2) over USAGE_DAYS, in total and per output table with a reader
+    name; every product None while the view is not built. A query has one session user, so the
+    per-user counts add up exactly; the users are dropped here, so no identity reaches a page."""
+    own, names = service_principals(release), {d["name"]: d["id"] for d in docs}
+    marks = ", ".join("?" * len(names))
+    where = f'WHERE "product" IN ({marks}) AND "created_at" > current_timestamp - INTERVAL \'{USAGE_DAYS}\' DAY'
+    totals = _rows(conn, f'SELECT "product", "session_user", count(DISTINCT "query_id") FROM {USAGE} {where} '
+                         'GROUP BY "product", "session_user"', list(names))
+    if totals is None:
+        return dict.fromkeys(names.values())
+    tables = _rows(conn, f'''SELECT "product", split_part("table_name", '$', 1), "session_user", count(DISTINCT "query_id")
+FROM {USAGE} {where} GROUP BY "product", split_part("table_name", '$', 1), "session_user"''', list(names)) or []
+
+    def counted(user: str) -> bool:
+        return user not in own and not PLATFORM_OWN.fullmatch(user)
+
+    out: dict[str, dict[str, Any] | None] = {d["id"]: {"queries30d": 0, "byTable": {o["contractId"]: 0 for o in d["outputs"] if o["relation"]}}
+                                             for d in docs}
+    for name, user, n in totals:
+        if counted(user):
+            out[names[name]]["queries30d"] += n  # type: ignore[index]
+    for name, table, user, n in tables:
+        cid = f"{names[name]}.{table}"
+        if counted(user) and cid in out[names[name]]["byTable"]:  # type: ignore[index]
+            out[names[name]]["byTable"][cid] += n  # type: ignore[index]
+    return out
+
+
+def jobs(conn: Any, last: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
+    """Per product, for the run `last` names: the newest event of each OpenLineage job (namespace,
+    name) whose run or parent run is an openlineage_run_id of that run's records (I-4), sorted by
+    namespace and name; none before the events are built. A job named after a base (dbt-ol names a
+    model's job <catalog>.<base namespace>.<model>) is left out: the run-facts file holds no base
+    name (I-4), and the job above it, the dbt command's, stands for its models."""
+    if not last:
+        return {}
+    runs = _rows(conn, f'SELECT DISTINCT "product_id", "openlineage_run_id" FROM {RUNS} WHERE "run_id" IN ({", ".join("?" * len(last))}) '
+                       f'AND "openlineage_run_id" IS NOT NULL AND "recorded_at" > current_timestamp - INTERVAL \'{RUN_WINDOW_DAYS}\' DAY',
+                 list(last.values())) or []
+    of = {ol: pid for pid, ol in runs if pid in last}
+    if not of:
+        return {}
+    marks = ", ".join("?" * len(of))
+    events = _rows(conn, f'SELECT "run_id", "parent_run_id", "job_namespace", "job_name", "event_type", "event_time" FROM {EVENTS} '
+                         f'WHERE "run_id" IN ({marks}) OR "parent_run_id" IN ({marks})', [*of, *of]) or []
+    newest: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
+    for run_id, parent, namespace, name, kind, at in events:
+        pid = of.get(run_id) or of.get(parent)
+        if pid is None or BASE_SUFFIX in f"{namespace} {name}":
+            continue
+        seen = newest.setdefault(pid, {}).get((namespace, name))
+        if seen is None or (at, kind, run_id) > (seen["eventTime"], seen["eventType"], seen["runId"]):
+            newest[pid][(namespace, name)] = {"namespace": namespace, "name": name, "runId": run_id, "eventType": kind, "eventTime": at}
+    return {pid: [found[k] for k in sorted(found)] for pid, found in newest.items()}
 
 
 # --- words ---------------------------------------------------------------------------------------
@@ -195,6 +302,11 @@ e = html.escape  # quote=True: safe in text and in a double-quoted attribute
 
 def when(t: datetime | None) -> str:
     return "never" if t is None else t.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def utc(t: datetime | None) -> str | None:
+    """A time as the run-facts file writes it (I-4): UTC, ending Z."""
+    return None if t is None else t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def listed(items: list[Any], conjunction: str = "and") -> str:
@@ -619,11 +731,27 @@ def index_page(index: dict[str, Any], docs: list[dict[str, Any]], facts: dict[st
 # --- the site ------------------------------------------------------------------------------------
 
 
+def run_facts(release_id: str, facts: dict[str, Any], now: datetime) -> str:
+    """I-4's run-facts file, which k2-api's lineage route serves beside each closure: per product its
+    lastRun, inputsRead and jobs, times in UTC ending Z; `available` false and no product when the
+    facts were not read. Built from facts that hold no principal, query or base name."""
+    products: dict[str, Any] = {}
+    if facts.get("available"):
+        for pid, pf in sorted(facts["products"].items()):
+            run = pf.get("lastRun")
+            products[pid] = {"lastRun": run and run | {"at": utc(run["at"]), "lastOkAt": utc(run.get("lastOkAt"))},
+                             "inputsRead": pf.get("inputsRead"),
+                             "jobs": [j | {"eventTime": utc(j["eventTime"])} for j in pf.get("jobs") or []]}
+    return json.dumps({"schema": 1, "release": release_id, "generatedAt": utc(now), "available": bool(facts.get("available")),
+                       "products": products}, indent=2, sort_keys=True) + "\n"
+
+
 def render(release: Path, facts: dict[str, Any], now: datetime) -> tuple[dict[str, str], list[str]]:
     """Every page by its path in the site, and the problems (an unrendered policy) found."""
     index, docs = load(release)
     known, problems = {d["id"] for d in docs}, []
-    pages = {"index.html": index_page(index, docs, facts, now)}
+    pages = {"index.html": index_page(index, docs, facts, now),
+             "run-facts.json": run_facts(json.loads((release / MANIFEST).read_text())["release"], facts, now)}
     for doc in docs:
         pages[f"{doc['domain']}/{doc['name']}/index.html"] = product_page(doc, facts, now, known, problems)
     return pages, problems
