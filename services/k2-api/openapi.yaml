@@ -1,7 +1,7 @@
 openapi: 3.1.0
 # Frozen in phase 001 (interface A12, docs/development/phase-001-interfaces.md): every /v1
 # route, so phase 003 builds them and phase 007 finishes them without reworking any.
-# Nothing serves it yet; tests/test_frozen_interfaces.py validates it with a pinned validator.
+# k2-api serves it as /v1/openapi.json; tests/test_frozen_interfaces.py validates it with a pinned validator.
 # A route whose get carries `x-k2-unbuilt: <step>` is frozen and not served yet: that step builds
 # it and removes the mark (services/k2-api/tests/test_skeleton.py serves every other route).
 info:
@@ -17,12 +17,12 @@ info:
     identity, svc.api, which may read a base's `t$refs` and nothing else of it.
     `/catalog/` and `/dbt-docs/` serve the release's static site (phase 003) and are not part
     of this document.
-    Phase 003 builds every route here without cursors: a data request matching more rows than
-    `limit` is refused with 422 `result_too_large`, so `next` is null exactly when no row
-    follows. Phase 007 (docs/development/phase-001-interfaces.md, I-5 and I-9) adds cursors (a
-    truncated page then carries a non-null `next`), the product state headers, 410 `retired`
-    and `as_of`: a past UTC day of the last seven, read through that day's guarded slot view,
-    never the current rows instead; any other `as_of` is 422 `as_of_unavailable`.
+    A data request matching more rows than `limit` answers a page whose `next` is set when the
+    output's key can be walked, else 422 `result_too_large`, so `next` is null exactly when no
+    row follows. The product, contract, data and lineage routes carry the product's state
+    headers, and answer 410 `retired` for a retired product. `as_of` is a past UTC day of the
+    last seven, read through that day's guarded slot view, never the current rows instead; any
+    other `as_of` is 422 `as_of_unavailable` (docs/development/phase-001-interfaces.md, I-5, I-9).
 servers:
   - url: http://127.0.0.1:8095
 security: []
@@ -137,8 +137,10 @@ paths:
         more. Filters are query parameters named `filter.<column>` (a declared column) with the
         value to equal, one per column, so no column name collides with `fields`, `limit`,
         `cursor` or `as_of`; any other parameter name, or an undeclared column, is a 400. When
-        more rows match than `limit`, phase 003 answers 422 `result_too_large` rather than a
-        page that hides the rest; phase 007 answers with a page whose `next` is set.
+        more rows match than `limit`, the page holds the first `limit` in key order and its
+        `next` is set; an output that offers no cursor answers 422 `result_too_large` rather
+        than a page that hides the rest. With `as_of` the snapshot is the day slot's tag, read
+        from `t$refs` before and after the query the same way.
       security:
         - apiKey: []
       parameters:
@@ -156,8 +158,8 @@ paths:
         - name: cursor
           in: query
           description: |
-            The `next` of the previous page, sent with that page's other parameters unchanged
-            (phase 007). Opaque. A cursor that does not decode, names another `as_of`, or is sent
+            The `next` of the previous page, sent with that page's other parameters unchanged.
+            Opaque. A cursor that does not decode, names another `as_of`, or is sent
             for an output that offers none is 400 `bad_cursor`; one whose snapshot is no longer
             the tested one (a publish since the walk began) is 422 `snapshot_moved`, and the walk
             starts again from the first page.
@@ -165,7 +167,7 @@ paths:
         - name: as_of
           in: query
           description: |
-            A UTC day, YYYY-MM-DD, from seven days before today to yesterday (phase 007): the rows
+            A UTC day, YYYY-MM-DD, from seven days before today to yesterday: the rows
             as the newest publish at or before that day's end left them, read through the
             output's day slot view as the caller. Not a real day is 400 `bad_as_of`; outside the
             window, before the output's slots hold that day, or on an output whose tested ref is
@@ -200,7 +202,6 @@ paths:
         release's catalog document's `lineage.up` or `lineage.down`; `facts` are the catalog
         site's run-facts file, read as it is, with the time and release it was made at, or null
         when there is none. Reader names only. No key is needed and none changes the answer.
-      x-k2-unbuilt: W2-1
       parameters:
         - name: direction
           in: query

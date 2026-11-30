@@ -10,11 +10,26 @@ from typing import Any
 
 import k2site
 import pytest
+import search
 import trino
 
 REPO = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 11, 27, 16, 0, tzinfo=timezone.utc)
 T = datetime(2026, 11, 27, 15, 40, tzinfo=timezone.utc)
+RELEASE_ID = "v0.0.0-ci.1-000000000000"
+# The release's principals file, as k2gen validates it, by kind: the platform's own are kind service.
+PRINCIPALS = """principals:
+  - id: svc.catalog
+    kind: service
+  - id: svc.api
+    kind: service
+  - id: dbt_rates
+    kind: service
+  - id: p.analyst-a
+    kind: person
+  - id: svc.partner-dashboard
+    kind: partner
+"""
 
 
 def column(name: str, **kw: Any) -> dict[str, Any]:
@@ -53,6 +68,9 @@ def release(tmp_path: Path, *docs: dict[str, Any]) -> Path:
                 c, s, t = o["relation"].split(".")
                 views.append({"relation": o["relation"], "base": f"{c}.{s}__base.{t}"})
     (root / k2site.VIEWS).write_text(json.dumps({"views": views}))
+    (root / k2site.MANIFEST).write_text(json.dumps({"release": RELEASE_ID, "tag": "v0.0.0-ci.1"}))
+    (root / k2site.PRINCIPALS).parent.mkdir(parents=True, exist_ok=True)
+    (root / k2site.PRINCIPALS).write_text(PRINCIPALS)
     return root
 
 
@@ -111,7 +129,8 @@ def test_a_page_per_product_and_an_index_by_domain(tmp_path: Path) -> None:
     current, problems = site(tmp_path, *docs)
     assert problems == []
     assert sorted(str(p.relative_to(current)) for p in current.rglob("*.html")) == [
-        "fx-reference/rates/index.html", "index.html", "reference-data/calendars/index.html", "reference-data/currencies/index.html"]
+        "fx-reference/rates/index.html", "index.html", "reference-data/calendars/index.html", "reference-data/currencies/index.html",
+        "search.html"]
     index = Page((current / "index.html").read_text())
     assert {"fx-reference/rates/index.html", "reference-data/calendars/index.html"} <= set(index.hrefs)
     assert index.words.index("fx-reference") < index.words.index("reference-data") < index.words.index("calendars")
@@ -133,7 +152,7 @@ def test_hostile_values_are_escaped_and_a_javascript_url_is_not_a_link(tmp_path:
     for path in current.rglob("*.html"):
         text = path.read_text()
         parsed = Page(text)
-        assert "script" not in parsed.tags and "b" not in parsed.tags
+        assert parsed.tags.count("script") == (path.name == "search.html") and "b" not in parsed.tags  # only its own one
         assert not any(k.startswith("on") for k, _ in parsed.attrs)
         assert not any(h.startswith(("javascript:", "//")) for h in parsed.hrefs)
     page = Page((current / "fx-reference/rates/index.html").read_text())
@@ -147,7 +166,7 @@ def test_links_are_site_relative_or_the_documents_own_https(tmp_path: Path) -> N
     current, _ = site(tmp_path, doc, product("reference-data.calendars"))
     for path in current.rglob("*.html"):
         parsed = Page(path.read_text())
-        assert parsed.srcs == []  # no image, script or frame of any origin
+        assert parsed.srcs == (["search.js"] if path.name == "search.html" else [])  # no image, frame or other script
         for href in parsed.hrefs:
             assert href == "https://example.org/terms" or (href.startswith("/") and not href.startswith("//")) \
                 or not (":" in href or href.startswith("//")), href
@@ -227,6 +246,65 @@ def test_a_product_never_built_says_not_yet_published(tmp_path: Path) -> None:
     assert "Newest tested publish not yet published" in words
     assert "no test results" in words and "No successful run recorded" in words
     assert "not yet published" in Page((current / "index.html").read_text()).words
+
+
+def closure(*edges: tuple[str, str, str]) -> dict[str, Any]:
+    ids = sorted({x for a, b, _ in edges for x in (a, b)})
+    return {"nodes": [{"id": i, "product": i.rsplit(".", 1)[0], "domain": i.split(".")[0], "relation": None, "layer": "gold", "build": "dbt"}
+                      for i in ids], "edges": [{"from": a, "to": b, "kind": k} for a, b, k in edges]}
+
+
+def sections(page: Page) -> list[str]:
+    words = page.words
+    return sorted((h for h in ("Tables", "Lineage", "Quality", "Usage", "Joinable to", "Models on the dbt docs site") if h in words),
+                  key=words.index)
+
+
+def test_lineage_quality_and_usage_follow_the_tables_with_a_diagram_per_closure(tmp_path: Path) -> None:
+    lineage = {"nodes": [], "edges": [], "modelEdges": "notCompiled",
+               "up": closure(("fx-reference.ecb.gold", "fx-reference.rates.daily", "declared")),
+               "down": {"nodes": closure(("fx-reference.rates.daily", "x.y.z", "read"))["nodes"][:1], "edges": []}}
+    f = facts(testsByName=[{"name": "not_null_day", "status": "pass", "failures": 0}, {"name": "unique_day", "status": "fail", "failures": 2}],
+              builds=[{"runId": "rates/2", "at": T, "ok": False, "failedTasks": "build"}, {"runId": "rates/1", "at": T, "ok": True, "failedTasks": ""}],
+              usage={"queries30d": 3, "byTable": {"fx-reference.rates.daily": 3}},
+              inputsRead=[{"contractId": "fx-reference.ecb.gold", "snapshot": "77", "state": "active", "lagMinutes": 2.5}])
+    current, _ = site(tmp_path, product(lineage=lineage, joinKeys=[{"from": {"relation": "fx_reference.rates.daily", "column": "day"},
+                                                                    "to": {"relation": "a.b.c", "column": "day"}}]), f=f)
+    raw = (current / "fx-reference/rates/index.html").read_text()
+    page = Page(raw)
+    assert sections(page) == ["Tables", "Lineage", "Quality", "Usage", "Joinable to", "Models on the dbt docs site"]
+    assert page.tags.count("svg") == 1 and "Nothing is built from this product's tables." in page.words  # down has no edge
+    assert "../../fx-reference/ecb/index.html#gold" in page.hrefs and "model edges from the dbt manifest not compiled" in page.words
+    assert "/v1/lineage/rates?direction=up" in page.hrefs and "/v1/lineage/rates?direction=down" in page.hrefs
+    assert "not_null_day pass 0 unique_day fail 2" in page.words and "rates/2 2026-11-27 15:40 UTC failed at build" in page.words
+    assert "3 queries of this product in the 30 days before 2026-11-27 16:00 UTC" in page.words and "daily: 3" in page.words
+    assert "Inputs the newest build read Input Snapshot State Lag, minutes fx-reference.ecb.gold 77 active 2.5" in page.words
+
+
+def test_each_section_says_no_data_yet_when_its_table_is_empty_or_not_built(tmp_path: Path) -> None:
+    current, _ = site(tmp_path, product(), f=facts(testsByName=[], builds=[], usage=None))
+    words = Page((current / "fx-reference/rates/index.html").read_text()).words
+    assert "Lineage not compiled for this release." in words
+    assert "No data yet: no test result recorded for this product." in words and "No data yet: no run recorded in the last 35 days." in words
+    assert "No data yet: the usage records (governance.query-usage) are not built yet." in words
+    current, _ = site(tmp_path / "zero", product(), f=facts(usage={"queries30d": 0, "byTable": {"fx-reference.rates.daily": 0}}))
+    words = Page((current / "fx-reference/rates/index.html").read_text()).words
+    assert "No data yet: no query of this product by a reader in the 30 days before 2026-11-27 16:00 UTC." in words
+    current, _ = site(tmp_path / "unread", product())
+    words = Page((current / "fx-reference/rates/index.html").read_text()).words
+    assert words.count("Not read: run-time facts unavailable (see Run-time status).") == 2  # quality and usage
+
+
+def test_every_page_links_the_search_page_which_alone_loads_the_one_script(tmp_path: Path) -> None:
+    current, _ = site(tmp_path, product(), product("reference-data.calendars"))
+    assert (current / "search.js").read_text() == search.SCRIPT
+    assert sorted(p.name for p in current.rglob("*.js")) == ["search.js"]
+    assert "search.html" in Page((current / "index.html").read_text()).hrefs
+    assert "../../search.html" in Page((current / "reference-data/calendars/index.html").read_text()).hrefs
+    raw = (current / "search.html").read_text()
+    assert raw.count("<script") == 1 and '<script src="search.js" defer></script>' in raw
+    found = Page(raw)
+    assert "reference_data.calendars.daily.note" in found.words and "reference-data/calendars/index.html#daily" in found.hrefs
 
 
 def test_published_facts_and_freshness_in_words(tmp_path: Path) -> None:
@@ -371,7 +449,8 @@ def test_read_facts_binds_values_and_reads_the_bases_refs(tmp_path: Path) -> Non
                  'min("recorded_at")': [(T,)],
                  "WITH runs AS": [("fx-reference.rates", "r/1", T, True, "", T)],
                  '"task" = \'build\'': [],
-                 "WITH newest AS": [("fx-reference.rates", "inv-1", T, "pass", 7), ("fx-reference.rates", "inv-1", T, "fail", 1)]})
+                 "WITH newest AS": [("fx-reference.rates", "inv-1", T, f"t{i}", "pass", 0) for i in range(7)]
+                 + [("fx-reference.rates", "inv-1", T, "t7", "fail", 3)], '"query_usage"': [], '"openlineage_run_id"': []})
     got = k2site.read_facts(conn, rel)
     pf = got["products"]["fx-reference.rates"]
     assert pf["outputs"] == {"fx-reference.rates.daily": {"snapshot": 42, "publishedAt": T},
@@ -390,9 +469,110 @@ def test_read_facts_binds_values_and_reads_the_bases_refs(tmp_path: Path) -> Non
 
 def test_read_facts_with_no_run_records_yet(tmp_path: Path) -> None:
     rel = release(tmp_path, product())
-    conn = Conn({"$refs": not_found(), "WITH runs AS": not_found(), "WITH newest AS": not_found(), '"task" = \'build\'': not_found()})
+    conn = Conn({"$refs": not_found(), "WITH runs AS": not_found(), "WITH newest AS": not_found(), '"task" = \'build\'': not_found(),
+                 '"query_usage"': not_found("SCHEMA_NOT_FOUND")})
     pf = k2site.read_facts(conn, rel)["products"]["fx-reference.rates"]
-    assert pf == {"outputs": {"fx-reference.rates.daily": {"snapshot": None, "publishedAt": None}}, "lastRun": None, "tests": None, "state": None, "gaps": []}
+    assert pf == {"outputs": {"fx-reference.rates.daily": {"snapshot": None, "publishedAt": None}}, "lastRun": None, "tests": None, "state": None,
+                  "gaps": [], "testsByName": [], "builds": [], "inputsRead": None, "usage": None, "jobs": []}
+
+
+def test_read_facts_gives_each_tests_status_by_name_and_the_last_runs_newest_first(tmp_path: Path) -> None:
+    rel = release(tmp_path, product(), product("reference-data.calendars"))
+    t = [datetime(2026, 11, 27, h, 0, tzinfo=timezone.utc) for h in range(10)]
+    conn = Conn({"$refs": [], "WITH runs AS": [("fx-reference.rates", "r/9", t[9], False, "build", t[8]),  # Trino's order: newest first
+                                               ("fx-reference.rates", "r/8", t[8], True, "", t[8]),
+                                               ("reference-data.calendars", "c/1", t[1], True, "", t[1])],
+                 '"task" = \'build\'': [],
+                 "WITH newest AS": [("fx-reference.rates", "inv-2", t[9], "unique_x", "fail", 2),
+                                    ("fx-reference.rates", "inv-2", t[9], "not_null_day", "pass", 0)],
+                 '"query_usage"': [], '"openlineage_run_id"': []})
+    got = k2site.read_facts(conn, rel)["products"]
+    pf = got["fx-reference.rates"]
+    assert pf["lastRun"] == {"runId": "r/9", "at": t[9], "ok": False, "failedTasks": "build", "lastOkAt": t[8]}
+    assert pf["builds"] == [{"runId": "r/9", "at": t[9], "ok": False, "failedTasks": "build"},
+                            {"runId": "r/8", "at": t[8], "ok": True, "failedTasks": ""}]
+    assert pf["testsByName"] == [{"name": "not_null_day", "status": "pass", "failures": 0},
+                                 {"name": "unique_x", "status": "fail", "failures": 2}]
+    assert pf["tests"] == {"invocation": "inv-2", "at": t[9], "counts": {"fail": 1, "pass": 1}}
+    assert got["reference-data.calendars"]["builds"] == [{"runId": "c/1", "at": t[1], "ok": True, "failedTasks": ""}]
+    assert got["reference-data.calendars"]["testsByName"] == []
+    runs = next(sql for sql, _ in conn.calls if "WITH runs AS" in sql)
+    assert f"n <= {k2site.BUILDS}" in runs and k2site.BUILDS == 5 and 'ORDER BY "product_id", n' in runs
+    assert not any('"message"' in sql for sql, _ in conn.calls)  # a unit test's diff holds rows: never read
+
+
+def test_usage_counts_queries_by_counted_principals_only_and_never_names_one(tmp_path: Path) -> None:
+    rates = product(outputs=[output("daily"), output("bronze", relation="lake.rates.bronze", build="connector", testedRef="main", dbtDocs=None),
+                             output("hot", relation=None, build="serving", testedRef=None, dbtDocs=None)])
+    rel = release(tmp_path, rates, product("reference-data.calendars"))
+    conn = Conn({"$refs": [], "WITH runs AS": [], '"task" = \'build\'': [], "WITH newest AS": [],
+                 "split_part": [("rates", "daily", "p.analyst-a", 3), ("rates", "daily", "svc.partner-dashboard", 1),
+                                ("rates", "landing", "p.analyst-a", 1), ("rates", "daily", "pub_rates", 7),
+                                ("rates", "bronze", "dbt_rates", 2), ("calendars", "daily", "svc.catalog", 5)],
+                 '"query_usage"': [("rates", "p.analyst-a", 3), ("rates", "svc.api", 9), ("rates", "dbt_rates", 4),
+                                   ("rates", "k2_release_0123456789ab", 1), ("rates", "svc.partner-dashboard", 2),
+                                   ("rates", "k2_release_x", 1), ("calendars", "svc.catalog", 5)]})
+    got = k2site.read_facts(conn, rel)["products"]
+    assert got["fx-reference.rates"]["usage"] == {"queries30d": 6, "byTable": {"fx-reference.rates.daily": 4, "fx-reference.rates.bronze": 0}}
+    assert got["reference-data.calendars"]["usage"] == {"queries30d": 0, "byTable": {"reference-data.calendars.daily": 0}}
+    reads = [(sql, params) for sql, params in conn.calls if k2site.USAGE in sql]
+    assert len(reads) == 2 and all(params == ["rates", "calendars"] for _, params in reads)
+    assert all(f"INTERVAL '{k2site.USAGE_DAYS}' DAY" in sql and "svc." not in sql and "p.analyst" not in sql for sql, _ in reads)
+
+
+def test_the_inputs_the_newest_build_read_and_its_lineage_jobs(tmp_path: Path) -> None:
+    rel = release(tmp_path, product())
+    t = [datetime(2026, 11, 27, h, 0, tzinfo=timezone.utc) for h in range(10)]
+    listed = [{"contractId": "fx-reference.ecb.silver_rates", "relation": "fx_reference.ecb.silver_rates", "snapshot": 7123456789012345678,
+               "state": "active", "lagMinutes": 12.5}, {"contractId": "fx-reference.ecb.gold", "relation": "fx_reference.ecb.gold",
+                                                         "snapshot": None, "state": "paused", "lagMinutes": None}]
+    old = [{"contractId": "fx-reference.ecb.silver_rates", "relation": "x", "snapshot": 1, "state": "active", "lagMinutes": 1}]
+    build = [("fx-reference.rates", "rates/2", "build", "started", t[5], json.dumps(listed), None),
+             ("fx-reference.rates", "rates/2", "build", "started", t[5], json.dumps(listed[:1]), None),
+             ("fx-reference.rates", "rates/2", "build", "audited", t[6], None, None),
+             ("fx-reference.rates", "rates/1", "build", "started", t[1], json.dumps(old), None)]
+    ol_task, ol_dbt = "0193a2b4-0000-7000-8000-000000000001", "0193a2b4-0000-7000-8000-000000000002"
+    conn = Conn({"$refs": [], "WITH runs AS": [("fx-reference.rates", "rates/2", t[6], True, "", t[6])], '"task" = \'build\'': build,
+                 "WITH newest AS": [], '"query_usage"': not_found(),
+                 '"openlineage_run_id"': [("fx-reference.rates", ol_task), ("fx-reference.rates", ol_dbt)],
+                 '"run_event"': [(ol_task, None, "k2", "rates.build", "START", t[4]), (ol_task, None, "k2", "rates.build", "COMPLETE", t[7]),
+                                 (ol_dbt, ol_task, "k2", "rates.build.dbt", "COMPLETE", t[6]),
+                                 ("node-1", ol_dbt, "k2", "fx_reference_build.rates__base.daily.build.run", "COMPLETE", t[6])]})
+    pf = k2site.read_facts(conn, rel)["products"]["fx-reference.rates"]
+    assert pf["inputsRead"] == [{"contractId": "fx-reference.ecb.gold", "snapshot": None, "state": "paused", "lagMinutes": None},
+                                {"contractId": "fx-reference.ecb.silver_rates", "snapshot": "7123456789012345678", "state": "active", "lagMinutes": 12.5}]
+    assert pf["jobs"] == [{"namespace": "k2", "name": "rates.build", "runId": ol_task, "eventType": "COMPLETE", "eventTime": t[7]},
+                          {"namespace": "k2", "name": "rates.build.dbt", "runId": ol_dbt, "eventType": "COMPLETE", "eventTime": t[6]}]
+    assert pf["usage"] is None  # the usage view not built yet: no data, never a failed site
+    ol = next(params for sql, params in conn.calls if '"openlineage_run_id"' in sql)
+    events = next(params for sql, params in conn.calls if '"run_event"' in sql)
+    assert ol == ["rates/2"] and sorted(events) == sorted([ol_task, ol_dbt] * 2)
+
+
+def test_no_lineage_job_without_a_run_or_before_the_events_are_built(tmp_path: Path) -> None:
+    rel = release(tmp_path, product(), product("reference-data.calendars"))
+    conn = Conn({"$refs": [], "WITH runs AS": [("fx-reference.rates", "rates/2", T, True, "", T)], '"task" = \'build\'': [],
+                 "WITH newest AS": [], '"query_usage"': [], '"openlineage_run_id"': [("fx-reference.rates", "u-1")], '"run_event"': not_found()})
+    got = k2site.read_facts(conn, rel)["products"]
+    assert got["fx-reference.rates"]["jobs"] == [] and got["reference-data.calendars"]["jobs"] == []
+    assert got["reference-data.calendars"]["inputsRead"] is None  # never built
+
+
+def test_the_run_facts_file_is_i4s_shape_and_says_when_the_facts_were_not_read(tmp_path: Path) -> None:
+    f = facts(inputsRead=[{"contractId": "fx-reference.ecb.gold", "snapshot": "9", "state": "active", "lagMinutes": 0.5}],
+              jobs=[{"namespace": "k2", "name": "rates.build", "runId": "u-1", "eventType": "COMPLETE", "eventTime": T}],
+              usage={"queries30d": 4, "byTable": {}}, testsByName=[{"name": "t", "status": "pass", "failures": 0}])
+    current, _ = site(tmp_path / "read", product(), f=f)
+    got = json.loads((current / "run-facts.json").read_text())
+    assert got == {"schema": 1, "release": RELEASE_ID, "generatedAt": "2026-11-27T16:00:00.000000Z", "available": True, "products": {
+        "fx-reference.rates": {"lastRun": {"runId": "rates/scheduled__1", "at": "2026-11-27T15:40:00.000000Z", "ok": True,
+                                           "failedTasks": "", "lastOkAt": "2026-11-27T15:40:00.000000Z"},
+                               "inputsRead": [{"contractId": "fx-reference.ecb.gold", "snapshot": "9", "state": "active", "lagMinutes": 0.5}],
+                               "jobs": [{"namespace": "k2", "name": "rates.build", "runId": "u-1", "eventType": "COMPLETE",
+                                         "eventTime": "2026-11-27T15:40:00.000000Z"}]}}}
+    current, _ = site(tmp_path / "unread", product())
+    assert json.loads((current / "run-facts.json").read_text()) == {
+        "schema": 1, "release": RELEASE_ID, "generatedAt": "2026-11-27T16:00:00.000000Z", "available": False, "products": {}}
 
 
 @pytest.mark.parametrize("error", [trino.exceptions.HttpError("503"), ConnectionRefusedError(), not_found("PERMISSION_DENIED")])
