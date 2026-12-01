@@ -15,9 +15,9 @@ section 3's first table.
 
 | # | Task | MTTR target | Measured |
 |---|------|-------------|----------|
-| 1 | Run the four moments | <10 min | `demo: PASS 4 of 4 moments in 314 s` (2026-11-30, live) |
+| 1 | Run the four moments | <10 min | `demo: PASS 4 of 4 moments in 314 s` (2026-11-30, live); 293 s with the showing release live, then 304 s and 306 s on the baseline (2026-12-01, live) |
 | 2 | Record the baseline | <1 min | on the rehearsal only (`make deploy-rehearsal`, section 7d); **not yet run on the live stack** |
-| 3 | Reset to the baseline | <15 min | `demo-reset: PASS` in 109 s, 91 s after its `k2` namespace was dropped by hand, 60 s run again after it passed (`make deploy-rehearsal FAST=1`, section 7d, a connector product with a landed object, 2026-12-02); **not yet run on the live stack** |
+| 3 | Reset to the baseline | <15 min | `demo-reset: PASS` in 109 s, 91 s after its `k2` namespace was dropped by hand, 60 s run again after it passed (`make deploy-rehearsal FAST=1`, section 7d, a connector product with a landed object, 2026-12-02); 280 s on the live stack, exit 0 (2026-12-01, below) |
 | 4 | A moment failed | <15 min | not yet seen |
 
 ---
@@ -106,7 +106,22 @@ reset, which removes those passwords before its own deploy, from `main`:
 | 2 | a worktree of the showing tag | `make -C <worktree> password PRINCIPAL=dbt_world_population TO_FILE=1`, the same for `pub_world_population` (no `.env` needed; only a checkout that declares them issues them) |
 | 3 | any | `make release TAG=<showing tag>` (compiled from the tag, not the tree) |
 | 4 | live, at the showing tag | `git checkout <showing tag>`; `make deploy RELEASE=<showing release id>`; the DAG unpaused and triggered; `make demo` |
-| 5 | live, at `main` | `git checkout main`; `make demo-reset`; `make demo` |
+| 5 | live, at `main` (or the baseline tag), after the pre-reset `make backup` | `git checkout main`; wait for zero running one-shots; `make demo-reset`; `make demo` |
+
+Two things seen on the live showing of 2026-12-01 (`v3.0.0-beta.2-rc.1` over `v3.0.0-beta.2`):
+
+- **Unpausing the product DAG starts a catch-up scheduled run by itself**, before any manual trigger
+  (`scheduled__2026-12-01T06:34:00+00:00` beside the manual run, both `success`). Expect two runs; trigger
+  the manual one anyway, since moment (a) names the run it audited.
+- **The deploy's site step may print `catalog site: k2site: wrote /site/catalog/current; facts Trino did
+  not answer (TrinoQueryError)`** and still finish `ok`; the product's page served 200 (moment (a)). Read
+  it as a warning: the facts on the page were not refreshed; run `make demo` and read (a).
+
+Before step 5, wait for zero running one-shots, since a reset deploys and drops under them:
+
+```bash
+docker ps --filter label=com.k2.oneshot -q | wc -l     # 0
+```
 
 The live checkout must hold `scripts/k2-hostmem.py` at every step: the `k2-hostmem` timer runs it from the
 live checkout's path, and `v3.0.0-beta.1-rc.3` was cut before it was. Tag the showing release from
@@ -181,7 +196,14 @@ first (a reset that stopped past that drop), and once more after it passed. On 2
 passed: `demo-reset: PASS` in 109 s (the landing dropped after `k2.trial_gdp`), in 91 s with `drop
 TARGET=k2.trial_gdp: skipped absent`, and in 60 s run again (every drop `skipped absent`, the deploy
 skipped, `dag trial_gdp: skipped absent`). The rehearsal has no spool volume, so the spool step there is
-`skipped no volume`. **Not yet run on the live stack.**
+`skipped no volume`.
+
+**Measured**, live, 2026-12-01 (first live showing cycle; logs in `~/k2-logs/showing-2/`): candidate
+`v3.0.0-beta.2-rc.1` (`macro-economy.world-population`) over baseline `v3.0.0-beta.2`, images identical,
+release-diff 23 files added, no recreate, no Trino restart. `make release` 26 s; `make deploy PLAN=1`
+118 s; `make deploy` 129 s; `make demo` 293 s, PASS 4 of 4; `make demo-reset` 280 s, exit 0, ending
+`demo-reset: PASS baseline v3.0.0-beta.2-af26df3c98c7 live; removed macro-economy.world-population`; `make demo`
+after it twice, 304 s and 306 s, PASS 4 of 4 each.
 
 ---
 
@@ -216,7 +238,8 @@ curl -s '127.0.0.1:8095/v1/lineage/candles-eur?direction=up'   # (d)'s lineage: 
 
 ---
 
-**Last verified:** 2026-11-30, section 1 on the live stack; 2026-12-02, sections 2 and 3 on the
-rehearsal project only (`make deploy-rehearsal FAST=1`, every 7d check PASS); section 3's checkout table
+**Last verified:** 2026-12-01, sections 1 and 3 on the live stack (a showing cycle: deploy, `make demo`,
+`make demo-reset`, `make demo` twice, all passing); 2026-12-02, sections 2 and 3 also on the
+rehearsal project (`make deploy-rehearsal FAST=1`, every 7d check PASS); section 2 not run live; section 3's checkout table
 and failure table and section 4's commands written from `scripts/demo.py` and `scripts/deploy.py`, not run
 as a recovery.
