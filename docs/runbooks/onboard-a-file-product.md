@@ -342,6 +342,10 @@ dbt docs: k2-dbt: wrote /site/dbt-docs/tree-<id>
 site: <release id>
 ```
 
+That was before pull request #281: `make site` now prints `run records compacted (<n> s)` first, and a
+`facts` other than `read` names the facts not read and why
+([deploy-a-release.md section 8](deploy-a-release.md#8-the-sites-failed-or-are-stale)).
+
 `/catalog/` answered 200 with `cache-control: no-cache` and `x-content-type-options: nosniff`, and
 the content-security-policy `services/k2-api` sets. The live suite, run by `make release-verify`,
 printed `access-verify LIVE=1 passed: {'PASS': 82, 'FAIL': 0, 'SKIP': 30}`.

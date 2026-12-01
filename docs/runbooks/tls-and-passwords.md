@@ -105,8 +105,8 @@ make -s principals-status
 Each person (`p.*`) then gets `make password PRINCIPAL=<id>` in a terminal
 ([`create-or-rotate-a-principal.md`](create-or-rotate-a-principal.md) section 1). Trino's internal shared secret goes
 into `.env` once, never printed: `printf 'K2_TRINO_SHARED_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env`. Its holder
-can pose as a Trino node, so `.env` is its owner's alone: `make up` and `make access-verify LIVE=1` refuse a looser one
-(`scripts/check-env.py`), and the fix is printed:
+can pose as a Trino node, so `.env` is its owner's alone: `make deploy` and `make access-verify LIVE=1` refuse a looser one
+(`scripts/check-env.py --mode-only`), and the fix is printed:
 
 ```bash
 python3 scripts/check-env.py --mode-only

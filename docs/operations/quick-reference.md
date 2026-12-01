@@ -19,8 +19,9 @@ docker compose logs -f capture-binance               # one service
 docker stats --no-stream                             # live CPU / RAM per container
 ```
 
-`make up` and `make dev-up` refuse this host's stack until its MinIO credential is replaced;
-start or recreate services by name meanwhile, under the pause the operator guide describes
+`make up` and `make dev-up` refuse on every host (exit 2): the stack starts from a deployed release
+(`make deploy`). On this host `python3 scripts/check-env.py` also fails until its MinIO credential is
+replaced; start or recreate services by name meanwhile, under the pause the operator guide describes
 ([Read this first](./README.md#read-this-first-the-state-of-this-host),
 [section 6](./README.md#6-restart-or-recreate-one-service)). `make test` and `make gates` start
 throwaway containers of their own: not on a host short of memory while the stack runs.

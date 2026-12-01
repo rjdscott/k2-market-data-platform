@@ -161,7 +161,7 @@ catalog, MinIO and Redpanda, and writes nothing to them.
 > **Do not build under the live tag.** `spark-iceberg` has a `build:` section, so compose
 > builds this Dockerfile under whatever tag its `image:` line names. With the new
 > Dockerfile merged and the `image:` lines not yet moved, `docker compose build`,
-> `docker compose up --build` and `make dev-up` (which runs `docker compose up -d --build`)
+> and `docker compose up --build` (as `make dev-up` did before it refused, since ADR-058)
 > build the new image under the old tag and recreate `spark-iceberg` on it: the change goes
 > live unproven, and the rollback image loses its tag. Build by hand, under a new tag.
 

@@ -9,7 +9,7 @@ that failed, are [roll-back-a-release.md](./roll-back-a-release.md). Why it work
 **Run every command from the repo root with `set -a && . ./.env && set +a` loaded.** The defaults:
 `K2_RELEASES=$HOME/k2-releases` (created by the first `make release`, never removed or recreated),
 `K2_SECRETS=$HOME/k2-secrets`, compose project `K2_COMPOSE_PROJECT` (unset: the checkout directory's
-name, the project `make up` gives it; set but empty is refused; the live stack's `.env` sets it to the
+name, the project compose gives it; set but empty is refused; the live stack's `.env` sets it to the
 project its containers carry, `k2-market-data-platform`, see
 [first-cutover-to-releases.md](./first-cutover-to-releases.md)), Trino at
 `https://localhost:${K2_TRINO_PORT:-8443}` by name, with `${K2_SECRETS}/tls/ca.pem`. View statements come
@@ -586,8 +586,9 @@ record, the worst moment: the work is done and nothing says so.
 ## 8. The sites failed, or are stale
 
 **Symptom**, a deploy or rollback that reached done prints ``deploy: site: failed <reason>. <id> stays live
-and verified; the site is the one before: `make site` reruns it``; or the catalog pages at
-`http://127.0.0.1:8095/catalog/` describe run-time facts (newest publish, tests, freshness) older than a day.
+and verified; the site is the one before: `make site` reruns it``; or its `catalog site:` line ends in
+anything but `facts read`; or the catalog pages at `http://127.0.0.1:8095/catalog/` show run-time facts
+(newest publish, tests, freshness) as `unknown`, or older than a day.
 
 **Detection**, the command's output, and the deploy log's `site` record, `failed` with its `reason`. No
 alert covers it.
@@ -601,6 +602,22 @@ has no `k2-site` volume and prints `SKIP sites: ...`. The catalog's run-time fac
 `make site-install` regenerates both daily at 05:15 UTC, after the 04:30 backup, through a systemd user
 timer that loads `.env` as an operator does; `make site` runs it now, with `--strict` (the catalog's facts
 must read).
+
+Since pull request #281 the step first compacts the run records as their owner, `svc.platform`
+(`ALTER TABLE governance_build.run_records.run_record EXECUTE optimize`), and prints
+`run records compacted (<n> s)` before the `catalog site:` line. Each run-record row is written as its own
+data file, and before this the site's reads of them ran past their 30 s limit. A refused compaction
+fails the step with `run records not compacted: <error>` and the sites are written anyway. The
+catalog line ends in one of three ways:
+
+- `facts read`: every run-time fact was read;
+- `facts read but <group>: a query failed in Trino (<error name>); ...`: Trino answered with an error
+  for those groups (`publishes`, `runs`, `tests`, `usage`, `jobs`), whose facts the pages show as
+  `unknown: <why>`, the others read;
+- `facts Trino did not answer (<error type>)` or `facts Trino not asked: ...`: nothing was read.
+
+The outputs below were recorded before #281 and have no compaction line; the compaction is not yet
+seen on the live stack.
 
 **Recovery**
 
