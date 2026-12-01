@@ -36,10 +36,15 @@ def format_line(ts: str, s: dict) -> str:
     return f"{ts} mem_used={s['mem_used']} shmem={s['shmem']} avail={s['avail']} swap_used={s['swap_used']} psi_full60={s['psi_full60']:.2f}"
 
 
-def parse_line(line: str) -> dict:
-    """Old lines have no psi_full60; it is absent from the result."""
-    ts, *fields = line.split()
-    return {"ts": ts, **{k: float(v) for k, v in (f.split("=") for f in fields)}}
+def parse_line(line: str) -> dict | None:
+    """Old lines have no psi_full60; it is absent from the result. None for a line that does not
+    parse (a torn write): raising here would stop every later run, the bad line never scrolling out."""
+    try:
+        ts, *fields = line.split()
+        got = {"ts": ts, **{k: float(v) for k, v in (f.split("=") for f in fields)}}
+    except ValueError:
+        return None
+    return got if "avail" in got else None
 
 
 def decide(history: list[dict], now: dict) -> list[tuple[str, str, str]]:
@@ -70,7 +75,8 @@ def post(alerts: list[tuple[str, str, str]], now: datetime.datetime) -> None:
 def main() -> int:
     log = Path.home() / "k2-logs" / "host-mem.log"
     log.parent.mkdir(parents=True, exist_ok=True)
-    history = [parse_line(ln) for ln in log.read_text().splitlines()[-(LOW_LINES - 1):] if ln.strip()] if log.exists() else []
+    lines = log.read_text().splitlines()[-(LOW_LINES - 1):] if log.exists() else []
+    history = [p for p in map(parse_line, lines) if p]
     now = datetime.datetime.now().astimezone()
     s = sample(Path("/proc/meminfo").read_text(), Path("/proc/pressure/memory").read_text())
     with log.open("a") as f:

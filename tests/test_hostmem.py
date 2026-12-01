@@ -80,5 +80,15 @@ def test_failed_post_exits_1_after_logging(monkeypatch, tmp_path):
     assert len(log.read_text().splitlines()) == 5
 
 
+def test_torn_line_does_not_stop_the_run(monkeypatch, tmp_path):
+    monkeypatch.setattr(hm.Path, "home", lambda: tmp_path)
+    log = tmp_path / "k2-logs" / "host-mem.log"
+    log.parent.mkdir()
+    log.write_text(OLD + "\n2026-12-02T02:01:21+11:00 mem_used=3171\n\ngarbage\n")
+    assert hm.parse_line("garbage") is None and hm.parse_line("t mem_used=1 ava") is None
+    assert hm.main() == 0
+    assert hm.parse_line(log.read_text().splitlines()[-1])["avail"] > 0
+
+
 def test_runbook_exists():
     assert (ROOT / hm.RUNBOOK).is_file()

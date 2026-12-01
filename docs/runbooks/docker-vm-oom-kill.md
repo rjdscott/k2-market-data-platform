@@ -246,9 +246,9 @@ The reasoning behind the original sizing, and why it was wrong, is
 - **2026-12-01**, a second occurrence, and a different one. The host's out-of-memory killer
   killed the Docker VM at about 01:08 UTC. Later the host itself hung, at about 03:20 UTC, and was
   rebooted at about 04:19 UTC; the journal has no out-of-memory line for the hang, and its cause is
-  not yet diagnosed. `~/k2-logs/host-mem.log` (one line a minute at the time
-  of the hang) is the record of the memory in between. `HostMemoryLow` and `HostMemoryPressure`
-  (Detection above) were added in response; neither would have reported the hang.
+  not yet diagnosed. No memory record covers either event: `~/k2-logs/host-mem.log` starts at
+  04:30 UTC, after the reboot. `HostMemoryLow` and `HostMemoryPressure` (Detection above) were
+  added in response; whether either would have fired before the hang is not known.
 
 **Revisit when** the VM is killed a second time (then the owner's "keep the desktop light"
 decision has failed and the VM setting comes down), or the host's RAM or the VM setting
