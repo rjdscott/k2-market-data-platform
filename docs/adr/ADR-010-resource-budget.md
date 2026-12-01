@@ -870,3 +870,40 @@ PASS: bootstrap default within 25 CPU / 48 GiB; limits, pins and loopback ports 
 
 Headroom at the gated peak: 7.70 CPU and 18.375 GiB. The summary comment at the end of
 `docker-compose.yml` carries the same sums.
+
+### Outcome addendum (2026-12-01, Trino 5G to 7G)
+
+`trino` goes from 5G to **7G**, its heap unchanged at 2816M (`-Xms2816M -Xmx2816M` in
+`docker/trino/etc/jvm.config`), CPU unchanged at 2.0. Trino started at 2026-11-30T09:44Z on the
+phase 006 release, and its resident set kept growing at that fixed heap
+(`container_memory_rss{name="k2-trino"}`, UTC):
+
+| Time | Resident set |
+|------|--------------|
+| 2026-11-30 11:10 | 4.24 GiB |
+| 2026-11-30 13:10 | 4.66 GiB |
+| 2026-11-30 15:10 | 4.82 GiB |
+| 2026-11-30 17:10 | 4.91 GiB |
+| 2026-11-30 19:10 | 4.98 GiB |
+| 2026-11-30 21:20 (`docker stats`) | 5.07 GiB |
+
+Everything above the heap, about 2.2 GiB, is outside it, and `jvm.config` still does not cap
+direct memory. To keep a 48-hour soak alive the limit was raised by hand on the live container
+without a restart (`docker update --memory 6g` at 14:38Z, then `docker update --memory 7g` at
+20:11Z); no out-of-memory kill occurred. This addendum puts the same limit in
+`docker-compose.yml`. Revisit when the resident set passes 6 GiB, or when a diagnosis of what
+holds the off-heap memory lands, and then cap it in `jvm.config` instead of raising the limit.
+
+```
+$ python3 scripts/check-budget.py
+steady default         19 services   15.80 CPU   30.000 GiB
+bootstrap default      23 services   17.30 CPU   31.625 GiB
+bootstrap build        24 services   18.30 CPU   33.125 GiB
+bootstrap fetch        24 services   17.80 CPU   32.125 GiB
+bootstrap hot-gold     24 services   21.30 CPU   39.625 GiB
+bootstrap tools        24 services   18.30 CPU   33.625 GiB
+PASS: bootstrap default within 25 CPU / 48 GiB; limits, pins and loopback ports hold across 8 Dockerfiles and 143 scripts and workflows
+```
+
+Headroom at the gated peak: 7.70 CPU and 16.375 GiB. The summary comment at the end of
+`docker-compose.yml` carries the same sums.

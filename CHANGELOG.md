@@ -11,7 +11,78 @@ layouts and commands, without notice. `3.0.0` is reserved for the release gate t
 `3.0.0-beta.1` marks the demo point of
 [the unified product platform plan](docs/plans/2026-11-26-unified-product-platform/README.md).
 
-## [Unreleased]
+## [3.0.0-beta.1] - 2026-12-01
+
+The first beta, in a reduced shape: `main` at the merge of this pull request. The owner decided on 2026-12-01
+to tag before several of the exit steps of phase 007 and to observe the running beta instead; "Known and open"
+below says which steps and why. Since `3.0.0-alpha.8` (`56f59fc5`, whose detail is the entry below):
+
+### Added
+
+- `macro-economy.world-gdp`, the demo's onboarding product: the World Bank's GDP indicator, paged daily into
+  `silver_gdp`, a `full_reader` grant for `p.analyst-a`, the access rows and its catalog golden, its parser
+  and audits, and `onboard-rehearsal.sh`, a paged product end to end with a real fetch (pull request #263).
+
+### Changed
+
+- Trino's container limit is 7G: the resident set passed 5 GiB at a fixed heap (pull request #266).
+
+### Fixed
+
+- `make spine-e2e` keeps the logs of a failed run (pull request #265), and the rehearsal's canary delay is 600
+  minutes, so rows published at R1 stay hidden for the whole chain.
+- A dbt build that fails inside a model no longer wedges its product. On 2026-12-01 a Trino error during
+  `kraken_trades`'s MERGE at 04:36 UTC left dbt's temporary view `silver_trade__dbt_tmp`, which the rollback did
+  not drop, and the drift check refused the next 25 builds (04:40 to 06:40 UTC) until the view was dropped by
+  hand as `dbt_kraken_trades` at 06:41; `load`, `audit` and `publish` passed throughout, so bronze lost nothing,
+  and the 06:45 build passed and published. The wrapper now drops each output's `<table>__dbt_tmp` and
+  `<table>__dbt_backup` as the builder after a rollback and again before the drift check of every build, never
+  a table holding a tag; a drop that fails is in the result line as `transientLeft`, the build's own exit
+  unchanged, and the next drift check still refuses what is left (`clear_transient()` in
+  `docker/dbt-runner/k2_dbt.py`; [airflow-scheduling.md](docs/runbooks/airflow-scheduling.md) section 2, pull
+  request #267).
+
+### Proved
+
+On the tagged tree, 2026-12-01:
+
+- `make test` passed.
+- `make spine-e2e`, every stage but the full rehearsal, passed: eight stages in 3006 s.
+- `make demo` passed 4 of 4 moments on the live stack.
+- `make release-verify` was clean.
+- The full rehearsal last passed at `56f59fc5` (tag `v3.0.0-alpha.8`) and was not run again on this commit.
+
+### Known and open
+
+- **The 48-hour data-path soak did not complete.** The first run reached hour 26 and the second hour 2 before
+  the host went down, twice on 2026-12-01: the first an out-of-memory kill of the Docker Desktop VM, the second
+  a hard hang with no kernel record. The owner decided there is no soak gate: the running beta is observed
+  instead. No soak benchmark is published; the delete-file bound and the chain's p50 and p90 are unmeasured.
+- **The cause of the two host failures is not diagnosed.** The Docker Desktop VM was capped at 40 GiB after the
+  first.
+- **Trino's resident memory grows at a fixed heap.** The container limit is 7G (pull request #266); the cause
+  is not diagnosed.
+- **No phase audit or adversarial review exists for phases 006 and 007.** One full review follows the beta tag.
+  Plan 007's "no open critical or high finding" is therefore unproven at this tag.
+- **Not built, planned before the demo tag:** the replay export over the Kraken landing; notebooks through
+  Trino (`make test` still skips them); a deprecate-and-retire runbook; the ADR-028 Outcomes for its section 4
+  and for REST under section 6; the walkthrough `docs/operations/demo.md`; the catalog, lineage, search and
+  REST screenshots and the recorded run.
+- **Not yet run on the live stack:** `make demo-reset`, the second-product showing cycle, `make demo` twice
+  from a reset, and the 12-hour window on the final build.
+- **`tests/test_demo.py` fails when the live `.env` is loaded into the shell that runs `make test`**: two
+  cases read `K2_COMPOSE_PROJECT`. Run `make test` in a clean shell.
+- **`make release-verify` run without `.env` loaded reports 21 storage-key rows as failures** instead of
+  refusing at the start: the preflight that deploy has is not run by verify.
+- **After a host restart Airflow started overdue runs before Trino had loaded its authenticators.** Three
+  hourly runs failed once, and one hourly listing snapshot of `kraken_instruments` was missed.
+- **A one-off Trino `Checksum verification failure` on its single node** was seen once, at 2026-12-01 04:36
+  UTC, reading a task's results inside `kraken_trades`'s MERGE (`GENERIC_INTERNAL_ERROR`). It is not diagnosed.
+- **The stack was down from about 03:20 to 04:22 UTC on 2026-12-01**, so Kraken trades of that hour were not
+  captured.
+- Still open from `3.0.0-alpha.8`, below, except its line "Not in this entry", which this entry supersedes.
+
+## [3.0.0-alpha.8] - 2026-12-01
 
 Phases 006 and 007 of the unified product platform plan, "Catalog, metadata, lineage and usage" and "REST
 complete, demo readiness and the tag", toward `3.0.0-alpha.8` and `3.0.0-beta.1`: pull request #261 (the

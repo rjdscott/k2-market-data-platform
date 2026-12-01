@@ -92,3 +92,5 @@ rows against their expectation rows; (d) bronze `main` unmoved after the corrupt
 its prior snapshot after the failing test, and the lineage route's three domains. The tag is
 placed only after the four moments have been shown live, and the walkthrough names the
 recording and screenshots made from that run.
+
+_Phase 007 landed 2026-12-01, tag `v3.0.0-beta.1`, in a reduced shape: the owner tagged before several exit steps and observes the running beta instead; what was not done is under "Known and open" in the `3.0.0-beta.1` entry of [`CHANGELOG.md`](../../../CHANGELOG.md)._

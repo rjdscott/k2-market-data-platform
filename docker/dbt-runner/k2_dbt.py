@@ -30,7 +30,9 @@ docs/research/2026-11-26-release-spine-spikes.md. In order:
    tag stands (I-9) to C and its slot's columns, made if missing; then the catalog drift check,
    with the run-record comparison (each audited tag, each slot tag against the audited records),
    must find nothing in this product's namespaces (Live.drift). No rollback or reconcile moves a
-   slot. A full refresh of a lost output builds on a new table, which holds no ref of the old one,
+   slot. Before the drift check, dbt's own relations beside the outputs that a dead or failed build
+   left are dropped as the builder (clear_transient()); one that cannot be is still the check's
+   drift. A full refresh of a lost output builds on a new table, which holds no ref of the old one,
    so its first publish holds that day's slot alone and the other slot views fail closed until
    their days publish; a full refresh of a standing table (dbt's create-or-replace keeps the table
    and its history) leaves each older slot on the snapshot it was tested as.
@@ -42,7 +44,9 @@ docs/research/2026-11-26-release-spine-spikes.md. In order:
 3. `started` per output, with `snapshot_before`, its main, and each input's `lagMinutes` (lag()).
 4. one `dbt build --selector <fence> --vars <k2_inputs, k2_run_id, k2_release>` as the builder,
    unit tests inside it (spike d). Any non-zero exit is a failed build.
-5. on a failure, every output whose main moved is restored as the builder, `rolled_back`.
+5. on a failure, every output whose main moved is restored as the builder, `rolled_back`; then
+   dbt's own relations beside the outputs are dropped (clear_transient()), so the failure does not
+   wedge every later run at the drift check (2026-12-01).
 6. on a pass, as the publisher: each moved main must be this dbt invocation's own commit
    (built_here(): committed by a query that carried this run's client tag, or that dbt reported),
    then each incremental output compacted where it needs it (compact(): ALTER TABLE ... EXECUTE
@@ -61,8 +65,9 @@ after the tests (pages); 4 a required input was never tested. The last stdout li
 path, is the XCom {"exit": n, "expire": [{"table": <relation>, "ids": [...]}]}: the failed build's
 snapshots, which the Spark `expire` task removes by id; a degraded publish adds "degraded": true
 and "warned", a compaction "compacted": [{"table", "files", "deleteFiles"}] or
-"compactionSkipped": [{"table", "why"}]; with --openlineage-parent, a run that reached step 4 adds
-"openlineage": its events, or {"dropped", "bytes"} over OPENLINEAGE_BYTES, or [] (lineage()), and its
+"compactionSkipped": [{"table", "why"}]; a failed build whose dbt relations were not all dropped
+"transientLeft": ["<relation>: <why>", ...], its exit unchanged; with --openlineage-parent, a run
+that reached step 4 adds "openlineage": its events, or {"dropped", "bytes"} over OPENLINEAGE_BYTES, or [] (lineage()), and its
 rows after step 4 carry the dbt command's run as openlineage_run_id. dbt's own output goes to stderr.
 
 Trust: identifiers come from the compiled release only, each part held to k2gen's IDENTIFIER and
@@ -70,7 +75,8 @@ quoted by k2gen's quote_relation; snapshot ids pass snap() (an int, never a stri
 passwords are read from their files at connect time, never logged (log() scrubs every one read),
 never in an argument list. Trino cannot move a tag (spike g), so the tag commit and the current
 view SQL are the two calls to Lakekeeper's REST API, at K2_CATALOG_URI (steps 1 and 6), beside the
-drift check's own reads and step 3's read of each input's table metadata (svc.runs may read only
+drift check's own reads, clear_transient()'s listing of the outputs' namespace (steps 1 and 5) and
+step 3's read of each input's table metadata (svc.runs may read only
 `t$refs` in Trino, which holds no commit time); listing and cancelling the builder's orphaned
 queries (step 1), and listing the queries that carried this run's client tag (step 6), are the
 calls to Trino's own REST API, as the builder.
@@ -396,6 +402,45 @@ def held(io: Any, rel: str) -> set[int]:
     return set() if io.refs("builder", rel) is None else io.snapshots(rel)
 
 
+DBT_TRANSIENT = ("__dbt_tmp", "__dbt_backup")  # dbt's make_temp_relation and make_backup_relation suffixes
+
+
+def transient(ctx: Ctx) -> list[str]:
+    """The relations dbt makes beside an output while it builds it, and drops when the model ends
+    well: `<table>__dbt_tmp` and `<table>__dbt_backup`, of this product's own outputs, in each
+    output's own namespace. Names, never a pattern: none is a relation the release declares, since a
+    contract's table name holds no `__` (k2gen TABLE_NAME), and one over MAX_IDENTIFIER is a name
+    the catalog cannot hold, so dbt never made it."""
+    return [rel for o in ctx.outputs for suffix in DBT_TRANSIENT
+            if len((rel := o.relation + suffix).rsplit(".", 1)[1]) <= k2.MAX_IDENTIFIER]
+
+
+def clear_transient(ctx: Ctx, io: Any) -> list[str]:
+    """Drops, as the builder, each relation of transient() the catalog holds. A build that fails
+    inside a model leaves it: dbt-trino drops an incremental merge's `__dbt_tmp` view only after the
+    MERGE, and the drift check of every later run refused that view (2026-12-01). A table holding a
+    tag is never dropped. Never raises, so it masks no outcome: returns one line per relation it
+    could not drop or read, for the caller to report; the drift check still sees what is left."""
+    rels = transient(ctx)
+    try:
+        found = {ns: io.present(ns) for ns in {rel.split(".")[1] for rel in rels}}
+    except Exception as e:
+        return [scrub(f"dbt's relations beside the outputs not listed: {type(e).__name__}: {e}")]
+    failed = []
+    for rel in rels:
+        _, ns, name = rel.split(".")
+        if (kind := found[ns].get(name)) is None:
+            continue
+        try:
+            if kind == "table" and (tags := sorted(n for n, (t, _) in (io.refs("builder", rel) or {}).items() if t == "TAG")):
+                raise Refused(f"it holds tag(s) {', '.join(tags)}: never dropped")
+            io.sql("builder", f"DROP {'VIEW' if kind == 'view' else 'TABLE'} {relation(rel)}")
+            log(f"{rel}: dbt's {kind}, left by a failed build, dropped")
+        except Exception as e:
+            failed.append(scrub(f"{rel}: {type(e).__name__}: {e}"))
+    return failed
+
+
 def drop_view(view: k2.View) -> str:
     """The publisher's DROP of a reader view, through the build catalog as create_view names it."""
     catalog, namespace, name = view.relation.split(".")
@@ -525,6 +570,8 @@ def reconcile(ctx: Ctx, io: Any) -> None:
             if have is None or catalog_drift.tokens(have) != catalog_drift.tokens(lake.view_sql(v, list(cols))):
                 log(f"reconcile {v.relation}: {'made' if have is None else 'put back'} over its slot's columns")
                 io.sql("publisher", lake.view_update(v, cols, cols)[1])
+    for line in clear_transient(ctx, io):  # stop_orphans ran first: no query of this product's builder still makes one
+        log(f"reconcile: {line}")
     let_through = {line for o in lost for line in lost_lines(ctx, o)}
     differences = [d for d in io.drift()["differences"] if d not in let_through]
     if differences:
@@ -1128,6 +1175,11 @@ def run(ctx: Ctx, io: Any, xcom: dict[str, Any] | None = None) -> tuple[int, lis
         if outcome:
             log(f"dbt build {'failed its tests' if outcome == 1 else 'failed'} (exit {code}); restoring the outputs")
             rollback(ctx, io, before, invocation, expire)
+            if left := clear_transient(ctx, io):  # reported beside the build's own exit, never instead of it
+                for line in left:
+                    log(f"rollback: {line}")
+                if xcom is not None:
+                    xcom["transientLeft"] = left
             return outcome, expire
         return publish(ctx, io, before, invocation, reported(results) | io.tagged(tag), window, warned(results), xcom, tag), expire
     except Exception as e:
@@ -1330,6 +1382,12 @@ class Live:
             raise Refused(f"warehouse {warehouse} is not this product's")
         status, _ = catalog_drift.call("POST", f"{self.cat().base}/transactions/commit", {"table-changes": changes})
         return status
+
+    def present(self, ns: str) -> dict[str, str]:
+        """The relations of a namespace of the product's warehouse, as the drift check reads them
+        from the catalog: name to 'table' or 'view'."""
+        cat = self.cat()
+        return {t: "table" for t in cat.tables(ns)} | {v: "view" for v in cat.views(ns)}
 
     def view_sql(self, view: k2.View) -> str | None:
         _, ns, name = view.relation.split(".")
