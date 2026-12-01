@@ -66,8 +66,8 @@ permissions. Market data is the first tenant; the value is in joining products a
 | [The plan to the demo tag](docs/plans/2026-11-26-unified-product-platform/README.md) and [to release](docs/plans/2026-11-26-unified-product-platform-to-release/README.md) | The phases, each with an exit a command proves |
 | [The research note](docs/research/2026-11-26-unified-platform-architecture.md) | How the design was chosen: three competing designs, a judge, adversarial reviews, spikes |
 
-Everything below this section, and chapters 04 to 19 of the architecture book, describe **what
-runs today**. Each phase of the plan updates them in the pull request that makes a change real.
+Everything below this section, and chapters 21 to 26 of the architecture book, describe **what
+runs today**; chapters 04 to 19 describe the platform underneath. Each phase of the plan updates them in the pull request that makes a change real.
 
 ## Overview
 

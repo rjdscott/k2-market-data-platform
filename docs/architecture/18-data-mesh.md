@@ -251,6 +251,6 @@ them and `make test` includes it.
 - [ADR-033](../adr/ADR-033-data-mesh-four-domains.md), the four domains and their owners;
   [ADR-046](../adr/ADR-046-governance-domain-and-quality-results.md), the fifth, governance
 - [Chapter 21](21-releases-and-deploy.md), the checks, the compiler and the release
-- [Golden path](../development/golden-path.md), adding a product
+- [Golden path](../development/golden-path.md), the index of the file, Kafka and public-API onboarding runbooks
 - [`contracts/schema/README.md`](../../contracts/schema/README.md), where each K2 field sits in an ODCS contract
 - [09-lake-layers.md](09-lake-layers.md), [13-schema-design.md](13-schema-design.md), [14-partitioning-strategy.md](14-partitioning-strategy.md), the tables the retired products were made of
