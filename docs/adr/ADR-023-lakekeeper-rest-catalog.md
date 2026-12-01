@@ -1,6 +1,6 @@
 # ADR-023: Lakekeeper REST catalog on MinIO
 
-**Status:** Proposed; built in Phase D and the lake's catalog since, see Outcome (2026-12)
+**Status:** Accepted (2026-12-02); built in Phase D and the lake's catalog since, see Outcome (2026-12)
 **Date:** 2026-08-26
 **Author:** Rob Scott
 **Category:** Storage
