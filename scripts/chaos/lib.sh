@@ -207,7 +207,7 @@ die() { printf 'chaos: %s\n' "$*" >&2; exit 1; }
 
 require_running() {
   docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null | grep -qx true \
-    || die "$1 is not running. Bring the stack up first: make up"
+    || die "$1 is not running. Bring the stack up first: make deploy RELEASE=<id> (docs/runbooks/deploy-a-release.md)"
 }
 
 preflight() {

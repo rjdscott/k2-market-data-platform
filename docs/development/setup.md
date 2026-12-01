@@ -16,9 +16,15 @@ rolling out a change) is the [operator guide](../operations/README.md).
 
 ```bash
 cp .env.example .env      # then replace every change-me-in-production value: the operator guide, section 1, has a command for it
-make up                   # refuses while one is left, or MINIO_ROOT_USER = MINIO_ROOT_PASSWORD
-make health
+python3 scripts/check-env.py   # fails while one is left, or MINIO_ROOT_USER = MINIO_ROOT_PASSWORD
 ```
+
+The stack then starts from a deployed release, not from `make up`, which refuses and prints
+where to go (exit 2): Trino reads its etc and rules only from a release
+([ADR-058](../adr/ADR-058-deploy-sealed-releases-by-pointer-swap.md)). Follow
+[first cutover to releases](../runbooks/first-cutover-to-releases.md) once, then
+`make release TAG=<annotated tag>` and `make deploy RELEASE=<id>`
+([deploy a release](../runbooks/deploy-a-release.md)), then `make health`.
 
 Two values in `.env` are host-specific, not secrets:
 
@@ -31,8 +37,8 @@ Two values in `.env` are host-specific, not secrets:
   2026-11-27) are the Airflow and Trino host ports. `K2_AIRFLOW_PORT` also feeds Airflow's own base URL, so moving it
   moves the links its UI builds; set either if something else on the host owns the port.
 
-`make up` builds three images on the first run: the Rust `k2-capture` binary, `k2-airflow`
-and the Spark image (which bakes the Kafka and Avro jars, each pinned by sha256). Allow **several minutes**; subsequent starts are seconds. Services come up healthy in
+The first `make release` builds the images, the Rust `k2-capture` binary, `k2-airflow` and the
+Spark image (which bakes the Kafka and Avro jars, each pinned by sha256) among them. Allow **several minutes**. Services come up healthy in
 dependency order: Redpanda, then `redpanda-init` creates the topics, registers the nine v3 Avro
 subjects and exits (9 topics of 12 partitions, 108 in all, `market.crypto.v3.{raw,trades,book}.<ex>`;
 the six v2 topics were deleted at the Phase E cutover on 2026-08-27 and are not recreated),
@@ -41,19 +47,15 @@ then the three `capture-*` containers.
 Never commit `.env`. Everything reads its secrets from it; nothing in the repo hardcodes a
 password.
 
-### The safe bring-up (after the first run)
+### After the first run
 
-`make up` is `scripts/check-env.py`, then the raw `docker compose up -d`. For everyday use,
-`make dev-up` runs the maintainer's bring-up checklist instead: the same `.env` check, then
-it recreates any service holding a
-directory bind mount that changed in the last commit
-(see the [bind-mount gotcha](../../docker/README.md#troubleshooting)), then runs
-`scripts/health.sh` — the same checks as `make health` — before declaring success.
-`bash scripts/dev-up.sh --dry-run` prints what it would do without touching anything.
+`make dev-up` refuses as `make up` does: its checklist, `scripts/dev-up.sh`, starts the
+checkout's compose with `docker compose up -d --build`, not the release's. A change reaches the
+running stack through a release and `make deploy`.
 
-**A stack built before 2026-11-26 is refused, for now.** Its `.env` carries the MinIO pair
-the guard rejects (SECURITY.md), so `make up` and `make dev-up` stop at `check-env: FAIL`
-until that credential is replaced. Do not edit the pair in `.env` to get past it: each
+**A stack built before 2026-11-26 fails the credential check, for now.** Its `.env` carries the
+MinIO pair the guard rejects (SECURITY.md), so `python3 scripts/check-env.py` prints
+`check-env: FAIL` until that credential is replaced. Do not edit the pair in `.env` to get past it: each
 Lakekeeper warehouse keeps its own stored copy, and the lake stops writing. What to run
 instead, and the condition that ends it, are in the operator guide:
 [Read this first](../operations/README.md#read-this-first-the-state-of-this-host), and

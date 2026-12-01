@@ -101,7 +101,7 @@ Starting, stopping, recreating one service and rolling out a change on the live 
 ## Troubleshooting
 
 **ClickHouse is not running**
-- Expected: it is paused behind the compose profile `hot-gold` ([ADR-057](../docs/adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)), so `make up` does not start it
+- Expected: it is paused behind the compose profile `hot-gold` ([ADR-057](../docs/adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)), so no deploy starts it
 - Before any restart, check the XML parses: `python3 -c "import xml.etree.ElementTree as E; E.parse('docker/clickhouse/config.xml'); E.parse('docker/clickhouse/users.xml')"` (silent on success)
 
 **Redpanda health check failing**

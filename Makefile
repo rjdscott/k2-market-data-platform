@@ -10,12 +10,17 @@ export K2_GIT_SHA
 help:  ## Show available targets
 	@grep -h -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
 
-up:  ## Start the full stack (builds images on first run); refuses a .env with placeholder or guessable secrets
-	python3 scripts/check-env.py
-	docker compose up -d
+# Since the cutover to releases (ADR-058) a bare compose up does not bring the stack up: Trino reads
+# its etc and rules only from a deployed release, and deploy runs the release's own compose file
+# with every image pinned. Both targets refuse rather than start a stack the release does not describe.
+REFUSE_UP = { echo "make $@: refused: a bare docker compose up does not bring the stack up; Trino reads its etc and rules only from a deployed release (ADR-058)"; \
+	echo "  a fresh clone: docs/runbooks/first-cutover-to-releases.md; then make release TAG=<annotated tag> and make deploy RELEASE=<id> (docs/runbooks/deploy-a-release.md)"; } >&2; exit 2
 
-dev-up: ## Bring the stack up the safe way (override, rebuild, recreate mount holders, health, data-flow probe)
-	bash scripts/dev-up.sh
+up:  ## Refused, exit 2: the stack starts from a deployed release (make release, make deploy); prints the runbooks to follow
+	@$(REFUSE_UP)
+
+dev-up: ## Refused, exit 2, as `make up`: its compose up --build would start the checkout's compose, not the release's
+	@$(REFUSE_UP)
 
 health: ## Is it up: every service healthy, a message on every venue in the last 2 min, the book switch, the backup (the lake checks SKIP until phase 004)
 	bash scripts/health.sh

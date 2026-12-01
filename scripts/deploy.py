@@ -214,7 +214,7 @@ def ctx_from_env(tmp: Path) -> Ctx:
     env = os.environ
     root = Path(env.get("K2_RELEASES") or Path.home() / "k2-releases").absolute()
     home = Path(env.get("K2_HOME") or HERE.parent).absolute()
-    # Unset: the project `make up` gives the checkout, its directory's name as compose spells it
+    # Unset: the project compose gives the checkout, its directory's name as compose spells it
     # (ponytail: lowercased, [a-z0-9_-] kept). Set but empty: refused in _main (review R1 M1).
     project = env.get("K2_COMPOSE_PROJECT", re.sub(r"[^a-z0-9_-]", "", home.name.lower()))
     return Ctx(root=root, secrets=Path(env.get(model.SECRETS_ENV) or Path.home() / "k2-secrets").absolute(),

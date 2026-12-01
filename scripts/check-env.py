@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Refuses to start the stack on a credential anyone can guess. `make up` and
-scripts/dev-up.sh run it before `docker compose up`; a bare `docker compose up -d`
-does not (SECURITY.md).
+"""Refuses a credential anyone can guess. scripts/dev-up.sh runs it before `docker compose up`;
+`make up` ran it too until it refused for ADR-058, and `make deploy` runs only its --mode-only,
+so run it by hand on a new .env (SECURITY.md).
 
     python3 scripts/check-env.py [--env-file FILE]   # default: what compose reads, .env and the shell
     python3 scripts/check-env.py --mode-only [--env-file FILE]   # the file's mode alone

@@ -8,6 +8,7 @@ Here any such target, or one two mk files share, is a failure. A stub target fai
 (exit 2), so nothing calls one and reads a pass.
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -91,3 +92,19 @@ def test_a_planted_stub_is_held_to_the_rule(tmp_path, recipe, caught):
     (root / "mk" / "zz-planted.mk").write_text(f".PHONY: zz-stub\nzz-stub:  ## NOT BUILT until a later step\n{recipe}")
     assert stubs(root)[-1:] == ["zz-stub"]
     assert bool(stub_problems(root)) is caught, stub_problems(root)
+
+
+@pytest.mark.parametrize("target", ["up", "dev-up"])
+def test_up_refuses_and_names_the_release_path(tmp_path, target):
+    # Since ADR-058 a bare compose up does not bring the stack up: each refuses, starts nothing (a
+    # docker or python3 call would be logged) and names the runbooks the stack starts from.
+    (tmp_path / "repo").mkdir()
+    root, tools, log = copy_of_makefiles(tmp_path / "repo"), tmp_path / "bin", tmp_path / "calls"
+    tools.mkdir()
+    for tool in ("docker", "python3"):
+        (tools / tool).write_text(f'#!/bin/sh\necho "{tool} $*" >> {log}\n')
+        (tools / tool).chmod(0o755)
+    out = subprocess.run(["make", "-s", "-C", str(root), target], capture_output=True, text=True,
+                         env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"})
+    assert out.returncode == 2 and not log.exists(), (out.returncode, log.exists() and log.read_text())
+    assert "docs/runbooks/first-cutover-to-releases.md" in out.stderr and "docs/runbooks/deploy-a-release.md" in out.stderr
