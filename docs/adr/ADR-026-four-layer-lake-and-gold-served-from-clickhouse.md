@@ -1,6 +1,6 @@
 # ADR-026: Four lake layers per venue, gold canonical, gold served indefinitely from ClickHouse
 
-**Status:** Accepted
+**Status:** Accepted, Implemented in Phase E; its serving clause, gold served indefinitely from ClickHouse, **suspended by [ADR-057](ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)** for the platform build, and its four lake layers retired with the old pipeline under [ADR-056](ADR-056-unified-data-product-platform.md), both on 2026-11-26; see Outcome (2026-12)
 **Date:** 2026-08-27
 **Author:** Rob Scott
 **Category:** Data model / Storage
@@ -142,3 +142,36 @@ Supersedes [ADR-024](ADR-024-unified-bronze-tables-in-the-lake.md) in full and
 - [Plan 004 — Phase E](../plans/2026-08-26-v3-quant-research-platform/004-phase-e-hot-tier.md) — implements this.
 - [ADR-021](ADR-021-raw-first-archive-and-lineage.md) (raw first), [ADR-022](ADR-022-exactly-once-via-snapshot-offsets.md) (offsets in the snapshot), [ADR-024](ADR-024-unified-bronze-tables-in-the-lake.md) amendment (the measurements that undid the unified key).
 - `docs/runbooks/lake-audit-failed.md` §2, `scripts/chaos/results/2026-08-27.tsv`.
+
+---
+
+## Outcome (2026-12)
+
+**Built as decided.** Phase E (tag `v3-phase-e`, 2026-08-27, whose message reads "four lake layers
+(bronze/silver per venue, gold canonical), ClickHouse gold served tier") built the four
+[layers](glossary.md#raw-bronze-silver-gold) in the lake and a ClickHouse `gold` database with no TTL
+(the header of `docker/clickhouse/ddl/10-gold-tables.sql`). ClickHouse filled its gold from the Avro
+trade and book topics through Kafka engine tables (ClickHouse tables that read broker topics as they
+grow), with the lake's gold as the source of a reload by pull
+([ADR-025](ADR-025-clickhouse-derived-hot-tier.md)). `raw.pcap` was designed and never built
+(`docs/architecture/12-data-strategy.md`).
+
+**"All retained indefinitely" held for 91 days.** On 2026-11-26 UTC, phase 000 of the unified platform
+plan ([ADR-056](ADR-056-unified-data-product-platform.md)) copied every table of the old pipeline to the
+host, compared each copy with the store, and only then dropped the table; the ingest that wrote the
+layers is archived in `legacy/v3-lake-ingest/` (its README; CHANGELOG `3.0.0-alpha.2`, Removed;
+[ADR-050](ADR-050-order-book-capture-paused-during-platform-build.md)'s Outcome names the copy's
+directory). The same day [ADR-057](ADR-057-clickhouse-hot-tier-paused-during-platform-build.md) suspended
+"gold served indefinitely from ClickHouse" for the build and stopped the container at 14:21 UTC, keeping
+its volume and DDL behind compose profile `hot-gold`.
+
+**What took the layers' place.** Each data product now carries its own layers, only those that add a
+guarantee ([ADR-055](ADR-055-products-defined-once-in-odps-and-odcs-documents.md)): a
+[landing](glossary.md#landing-zone) per product that keeps what the source sent
+([ADR-036](ADR-036-connectors-land-verbatim-then-publish-bronze-after-audit.md),
+[ADR-063](ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md)), bronze published after
+an audit, and silver and gold built per product by dbt
+([ADR-062](ADR-062-dbt-builds-silver-and-gold-per-product-through-one-wrapper.md)). The per-venue idea
+survived as a per-product one: Kraken's trades are the product `market-capture/kraken-trades`, typed in
+its own `silver_trade`, and the cross-venue model is the product `market-analytics/canonical-trades`, a
+union over its venue inputs with Kraken the only one so far (CHANGELOG `3.0.0-alpha.6`, Added).

@@ -1,6 +1,6 @@
 # ADR-028: Non-goals and honest limits of a single-host research platform
 
-**Status:** Accepted
+**Status:** Accepted; lifted in part by its Outcomes: § 11 for the lake's contracts, § 6 for SQL and then for REST, § 8 for SQL through Trino, § 12 in part, and § 4 for products beyond crypto (Outcome 2026-12)
 **Date:** 2026-08-28
 **Author:** Rob Scott
 **Category:** Scope
@@ -418,3 +418,31 @@ What did not: retention deletes no row a table holds. A Kafka product's landing 
 read, without limit, until the 3.0 release gate sets its retention
 ([ADR-063](ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md)), so for those landings
 the disk is still the only limit, and section 12's rejection of a row TTL stands.
+
+## Outcome (2026-12, a REST API and products beyond crypto)
+
+**§ 6 is lifted for REST.** `k2-api`, a read-only HTTP service (`services/k2-api/`, Python and FastAPI),
+has served the product catalog and the data products on `127.0.0.1:${K2_API_PORT:-8095}` since release
+`v3.0.0-alpha.5` (2026-11-27, phase 003 of the unified platform plan); `v3.0.0-alpha.8` added a keyset
+cursor, `as_of` over the last seven days and lineage (CHANGELOG). Not by § 6's own trigger: no consumer
+without a database connection asked for it. [ADR-056](ADR-056-unified-data-product-platform.md) made
+REST one of the two ways a reader reaches a product, beside SQL through Trino. The costs § 6 named came
+with it, and are paid this way: auth is an API key per reader, of which only a sha256 hash is kept, and
+every data request runs on Trino as the caller, so REST adds no second set of access rules
+([ADR-059](ADR-059-access-rules-compiled-default-deny-over-two-catalogs-per-domain.md)); pagination is
+the cursor; the deployment is one container in the default set, at 0.5 CPU / 512M
+(`docker-compose.yml`). [ADR-005](ADR-005-kotlin-spring-boot-api.md)'s Spring Boot design stays unbuilt:
+the API that exists is not that one.
+
+**§ 4 is lifted for products beyond crypto.** The platform holds a foreign-exchange domain,
+`fx-reference` (the ECB's daily reference rates from `v3.0.0-alpha.4`, the crosses between them from
+`v3.0.0-alpha.7`), and a macroeconomic one, `macro-economy` (the World Bank's GDP by economy and year,
+from `v3.0.0-beta.1`), each fetched from its publisher's public file or API (`contracts/domains.yaml`,
+`contracts/fx-reference/`, `contracts/macro-economy/`). Also not by
+§ 4's trigger: ADR-056 made the platform domain-agnostic. What § 4 said is expensive still holds: these
+are daily reference data, not market feeds, so no equities or futures feed is captured and no corporate
+action, auction or halt is modelled. The venue count moved the other way: the captures still write all
+three venues to Redpanda, but the lake holds one, Kraken, since `v3.0.0-alpha.6`.
+
+**What did not change.** § 5 stands: the one call to a venue's REST API, Kraken's instrument listing
+read hourly by `market-capture/kraken-instruments`, is reference data, not a backfill of trades.

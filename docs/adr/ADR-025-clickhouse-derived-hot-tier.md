@@ -1,6 +1,6 @@
 # ADR-025: ClickHouse as a derived, rebuildable hot tier, reloaded by pull from the lake
 
-**Status:** Proposed — 7-day-TTL clause superseded by [ADR-026](ADR-026-four-layer-lake-and-gold-served-from-clickhouse.md)
+**Status:** Proposed; 7-day-TTL clause superseded by [ADR-026](ADR-026-four-layer-lake-and-gold-served-from-clickhouse.md); built in Phase E; its reload by pull from the lake's gold **amended by [ADR-057](ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)**, which paused the tier on 2026-11-26; see Outcome (2026-12)
 **Date:** 2026-08-26
 **Author:** Rob Scott
 **Category:** Storage
@@ -226,3 +226,16 @@ together.
 ## Outcome
 
 _To be appended after Phase E._
+
+## Outcome (2026-12)
+
+**Built in Phase E (tag `v3-phase-e`, 2026-08-27), paused since 2026-11-26.** ClickHouse's `gold`
+database filled itself from the Avro trade and book topics through Kafka engine tables (tables that read
+broker topics as they grow), with the lake's gold as the source of a reload by pull, and kept no TTL once
+ADR-026 removed this ADR's 7 days (`docker/clickhouse/ddl/10-gold-tables.sql`, header).
+[ADR-057](ADR-057-clickhouse-hot-tier-paused-during-platform-build.md) stopped the container at 14:21 UTC
+on 2026-11-26 and keeps its volume and DDL behind compose profile `hot-gold`; `make test-clickhouse` still
+applies the DDL to a throwaway server. The reload by pull has had no source since the lake's gold was
+dropped the same day, so a restart could fill only what the topics still hold. The tier returns, if a
+measured need or the release gate calls for it, as a serving copy of a product of the new platform,
+rebuilt from that platform's lake (ADR-057). The status stays Proposed.

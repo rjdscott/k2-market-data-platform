@@ -1,6 +1,6 @@
 # ADR-021: Raw-first archive with per-record lineage
 
-**Status:** Proposed
+**Status:** Proposed; built in Phase D; its shared archive `raw.messages` **narrowed by [ADR-063](ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md)** for the lake (a landing per Kafka product), and the table dropped on 2026-11-26 under [ADR-056](ADR-056-unified-data-product-platform.md); see Outcome (2026-12)
 **Date:** 2026-08-26
 **Author:** Rob Scott
 **Category:** Storage
@@ -258,3 +258,22 @@ exceeds one hour of that topic's arrival rate for two consecutive cycles
 
 _The rest of the outcome — the zstd ratio on `payload`, the days-remaining number, the
 rebuild timing — is appended after the Phase D burn-in._
+
+## Outcome (2026-12)
+
+**Built in Phase D, then narrowed and dropped.** `raw.messages` held every frame of the nine v3 topics
+from Phase D (tag `v3-phase-d`, 2026-08-27) until 2026-11-26, when phase 000 of the unified platform plan
+([ADR-056](ADR-056-unified-data-product-platform.md)) copied it to the host, compared the copy with the
+store, and dropped it with the rest of the old pipeline (`legacy/v3-lake-ingest/README.md`). The three
+numbers promised above, the zstd ratio, the days remaining and the rebuild timing, were never appended.
+
+[ADR-063](ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md), Accepted 2026-11-28,
+narrows this decision for the lake: there is no shared archive. Each Kafka product lands every record of
+its offset range in a [landing of its own](glossary.md#kafka-landing-through-offset-and-accepted-loss),
+control frames included, never expired until the 3.0 release gate. Its bronze keeps the per-record
+lineage this ADR chose in another shape: `kafka_partition` and `kafka_offset` on every row, the topic
+being the product's one topic, beside the capture's `conn_id` and `conn_msg_seq`
+(`contracts/market-capture/kraken-trades/bronze_trade.odcs.yaml`). Lineage between products is recorded
+separately, as OpenLineage events
+([ADR-065](ADR-065-lineage-events-from-the-run-path-posted-after-each-run.md)). The status stays Proposed,
+as ADR-063 states; whether to mark it superseded is the owner's call.
