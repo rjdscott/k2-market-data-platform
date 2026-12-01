@@ -32,12 +32,14 @@ release's `compiled/trino/etc/`, and the `trino` service starts with
 picked up without a restart; a change under `etc` restarts Trino (`make deploy` plans it).
 Never edit a compiled file: change the documents, tag, `make release`, `make deploy`.
 
-**Heap.** 2816M of the 5 GiB limit leaves 2.25 GiB for metaspace, the 256M code cache,
+**Heap.** 2816M of the 7 GiB limit leaves 4.25 GiB for metaspace, the 256M code cache,
 thread stacks and direct buffers; nothing here caps direct memory. A single query ran at 1 CPU /
 2 GiB with a 1280M heap in the spike; the larger limit is for dbt running several models at
 once. The limit was 4 GiB until 2026-11-26, when the dbt marts' first builds left the cgroup's
 `anon` memory 0.2 GiB under it (`docker exec k2-trino cat /sys/fs/cgroup/memory.stat`;
 [ADR-035](../../docs/adr/ADR-035-trino-and-dbt-for-marts.md) Outcome).
+It was 5 GiB until 2026-12-01, when the resident set reached 5.07 GiB at the fixed heap and the limit was raised to 7 GiB
+([ADR-010](../../docs/adr/ADR-010-resource-budget.md) Outcome).
 
 **Time zone.** The JVM is pinned to UTC, the session zone of a client that sends none. A
 client that sends its own zone gets that zone, so pass `--timezone UTC` to the CLI and set
