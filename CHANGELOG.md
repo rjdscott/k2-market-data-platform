@@ -11,6 +11,22 @@ layouts and commands, without notice. `3.0.0` is reserved for the release gate t
 `3.0.0-beta.1` marks the demo point of
 [the unified product platform plan](docs/plans/2026-11-26-unified-product-platform/README.md).
 
+## [Unreleased]
+
+### Added
+
+- `ContainerMemoryNearLimit` (warning): a `k2-*` container's resident memory over 90 % of its limit for 5
+  minutes, with promtool cases and section 10 of `docs/runbooks/failure-recovery.md`.
+- Host memory alerts outside Prometheus, which cannot see the host: `scripts/k2-hostmem.py` under a systemd user
+  timer (`make hostmem-install`) logs one line a minute to `~/k2-logs/host-mem.log` and posts `HostMemoryLow`
+  (warning) and `HostMemoryPressure` (critical) to Alertmanager. It cannot report a hang or a dead VM.
+
+### Changed
+
+- `docs/runbooks/docker-vm-oom-kill.md` records the VM kill of 2026-12-01 (about 01:08 UTC) and the host hang
+  and reboot after it (about 03:20 and 04:19 UTC, cause not yet diagnosed); `docs/operations/observability.md`
+  lists all 18 rules.
+
 ## [3.0.0-beta.1] - 2026-12-01
 
 The first beta, in a reduced shape: `main` at the merge of this pull request. The owner decided on 2026-12-01

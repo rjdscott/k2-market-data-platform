@@ -1,4 +1,4 @@
-.PHONY: chaos help up down logs ps health backup backup-install gates test test-python test-rust test-airflow record-fixtures test-notebooks test-legacy-kotlin dev-up check-docs check-alerts check-release-alerts build-capture lint lake-verify test-clickhouse test-trino test-dbt parity-bars test-k2gen screenshots
+.PHONY: chaos help up down logs ps health backup backup-install hostmem-install gates test test-python test-rust test-airflow record-fixtures test-notebooks test-legacy-kotlin dev-up check-docs check-alerts check-release-alerts build-capture lint lake-verify test-clickhouse test-trino test-dbt parity-bars test-k2gen screenshots
 
 # Stamped into the capture binary's k2_capture_build_info gauge. `git describe`
 # and not `rev-parse`: an image built from a dirty tree must not claim to be the
@@ -32,6 +32,16 @@ backup-install:  ## Schedule `make backup` daily at 04:30 UTC: a systemd user ti
 	systemctl --user daemon-reload
 	systemctl --user enable --now k2-backup.timer
 	@echo "Scheduled daily at 04:30 UTC. Run 'make backup' now for the first copy: make health FAILs (5) until one succeeds."
+
+# The owner runs this, once, from the main checkout, like backup-install: the unit runs the
+# script from the directory it was installed from. docs/runbooks/docker-vm-oom-kill.md.
+hostmem-install:  ## Sample host memory every minute into ~/k2-logs/host-mem.log and alert through Alertmanager: a systemd user timer in ~/.config/systemd/user, enabled
+	mkdir -p $(HOME)/.config/systemd/user
+	sed 's|@K2_ROOT@|$(CURDIR)|g' scripts/systemd/k2-hostmem.service > $(HOME)/.config/systemd/user/k2-hostmem.service
+	cp scripts/systemd/k2-hostmem.timer $(HOME)/.config/systemd/user/k2-hostmem.timer
+	systemctl --user daemon-reload
+	systemctl --user enable --now k2-hostmem.timer
+	@echo "Sampling every minute into ~/k2-logs/host-mem.log; alerts HostMemoryLow and HostMemoryPressure."
 
 check-docs: ## Doc gates (links, forbidden words, promtool, runbook paths, capacity-model gate, no em-dash on added lines, synthetic fixtures)
 	bash scripts/check-docs.sh
@@ -160,7 +170,7 @@ check-release-alerts:  ## [RELEASE=<dir>] promtool: check a compiled release's p
 
 # platform/k2gen is checked with the ruff and mypy pinned in its own lock, as CI's contracts job does.
 lint:  ## Ruff over docker/lake, the Airflow image tests, the gate scripts and other scripts/ Python, and the tests; ruff and mypy (strict) over platform/k2gen
-	uv run --no-project --with ruff==0.17.6 ruff check docker/lake docker/airflow scripts/screenshots scripts/check_docs.py scripts/check-budget.py scripts/check-env.py scripts/make-synthetic-fixtures.py scripts/principal-secret.py scripts/engine-keys.py scripts/backup_lake.py scripts/deploy.py scripts/demo.py scripts/hold.py scripts/restore.py scripts/rebuild.py scripts/product_verify.py scripts/parity_silver.py scripts/parity_ohlcv.py scripts/access_verify.py scripts/trino_rules_test.py scripts/trino_rules_c1_test.py scripts/verify docker/tools docker/fetch docker/dbt-runner platform/runs platform/catalog-site domains tests
+	uv run --no-project --with ruff==0.17.6 ruff check docker/lake docker/airflow scripts/screenshots scripts/check_docs.py scripts/check-budget.py scripts/check-env.py scripts/make-synthetic-fixtures.py scripts/principal-secret.py scripts/engine-keys.py scripts/backup_lake.py scripts/k2-hostmem.py scripts/deploy.py scripts/demo.py scripts/hold.py scripts/restore.py scripts/rebuild.py scripts/product_verify.py scripts/parity_silver.py scripts/parity_ohlcv.py scripts/access_verify.py scripts/trino_rules_test.py scripts/trino_rules_c1_test.py scripts/verify docker/tools docker/fetch docker/dbt-runner platform/runs platform/catalog-site domains tests
 	cd platform/k2gen && uv run --locked -q ruff check . && uv run --locked -q mypy
 
 # Stood down, not deleted: the old lake ingest, the tables these gates read and

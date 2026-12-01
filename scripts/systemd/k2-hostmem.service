@@ -1,0 +1,10 @@
+# The host memory watch (scripts/k2-hostmem.py): one line in ~/k2-logs/host-mem.log, and an
+# alert posted to Alertmanager while memory is short. A user unit: `make hostmem-install`
+# writes it to ~/.config/systemd/user with @K2_ROOT@ set to the checkout it ran from.
+[Unit]
+Description=K2 host memory sample and alerts
+Documentation=file://@K2_ROOT@/docs/runbooks/docker-vm-oom-kill.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env python3 "@K2_ROOT@/scripts/k2-hostmem.py"

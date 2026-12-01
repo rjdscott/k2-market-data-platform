@@ -1,0 +1,11 @@
+# Every minute, from a minute after boot.
+[Unit]
+Description=K2 host memory sample, every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

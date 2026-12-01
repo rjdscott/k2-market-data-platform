@@ -289,7 +289,7 @@ killed the Docker VM at 22:33:43 UTC on 2026-11-25 (stack back at 22:39:26 UTC).
 
 **Symptom**, every container restarted at once, or the whole stack was down and came back.
 
-**Detection**, manual: no alert covers it ([docker-vm-oom-kill.md](./docker-vm-oom-kill.md)).
+**Detection**, after the fact only: the host-memory alerts warn beforehand, and nothing reports the kill itself ([docker-vm-oom-kill.md](./docker-vm-oom-kill.md)).
 
 **Expected behaviour**, the captures reconnect and Redpanda keeps what it acknowledged and wrote
 to disk; what the venues sent while the VM was down is gone for good. On 2026-11-25 this section
@@ -366,6 +366,51 @@ pass expired ([airflow-scheduling.md](./airflow-scheduling.md) section 2).
 throwaway lake, `bash scripts/verify/runrecord-expiry.sh <release dir>`: `rr-expiry: 4 PASS, 0 FAIL
 in 113 s` (the run record 61 snapshots to 1 and the holds 5 to 1, `main` and every row in place).
 The alert in its promtool test only (`make check-alerts`).
+
+---
+
+## 10. A container's memory is near its limit
+
+**Not one of the six**, and not induced: the alert was added after section 9, to warn before the
+kernel kills a container at its limit instead of after.
+
+**Symptom**, `ContainerMemoryNearLimit` (warning,
+[`platform-alerts.yml`](../../docker/prometheus/rules/platform-alerts.yml)): one `k2-*` container's
+resident memory (RSS, `container_memory_rss`) has been over 90 % of its own limit for 5 minutes.
+RSS and not the working set, because the working set counts page cache the kernel can drop and sits
+above 90 % for MinIO without risk. A container with no limit and the `k2-rehearsal-*` throwaways are
+not read. At 100 % the kernel kills the container and its restart policy brings it back, which
+fails whatever it was doing (section 9 is the worked case).
+
+**See it**, which container, and how close it is, from Prometheus (`http://localhost:9090`):
+
+```promql
+max by (name) (container_memory_rss{job="cadvisor", name=~"k2-.+"} / (container_spec_memory_limit_bytes{job="cadvisor"} > 0))
+```
+
+or the K2 Resources dashboard ([observability.md](../operations/observability.md)).
+`docker stats --no-stream <container>` shows its use against its limit, and
+`docker inspect -f '{{.State.OOMKilled}}' <container>` is `true` after a kill at the limit.
+
+**Stopgap**, raise the limit on the running container, with no restart (the same command as
+section 9; use a limit that fits inside the VM and the ceiling,
+[docker-resources.md](../operations/docker-resources.md)). `--memory-swap` must be at least
+`--memory`:
+
+```bash
+docker update --memory <new limit> --memory-swap <twice the new limit> <container>
+```
+
+It lasts until compose recreates the container, which sets the compose file's limit again.
+
+**The real fix**, in a pull request: raise `deploy.resources.limits.memory` of the service in
+`docker-compose.yml`, update the summary comment at the top of that file, add an Outcome to
+[ADR-010](../adr/ADR-010-resource-budget.md) saying what grew and why, and keep the total under the
+ceiling (`python3 scripts/check-budget.py`). If the memory grows without bound, the limit is not the
+fix: find what grows, as section 9 did.
+
+**Last verified:** 2026-12-02, the rule in its promtool test only (`make check-alerts`); no
+container has been at 90 % since it was added.
 
 ---
 
