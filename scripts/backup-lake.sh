@@ -83,10 +83,13 @@ done
 [[ $DIR != *[:,]* ]] || die "K2_BACKUP_DIR $DIR holds a colon or a comma, which a docker mount cannot take"
 
 # The live release: pointers/trino -> ../<id>, read once, so both sides of the copy use one id.
+# K2_BACKUP_RELEASE, from the environment alone, names another release under the root whose
+# backup set is copied instead: `make demo-reset` passes its baseline's, which never names the
+# product it drops, so neither its backup nor a drop's own fails once a restore table is gone.
 RELEASES=${K2_RELEASES:-$(env_var K2_RELEASES)}
 RELEASES=$(realpath -m "${RELEASES:-$HOME/k2-releases}")
 id=$(readlink "$RELEASES/pointers/trino" 2>/dev/null || true)
-id=${id#../}
+id=${K2_BACKUP_RELEASE:-${id#../}}
 SET=$RELEASES/$id/compiled/lake/backup-set.json
 if [ "$MODE" = verify ]; then
   [[ $id =~ ^[A-Za-z0-9._-]+$ && -f $SET ]] || SET=$RELEASES/pointers/trino/compiled/lake/backup-set.json
@@ -173,7 +176,8 @@ if [ "$MODE" = copy ]; then
 fi
 
 [[ $id =~ ^[A-Za-z0-9._-]+$ && -f $SET && -f $RELEASES/$id/manifest.json ]] ||
-  die "no live release: $RELEASES/pointers/trino does not name a release with compiled/lake/backup-set.json"
+  die "no live release: ${K2_BACKUP_RELEASE:+K2_BACKUP_RELEASE=$K2_BACKUP_RELEASE or }$RELEASES/pointers/trino does not name a release with compiled/lake/backup-set.json"
+[ -z "${K2_BACKUP_RELEASE:-}" ] || echo "backup-lake: the backup set of $id (K2_BACKUP_RELEASE), not the live release's"
 
 # (2) The copy, in a throwaway container of the live release's tools image on the
 # catalog's network, where Lakekeeper and MinIO both are. The key reaches it as two

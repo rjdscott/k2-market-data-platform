@@ -50,7 +50,8 @@ else:
     NEW = "macro-economy.world-population"
     BASELINE_FILE = "demo-baseline"
     VARIABLES = ("LIVE", "OUT", "TARGET", "DRY_RUN", "RELEASE", "PRINCIPAL", "FORCE", "K2_MINIO_CONTAINER", "K2_PG_CONTAINER",
-                 "K2_COMPOSE_PROJECT")
+                 "K2_COMPOSE_PROJECT", "K2_BACKUP_RELEASE")
+    STALE = ("dbt_world_population", "pub_world_population")  # NEW's builder and publisher, which no checkout here declares
     FETCH_IMAGE = "fetch:0123456789ab"
     SECRET_NOTE = "a-masked-note-never-printed"
     CANARY_COLUMNS = [["id", "integer"], ["region", "varchar"], ["note", "varchar"], ["event_ts", "timestamp(6) with time zone"]]
@@ -110,8 +111,47 @@ else:
             self.runs: list[list[Any]] = []  # each answer to `dags list-runs --state running`, in turn
             self.made: dict[tuple[str, str], tuple[int, str]] = {}  # (target, its variable) -> (exit, stderr)
             self.verify_lines = "catalog drift check clean (0 differences)\n"
+            self.verify_rc = 0
             self.volumes = {"k2_k2-spool"}
             self.slept = 0
+            # what the reset has changed, so a rerun meets it: drop.sh's absent lines, backup-lake.sh's refusal of
+            # a set naming a dropped restore table, deploy's STALE refusal and its pointers, Airflow's DagNotFound
+            self.dropped: set[str] = set()
+            self.removed: set[str] = set()
+            self.deploys: list[str] = []
+            self.deleted: set[str] = set()
+            self.airflow_fail = ""
+            self.spool_rc = 0
+
+        def make(self, argv: tuple[str, ...], target: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+            """`make <target>` as the stack answers it, given what the reset has changed so far."""
+            what = env.get("TARGET") or env.get("RELEASE") or env.get("PRINCIPAL") or ""
+            if (target, what) in self.made:
+                rc, err = self.made[(target, what)]
+                return subprocess.CompletedProcess(argv, rc, f"{target}: ok\n", err)
+            if target == "release-verify":
+                return subprocess.CompletedProcess(argv, self.verify_rc, "", self.verify_lines)
+            if target == "drop" and what in self.dropped:  # resolved before any backup: gone already
+                where = (f"MinIO holds no object under s3://k2-landing/{what.removeprefix('landing:')}/" if what.startswith("landing:")
+                         else f"the catalog has no namespace {what}")
+                return subprocess.CompletedProcess(argv, 2, "", f"drop: FAIL: {where}\n")
+            if target in ("backup", "drop") and (env.get("K2_BACKUP_RELEASE") or demo.live_release(self.root)) != BASE \
+                    and "k2.world_population" in self.dropped:  # the live set names NEW's restore tables (backup_lake.locate)
+                fail = "backup-lake: FAIL: k2.world_population.landing_files: the catalog did not answer GET /x (HTTPError)\n"
+                return subprocess.CompletedProcess(argv, 2, "", fail + ("drop: FAIL: the backup did not complete\n" if target == "drop" else ""))
+            if target == "drop":
+                self.dropped.add(what)
+            if target == "principal-remove":
+                self.removed.add(what)
+            if target == "deploy":
+                declared = (self.home / "contracts/macro-economy/world-population/product.odps.yaml").is_file()
+                if stale := [p for p in STALE if p not in self.removed and not declared]:
+                    return subprocess.CompletedProcess(argv, 2, "", f"deploy: REFUSED: make principals-status exit 1: STALE {stale[0]}\n")
+                with open(self.root / deploy.model.DEPLOY_LOG, "a") as f:
+                    f.write(json.dumps({"release": what, "step": "done", "outcome": "ok", "from": demo.live_release(self.root)}) + "\n")
+                point(self.root, what)
+                self.deploys.append(what)
+            return subprocess.CompletedProcess(argv, 0, f"{target}: ok\n", "")
 
         def sh(self, *argv: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
             env = env or {}
@@ -120,15 +160,11 @@ else:
                 Path(env["OUT"]).write_text(json.dumps({"rows": self.suite}))
                 return subprocess.CompletedProcess(argv, 1, "", "access-verify: 1 FAIL\n")
             if argv[:1] == ("make",):
-                target = argv[4]
-                if target == "release-verify":
-                    return subprocess.CompletedProcess(argv, 0, "", self.verify_lines)
-                rc, err = self.made.get((target, env.get("TARGET") or env.get("RELEASE") or env.get("PRINCIPAL") or ""), (0, ""))
-                return subprocess.CompletedProcess(argv, rc, f"{target}: ok\n", err)
+                return self.make(argv, argv[4], env)
             if argv[:3] == ("docker", "volume", "inspect"):
                 return subprocess.CompletedProcess(argv, 0 if argv[3] in self.volumes else 1, "", "")
             if argv[:2] == ("docker", "run"):
-                return subprocess.CompletedProcess(argv, 0, "", "")
+                return subprocess.CompletedProcess(argv, self.spool_rc, "", "docker: an error\n" if self.spool_rc else "")
             if argv[:1] == ("bash",) and "/scripts/chaos/" in argv[1]:
                 name = Path(argv[1]).stem
                 rc, line = self.chaos[name]
@@ -159,6 +195,11 @@ else:
                 return self.runs.pop(0) if self.runs else []
             if argv[:2] == ("tasks", "states-for-dag-run"):
                 return [{"task_id": "build", "state": "running"}]
+            if argv[:2] == ("dags", "delete"):
+                if self.airflow_fail or argv[2] in self.deleted:  # deploy.run's Failed, the CLI's last lines in it
+                    raise deploy.Failed(f"docker exec {cid} airflow dags delete {argv[2]} -y: exit 1: "
+                                        + (self.airflow_fail or f"airflow.exceptions.DagNotFound: Dag id {argv[2]} not found"))
+                self.deleted.add(argv[2])
             return None
 
         def open_release(self, ctx: Any, rid: str) -> Any:
@@ -352,14 +393,16 @@ else:
         pipe.write_text(json.dumps({"connector": {"kind": kind}, "schedule": {"timeoutMinutes": 2}}))
         (stack.root / BASE / "compiled/oneshots.json").write_text(json.dumps({"oneshots": {"fetch": {"image": FETCH_IMAGE}}}))
         (stack.root / BASELINE_FILE).write_text(json.dumps({"release": BASE, "onboarded": None}) + "\n")
+        (stack.root / deploy.model.DEPLOY_LOG).write_text("".join(  # the baseline deployed, then the showing release over it
+            json.dumps({"release": r, "step": "done", "outcome": "ok", "from": f}) + "\n" for r, f in ((BASE, None), (LIVE, BASE))))
         if declared:
             (stack.home / "contracts/macro-economy/world-population").mkdir(parents=True)
             (stack.home / "contracts/macro-economy/world-population/product.odps.yaml").write_text("x: 1\n")
 
-    def steps(stack: Stack) -> list[str]:
-        """The timeline, one word per call: make's target and its variable, Airflow's verb, docker's."""
+    def steps(stack: Stack, start: int = 0) -> list[str]:
+        """The timeline from log entry `start`, one word per call: make's target and its variable, Airflow's verb, docker's."""
         out = []
-        for e in stack.log:
+        for e in stack.log[start:]:
             if e[0] == "sh" and e[1][0] == "make":
                 v = e[2].get("TARGET") or e[2].get("RELEASE") or e[2].get("PRINCIPAL")
                 out.append(f"make {e[1][4]}" + (f" {v}" if v else ""))
@@ -369,18 +412,19 @@ else:
                 out.append(f"airflow {' '.join(e[2][:3])}")
         return out
 
+    TARGETS = ["macro_economy.world_population", "macro_economy.world_population__base", "k2.world_population",
+               "landing:macro-economy/world-population"]
     WANT = ["make backup", "airflow dags pause world_population", "airflow dags list-runs world_population",
-            "make drop macro_economy.world_population", "make drop macro_economy.world_population__base",
-            "make drop k2.world_population", "make drop landing:macro-economy/world-population", f"make deploy {BASE}",
-            "airflow dags delete world_population", "docker volume inspect", "docker run --rm",
-            "make principal-remove dbt_world_population", "make principal-remove pub_world_population", "make release-verify"]
+            *(f"make drop {t}" for t in TARGETS),
+            "make principal-remove dbt_world_population", "make principal-remove pub_world_population", f"make deploy {BASE}",
+            "airflow dags delete world_population", "docker volume inspect", "docker run --rm", "make release-verify"]
 
     def test_reset_removes_the_product_then_deploys_the_baseline_in_order(stack: Stack, capsys: pytest.CaptureFixture[str]) -> None:
         onboard(stack)
         code, lines, _ = run(capsys, "reset")
         assert code == 0, lines
         assert steps(stack) == WANT
-        assert lines[0] == "demo-reset: refuse: ok" and lines[1] == "demo-reset: backup: ok"
+        assert lines[0] == "demo-reset: refuse: ok" and lines[1] == f"demo-reset: backup: ok: the backup set of {BASE}"
         assert "demo-reset: drop TARGET=landing:macro-economy/world-population: ok" in lines
         assert "demo-reset: SHOW CATALOGS as svc.catalog: fx_reference, governance, system" in lines
         assert lines[-1] == f"demo-reset: PASS baseline {BASE} live; removed {NEW}"
@@ -388,10 +432,22 @@ else:
         drops = [e[2] for e in stack.log if e[0] == "sh" and e[1][4:5] == ["drop"]]
         assert all(d["DRY_RUN"] == "0" and d["K2_MINIO_CONTAINER"] == "k2-minio" and d["K2_PG_CONTAINER"] == "k2-prefect-db"
                    and "K2_COMPOSE_PROJECT" not in d for d in drops)
+        # The reset's backup and each drop's own copy the baseline's set: the live one names k2.world_population's
+        # restore tables, so the landing's drop, after k2's, could never back up with it (the fake refuses it so).
+        made = {e[1][4]: e[2] for e in stack.log if e[0] == "sh" and e[1][:1] == ["make"]}
+        assert made["backup"]["K2_BACKUP_RELEASE"] == BASE and all(d["K2_BACKUP_RELEASE"] == BASE for d in drops)
+        assert "K2_BACKUP_RELEASE" not in made["deploy"] and stack.dropped == set(TARGETS)
         rm = next(e[1] for e in stack.log if e[0] == "sh" and e[1][:2] == ["docker", "run"])
         assert rm[rm.index("--network") + 1] == "none" and "k2_k2-spool:/spool" in rm and FETCH_IMAGE in rm
         assert rm[-1] == "/spool/world_population"
         assert not any("FORCE" in e[2] for e in stack.log if e[0] == "sh")   # the checkout does not declare it
+
+    def test_the_live_set_fails_a_backup_once_the_restore_tables_are_dropped(stack: Stack) -> None:
+        """The fake's own check: the trace's D1, a drop after k2's backing up the live release's set, is refused."""
+        onboard(stack)
+        stack.dropped.add("k2.world_population")
+        done = stack.sh("make", "-s", "-C", "x", "drop", env={"TARGET": "landing:macro-economy/world-population"})
+        assert done.returncode == 2 and "the backup did not complete" in done.stderr
 
     def test_reset_forces_the_principals_away_only_when_the_checkout_declares_the_product(
             stack: Stack, capsys: pytest.CaptureFixture[str]) -> None:
@@ -428,12 +484,68 @@ else:
         assert lines[-1] == "demo-reset: FAIL at drop TARGET=macro_economy.world_population__base"
         assert steps(stack) == WANT[:5]
 
-    def test_the_deploy_refused_stops_the_reset_with_the_product_dropped(stack: Stack, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_a_failed_deploy_stops_the_reset_and_names_the_recovery_never_a_rollback(
+            stack: Stack, capsys: pytest.CaptureFixture[str]) -> None:
         onboard(stack)
-        stack.made[("deploy", BASE)] = (2, "deploy: REFUSED: the release's backup set drops landing s3://k2-landing/x\ndeploy: exit 2: refused\n")
+        stack.made[("deploy", BASE)] = (2, "deploy: ROLLBACK FAILED: DRIFT table k2.world_population.landing_files\n"
+                                          "deploy: exit 3: the rollback failed too: page the owner\n")
         code, lines, _ = run(capsys, "reset")
         assert code == 1 and lines[-1] == f"demo-reset: FAIL at deploy RELEASE={BASE}"
-        assert steps(stack) == WANT[:8]
+        assert lines[-3].startswith(f"demo-reset: deploy RELEASE={BASE}: FAILED ")
+        assert lines[-2] == (f"demo-reset: recover: never make rollback, which returns to {LIVE}, whose storage this reset dropped; "
+                             f"make release-status, fix the cause the deploy names, then make demo-reset again, which deploys {BASE} "
+                             "and finishes the steps after it")
+        assert steps(stack) == WANT[:10]
+
+    def test_the_principals_go_before_the_deploy_whose_preflight_counts_them_stale(
+            stack: Stack, capsys: pytest.CaptureFixture[str]) -> None:
+        """Run from a checkout that does not declare the product (main), the builder's and publisher's password lines are
+        STALE to the deploy's principals-status, which refuses it: the reset removes them first."""
+        onboard(stack)
+        stack.made[("principal-remove", "pub_world_population")] = (2, "principal-secret: a short write\n")
+        code, lines, _ = run(capsys, "reset")
+        assert code == 1 and lines[-1] == "demo-reset: FAIL at principals pub_world_population"
+        assert f"make deploy {BASE}" not in steps(stack)
+
+    @pytest.mark.parametrize("fail", ["backup", "drop k2.world_population", "drop landing:macro-economy/world-population",
+                                      "principal-remove pub_world_population", "deploy", "dag", "spool", "verify", None])
+    def test_a_rerun_finishes_the_reset_from_any_failed_step(stack: Stack, capsys: pytest.CaptureFixture[str], fail: str | None) -> None:
+        """Each step fails once; the rerun meets what the first run changed (targets dropped, the baseline live, the DAG
+        deleted) and finishes. None: a rerun after a reset that passed passes again, and changes nothing more."""
+        onboard(stack)
+        what, _, name = (fail or "").partition(" ")
+        if what in ("backup", "drop", "principal-remove"):
+            stack.made[(what, name if what != "backup" else "")] = (2, f"{what}: FAIL: an error of its own\n")
+        elif fail == "deploy":
+            stack.made[("deploy", BASE)] = (2, "deploy: FAILED: verify\ndeploy: exit 3: the rollback failed too\n")
+        elif fail == "dag":
+            stack.airflow_fail = "sqlalchemy.exc.OperationalError: database is locked"
+        elif fail == "spool":
+            stack.spool_rc = 125
+        elif fail == "verify":
+            stack.verify_rc = 1
+        code, lines, _ = run(capsys, "reset")
+        assert code == (1 if fail else 0), lines
+        stack.made, stack.airflow_fail, stack.spool_rc, stack.verify_rc = {}, "", 0, 0
+        first = len(stack.log)
+        code, lines, _ = run(capsys, "reset")
+        assert code == 0 and lines[-1] == f"demo-reset: PASS baseline {BASE} live; removed {NEW}", lines
+        assert stack.dropped == set(TARGETS) and stack.removed == set(STALE) and stack.deleted == {"world_population"}
+        assert stack.deploys == [BASE] and demo.live_release(stack.root) == BASE
+        rerun = steps(stack, first)
+        assert "docker run --rm" in rerun and rerun[-1] == "make release-verify"
+        if fail in ("dag", "spool", "verify", None):  # the baseline was live already: nothing paused, no second deploy
+            assert "demo-reset: pause world_population: skipped the baseline is live, so its DAG is not deployed" in lines
+            assert f"demo-reset: deploy RELEASE={BASE}: skipped the baseline is live and its deploy reached done" in lines
+            assert all(f"demo-reset: drop TARGET={t}: skipped absent" in lines for t in TARGETS)
+        if fail in ("spool", "verify", None):
+            assert "demo-reset: dag world_population: skipped absent" in lines
+
+    def test_a_dag_delete_that_fails_otherwise_stops_the_reset(stack: Stack, capsys: pytest.CaptureFixture[str]) -> None:
+        onboard(stack)
+        stack.airflow_fail = "sqlalchemy.exc.OperationalError: database is locked"
+        code, lines, _ = run(capsys, "reset")
+        assert code == 1 and lines[-1] == "demo-reset: FAIL at dag world_population" and "database is locked" in lines[-2]
 
     def test_a_running_task_is_waited_for(stack: Stack, capsys: pytest.CaptureFixture[str]) -> None:
         onboard(stack)

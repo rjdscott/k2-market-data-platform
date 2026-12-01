@@ -27,6 +27,22 @@ layouts and commands, without notice. `3.0.0` is reserved for the release gate t
   and reboot after it (about 03:20 and 04:19 UTC, cause not yet diagnosed); `docs/operations/observability.md`
   lists all 18 rules.
 
+### Fixed
+
+- `make demo-reset` on a product with a connector and landed data, never yet run live. Each drop's own backup
+  copied the live release's backup set, which names the product's restore tables, so the landing's drop, after
+  `k2.<fence>` was dropped, failed its backup and the baseline's deploy was refused with the landing still held;
+  every later `make backup` failed until the release changed. The reset's backup and its drops now copy the
+  baseline's set (`K2_BACKUP_RELEASE`, read by `scripts/backup-lake.sh` from the environment alone; an ordinary
+  backup is unchanged). The builder's and publisher's passwords are removed before the deploy, whose preflight
+  counts a password line the checkout does not declare as STALE and refused the deploy from `main`. A rerun
+  finishes from any failed step: once the baseline is live it takes the products from the release before it in
+  the deploy log, skips the deploy, and skips a DAG Airflow no longer holds, instead of "nothing to reset". A
+  failed deploy prints the recovery, never `make rollback`. Rehearsal section 7d's showing product is now a
+  public-API connector beside `world-gdp` with an object landed, run once after its `k2` namespace was dropped
+  by hand and once more after it passed. `docs/runbooks/run-the-demo-and-reset-it.md` says which checkout runs
+  each step of the cycle.
+
 ## [3.0.0-beta.1] - 2026-12-01
 
 The first beta, in a reduced shape: `main` at the merge of this pull request. The owner decided on 2026-12-01
