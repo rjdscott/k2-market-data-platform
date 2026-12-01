@@ -151,3 +151,44 @@ tests:
       - eval_time: 40m
         alertname: ContainerRestarted
         exp_alerts: []
+
+  # ContainerMemoryNearLimit: k2-hot is at 95 % of its limit throughout (fires after the 5m
+  # `for`, not before); k2-calm at 50 %; k2-nolimit has a limit of 0 (none); k2-rehearsal-x
+  # is at 95 % but is a throwaway.
+  - interval: 1m
+    input_series:
+      - series: 'container_memory_rss{job="cadvisor", name="k2-hot"}'
+        values: '950x20'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor", name="k2-hot"}'
+        values: '1000x20'
+      - series: 'container_memory_rss{job="cadvisor", name="k2-calm"}'
+        values: '500x20'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor", name="k2-calm"}'
+        values: '1000x20'
+      - series: 'container_memory_rss{job="cadvisor", name="k2-nolimit"}'
+        values: '950x20'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor", name="k2-nolimit"}'
+        values: '0x20'
+      - series: 'container_memory_rss{job="cadvisor", name="k2-rehearsal-x"}'
+        values: '950x20'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor", name="k2-rehearsal-x"}'
+        values: '1000x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ContainerMemoryNearLimit
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ContainerMemoryNearLimit
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              tier: infrastructure
+              name: k2-hot
+            exp_annotations:
+              summary: "k2-hot resident memory is 95% of its limit"
+              description: |
+                Past 90 % of its memory limit for 5 minutes. At the limit the kernel kills the
+                container and its restart policy brings it back, which fails whatever it was
+                doing. Raise the limit now: the runbook gives the stopgap and the real fix.
+              runbook: docs/runbooks/failure-recovery.md

@@ -31,8 +31,10 @@ with a forced mismatch (exit 1, its namespaces LEFT, a plant beside them still D
 and the live release verifying beside the warehouse left, a kill after ddl and a rerun, its DAG new and paused,
 the new warehouse written with Trino's own key; ONBOARD_REF=<ref> ONBOARD_DOMAIN=<domain> deploys that ref's
 domain instead of the fixture); the demo's reset cycle on 7c's release as the baseline (7d, FAST too, twice: a
-second product of the domain deployed, the baseline's deploy refused while its storage is held, `make demo-reset
-PROJECT=k2-rehearsal`, verify clean; SHOWING_REF=<ref> deploys that ref's second product instead of the fixture's);
+public-API product beside world-gdp deployed and an object landed under its prefix, the baseline's deploy refused
+while its storage is held, `make demo-reset PROJECT=k2-rehearsal`, verify clean; the second time after its k2
+namespace was dropped by hand, then once more after it passed; SHOWING_REF=<ref> deploys that ref's second product
+instead of the fixture's);
 two deploys at once; the backup-set refusal (review M4) on a real table; then, on a fresh lake, the
 first deploy of phase 004 (section 10, FAST too): LIVE_TAG's code and documents deployed by its own deploy.py, then
 this checkout's release over it (the holds table, new connector kinds and products) with a scheduler stand-in.
@@ -101,12 +103,15 @@ ONBOARD_DOMAIN = os.environ.get("ONBOARD_DOMAIN") or "field-trials"
 FIXTURE_FROM = "contracts/reference-data/calendars"
 FIXTURE_DOMAIN = ("  field-trials:  # scripts/verify/deploy_rehearsal.py's section 7c alone\n    owner: field-trials-team\n"
                   "    kind: source-aligned\n    description: >-\n      Made up: the calendars product under another name, read by nobody.\n")
-# Section 7d (W4-7g, W0-4): the demo's showing product, a second product of 7c's domain. The fixture is calendars
-# again as trial-weeks, its table kept by restore, so the baseline's deploy is refused once a build has written
-# it. With SHOWING_REF (W4-7h: the showing branch, cut from ONBOARD_REF's head), that ref's products of the domain
-# that ONBOARD_REF lacks, and the expectation lines it adds to ONBOARD_REF's, instead.
+# Section 7d (W4-7g, W0-4): the demo's showing product, a second product of a domain the baseline has, as live's
+# world-population is beside world-gdp. The fixture is macro-economy.world-gdp's documents as trial-gdp: a
+# public-API connector, so the deploy makes its restore tables in k2 and the cycle lands an object under its
+# landing prefix, and the reset drops both (the landing after k2's restore tables, which a backup of the live
+# release's set then fails on). With SHOWING_REF (W4-7h: the showing branch, cut from ONBOARD_REF's head), that
+# ref's products of ONBOARD_DOMAIN that ONBOARD_REF lacks, and the expectation lines it adds, instead.
 SHOWING_REF = os.environ.get("SHOWING_REF")
-SHOWING = "trial-weeks"
+SHOWING, SHOWING_FROM = "trial-gdp", "contracts/macro-economy/world-gdp"
+SHOWING_DOMAIN = ONBOARD_DOMAIN if SHOWING_REF else "macro-economy"
 
 
 def fixture_rows(name: str) -> str:
@@ -115,23 +120,45 @@ def fixture_rows(name: str) -> str:
         f"field_trials.{f}.target_days", f"field_trials.{f}__base.target_days", f"field_trials.{f}__base.target_closing_days"))
 
 
-def fixture(name: str, restore: bool = False) -> None:
-    """calendars' documents renamed into domain field-trials as product `name`; with restore, its table kept by
-    restore rather than rebuilt from the seed."""
+def fixture(name: str) -> None:
+    """calendars' documents renamed into domain field-trials as product `name`."""
     f = model.fence(name)
     renames = (("reference-data.calendars", f"field-trials.{name}"), ("reference-data-team", "field-trials-team"),
                ("domain: reference-data", "domain: field-trials"), ("calendars__", f"{f}__"),
-               ("physicalName: calendars.", f"physicalName: {f}."), ("\nname: calendars\n", f"\nname: {name}\n"),
-               *([("value: rebuild  # rebuilt from the seed in git", "value: restore  # the rehearsal's 7d: held once written")]
-                 if restore else []))
-    src = REPO / FIXTURE_FROM
+               ("physicalName: calendars.", f"physicalName: {f}."), ("\nname: calendars\n", f"\nname: {name}\n"))
+    copy_renamed(REPO / FIXTURE_FROM, CLONE / "contracts/field-trials" / name, renames)
+
+
+def copy_renamed(src: Path, dst: Path, renames: tuple[tuple[str, str], ...]) -> None:
     for file in sorted(x for x in src.rglob("*") if x.is_file()):
         text = file.read_text()
         for old, new in renames:
             text = text.replace(old, new)
-        dst = CLONE / "contracts/field-trials" / name / file.relative_to(src)
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_text(text)
+        out = dst / file.relative_to(src)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text)
+
+
+def showing_fixture() -> str:
+    """world-gdp's documents as SHOWING, granted to no one, a minute later in the day: its access rows."""
+    f = model.fence(SHOWING)
+    copy_renamed(REPO / SHOWING_FROM, CLONE / "contracts/macro-economy" / SHOWING,
+                 (("world-gdp", SHOWING), ("world_gdp", f), ('cron: "26 6 * * *"', 'cron: "27 6 * * *"')))
+    (CLONE / "contracts/macro-economy" / SHOWING / "grants.yaml").write_text("grants: []  # the rehearsal's 7d: no reader\n")
+    return "".join(f"  - {{principal: p.canary-full, table: {t}, denied: true}}\n" for t in (
+        f"macro_economy.{f}.silver_gdp", f"macro_economy.{f}__base.silver_gdp", f"lake.{f}.bronze_observations",
+        f"lake.{f}.landing_files"))
+
+
+def land(name: str, key: str) -> None:
+    """One object under the product's landing prefix, as a fetch lands a page: mc in the MinIO image on the
+    catalog's network, the root pair by name."""
+    minio = re.search(r"ghcr\.io/rjdscott/minio@sha256:[0-9a-f]{64}", COMPOSE)[0]  # type: ignore[index]
+    host = f"http://{DOTENV['MINIO_ROOT_USER']}:{DOTENV['MINIO_ROOT_PASSWORD']}@minio:9000"  # token_urlsafe: no quoting
+    sh("docker", "run", "--rm", "-i", "--network", f"{PROJECT}_k2-catalog", "--memory", "128m", "--cpus", "0.25",
+       "-e", "MC_CONFIG_DIR=/tmp/.mc", "-e", "MC_HOST_k2", "--entrypoint", "mc", minio, "pipe",
+       f"k2/{model.LANDING_BUCKET}/{model.landing_prefix(SHOWING_DOMAIN, name)}{key}",
+       env={**env(), "MC_HOST_k2": host}, input='{"rehearsal": "a landed page"}\n')
 RESULTS: list[tuple[str, bool, str]] = []
 CODE = ("platform/k2gen/k2gen", "platform/k2gen/pyproject.toml", "platform/k2gen/uv.lock", "platform/runs",
         "contracts", "dbt", "docker/tools", "scripts/deploy.py", "scripts/principal-secret.py",
@@ -833,6 +860,8 @@ elif a[:2] == ["dags", "delete"] and len(a) > 2 and a[2] in s["seen"]:  # make d
     s["seen"].remove(a[2])
     s["paused"] = [d for d in s["paused"] if d != a[2]]
     print(f"Removed {a[2]}")
+elif a[:2] == ["dags", "delete"] and len(a) > 2:  # Airflow 3.3.2's delete_dag on a DAG it does not hold
+    sys.exit(f"airflow.exceptions.DagNotFound: Dag id {a[2]} not found")
 else:
     sys.exit(f"scheduler stand-in: {' '.join(a)}: not a call deploy.py makes")
 state.write_text(json.dumps(s))
@@ -1080,8 +1109,8 @@ def merge_path() -> None:
 
 
 def showing() -> list[str]:
-    """The scratch tree gains a second product of 7c's domain (SHOWING_REF's, or the fixture's): their names."""
-    domain = CLONE / "contracts" / ONBOARD_DOMAIN
+    """The scratch tree gains a second product of a domain it has (SHOWING_REF's, or the fixture's): their names."""
+    domain = CLONE / "contracts" / SHOWING_DOMAIN
     before = {x.name for x in domain.iterdir()}
     if bool(SHOWING_REF) != bool(ONBOARD_REF):
         raise RuntimeError("SHOWING_REF is cut from ONBOARD_REF's head, and 7d's fixture is of 7c's: give both or neither")
@@ -1092,8 +1121,7 @@ def showing() -> list[str]:
         diff = sh("git", "-C", str(REPO), "diff", "-U0", f"{ONBOARD_REF}...{SHOWING_REF}", "--", EXPECT).stdout
         rows = "".join(x[1:] + "\n" for x in diff.splitlines() if x.startswith("+") and not x.startswith("+++"))
     else:
-        fixture(SHOWING, restore=True)
-        rows = fixture_rows(SHOWING)
+        rows = showing_fixture()
     with open(CLONE / EXPECT, "a") as f:
         f.write(rows)
     return sorted(x.name for x in domain.iterdir() if x.name not in before and (x / "product.odps.yaml").is_file())
@@ -1101,18 +1129,20 @@ def showing() -> list[str]:
 
 def reset_cycle() -> None:
     """7d (W4-7g, W0-4): the demo's showing cycle on 7c's release as the recorded baseline, twice. A second product
-    of the domain deployed from its own release (no new domain: no Trino restart), a build's write of its table
-    held (the fixture's, kept by restore; a branch's bronze is made by the deploy), the baseline's deploy refused
-    while storage holds it, then `make demo-reset PROJECT=k2-rehearsal`: drops, the baseline deployed, its DAG
-    deleted from the stand-in, its principals removed; verify clean. The reset's make backup and make drop run
-    against this project's MinIO and Postgres, so the scratch tree has the root Makefile, the scripts they call,
-    and an Airflow database to dump, for this section alone."""
+    of a domain it has deployed from its own release (no new domain: no Trino restart), its restore tables in k2
+    made by the deploy and an object landed under its prefix, the baseline's deploy refused while storage holds
+    them, then `make demo-reset PROJECT=k2-rehearsal`: drops (the landing's after k2's, each backing up the
+    baseline's set), its principals removed, the baseline deployed, its DAG deleted from the stand-in; verify
+    clean. The second time a reset stopped past its k2 drop is played (k2.<fence> dropped by hand first), and the
+    reset is run again after it passed: both finish. The reset's make backup and make drop run against this
+    project's MinIO and Postgres, so the scratch tree has the root Makefile, the scripts they call, and an
+    Airflow database to dump, for this section alone."""
     base = live_release()
     expect, makefile = (CLONE / EXPECT).read_text(), (CLONE / "Makefile").read_text()
     products: list[str] = []
     shown = ""
     try:
-        for f in ("Makefile", "scripts/demo.py", "scripts/drop.sh", "scripts/backup_lake.py"):
+        for f in ("Makefile", "scripts/demo.py", "scripts/drop.sh", "scripts/backup_lake.py", "scripts/backup-lake.sh"):
             shutil.copy2(REPO / f, CLONE / f)
         sh("docker", "exec", compose("ps", "-q", "prefect-db").stdout.strip(), "createdb", "-U", "lk", "airflow")
         products = showing()
@@ -1132,17 +1162,31 @@ def reset_cycle() -> None:
             check(f"7d.{n}: the showing release deploys over the baseline, no Trino restart, its DAG new and paused",
                   code(out) == 0 and live_release() == shown and "trino recreated" not in out.stderr and set(dags) <= paused(),
                   f"exit {code(out)}; DAGs {dags}")
-            if not SHOWING_REF:  # what the product's first build writes, as its builder
-                q(model.builder(SHOWING), f"CREATE TABLE field_trials_build.{model.fence(SHOWING)}__base.target_days (x integer)")
+            for product in products:  # what a fetch lands (the stand-in scheduler runs no task)
+                land(product, f"rehearsal-{n}/page-1.json")
             out = make("deploy", f"RELEASE={base}", check=False)
-            check(f"7d.{n}: the baseline's deploy is refused (exit 2) while storage holds the showing product's table",
-                  code(out) == 2 and "which storage still holds" in out.stderr and live_release() == shown,
-                  next((x.strip()[:220] for x in out.stderr.splitlines() if "REFUSED" in x), ""))
+            check(f"7d.{n}: the baseline's deploy is refused (exit 2) while storage holds the showing product's tables and landing",
+                  code(out) == 2 and "which storage still holds" in out.stderr and "landing s3://" in out.stderr
+                  and live_release() == shown, next((x.strip()[:220] for x in out.stderr.splitlines() if "REFUSED" in x), ""))
+            if n == 2:  # a reset that stopped past its k2 drop: the live release's backup set names tables now gone
+                ours = [f"K2_{v}_CONTAINER={compose_name(s)}" for v, s in (("MINIO", "minio"), ("PG", "prefect-db"))]
+                assert all(re.fullmatch(rf"K2_\w+_CONTAINER={PROJECT}-[\w.-]+", x) for x in ours), ours  # never live's defaults
+                for f in fences:
+                    make("drop", f"TARGET={model.LAKE_WAREHOUSE}.{f}", "DRY_RUN=0", *ours)
             out = make("demo-reset", f"PROJECT={PROJECT}", check=False)
             last = (out.stdout.strip().splitlines() or [""])[-1]
-            check(f"7d.{n}: make demo-reset PROJECT={PROJECT}: the baseline live, the product removed",
-                  out.returncode == 0 and last.startswith(f"demo-reset: PASS baseline {base} live; removed ") and live_release() == base,
-                  last[:220] or (out.stderr.strip().splitlines() or [""])[-1][:220])
+            dropped = [x for x in out.stdout.splitlines() if x.startswith("demo-reset: drop TARGET=landing:") and x.endswith(": ok")]
+            check(f"7d.{n}: make demo-reset PROJECT={PROJECT}: the baseline live, the product removed, its landing dropped"
+                  + (" after k2 was dropped by hand" if n == 2 else ""),
+                  out.returncode == 0 and last.startswith(f"demo-reset: PASS baseline {base} live; removed ") and live_release() == base
+                  and len(dropped) == len(products), last[:220] or (out.stderr.strip().splitlines() or [""])[-1][:220])
+            if n == 2:  # run again once it passed: every step already done is skipped or does nothing again
+                out = make("demo-reset", f"PROJECT={PROJECT}", check=False)
+                last = (out.stdout.strip().splitlines() or [""])[-1]
+                check("7d.2: make demo-reset again after it passed: PASS, the deploy and the DAG skipped",
+                      out.returncode == 0 and last.startswith(f"demo-reset: PASS baseline {base} live; removed ")
+                      and "skipped the baseline is live and its deploy reached done" in out.stdout,
+                      last[:220] or (out.stderr.strip().splitlines() or [""])[-1][:220])
             out = make("release-verify", check=False)
             # R12 declares its namespaces (left_by), so one still in the catalog would be a LEFT line here.
             named = [x.strip() for x in out.stderr.splitlines() if re.match(r"\s*(DRIFT|LEFT) ", x) and any(f".{f}" in x for f in fences)]
@@ -1153,9 +1197,15 @@ def reset_cycle() -> None:
         for d in ("airflow-cli", "airflow-state"):
             shutil.rmtree(BASE / d, ignore_errors=True)
         for x in products:  # the tree as 7c left it: the showing product never merges (R4)
-            shutil.rmtree(CLONE / "contracts" / ONBOARD_DOMAIN / x, ignore_errors=True)
+            shutil.rmtree(CLONE / "contracts" / SHOWING_DOMAIN / x, ignore_errors=True)
         (CLONE / EXPECT).write_text(expect)
         (CLONE / "Makefile").write_text(makefile)
+
+
+def compose_name(service: str) -> str:
+    """The name of this project's container of `service`, as drop.sh and backup-lake.sh take it."""
+    return sh("docker", "ps", "--filter", f"label=com.docker.compose.project={PROJECT}", "--filter",
+              f"label=com.docker.compose.service={service}", "--format", "{{.Names}}").stdout.strip()
 
 
 def seen() -> set[str]:

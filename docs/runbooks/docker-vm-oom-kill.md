@@ -26,10 +26,30 @@ Docker daemon` (or similar) while the VM is down. After a restart, every contain
 same short uptime in `docker ps`, Grafana has a gap in every panel at the same minute, and
 the capture metrics show every venue silent for the same window.
 
-**Detection**, manual only. **No alert covers this and none can from inside the stack:**
-every container, Prometheus and cAdvisor included, sees the VM's memory, not the host's, so
-nothing the stack scrapes knows how close the host is to running out, and at the moment of
-the kill Prometheus dies with everything else. The signals are on the host:
+**Detection**, a warning before the kill since 2026-12-02, and still manual after it. **No
+Prometheus rule can cover this:** every container, Prometheus and cAdvisor included, sees the
+VM's memory, not the host's, and at the moment of the kill Prometheus dies with everything else.
+So a systemd user timer on the host, outside the stack, does it: `make hostmem-install` (once, from
+the main checkout, like `make backup-install`) installs `k2-hostmem.timer`, which runs
+[`scripts/k2-hostmem.py`](../../scripts/k2-hostmem.py) every minute. Each run appends one line to
+`~/k2-logs/host-mem.log` (`mem_used`, `shmem`, `avail`, `swap_used` in MiB and `psi_full60`, the
+kernel's memory-pressure `full avg60` from `/proc/pressure/memory`; lines before 2026-12-02 lack
+the last field) and, while an alert holds, posts it to Alertmanager at
+`http://127.0.0.1:9093/api/v2/alerts`, which sends it to Slack ([where-an-alert-goes.md](./where-an-alert-goes.md)):
+
+| Alert | Severity | Holds when |
+|---|---|---|
+| `HostMemoryLow` | warning | `avail` is under 8192 MiB on this line and the 4 before it |
+| `HostMemoryPressure` | critical | `psi_full60` is 5.0 or more |
+
+The thresholds and the URL are overridable with `K2_HOSTMEM_LOW_MIB`, `K2_HOSTMEM_PSI_FULL60` and
+`K2_ALERTMANAGER_URL`. A run whose post fails exits 1 after writing its line, so
+`systemctl --user status k2-hostmem` and `journalctl --user -u k2-hostmem` show it.
+
+**What this does not cover.** A host that hangs hard cannot report itself: the timer stops with it.
+And if the kill takes the VM, Alertmanager is dead too, so the post fails and only the log and the
+journal show it afterwards. The alerts are a warning in the minutes before a slide, not a record
+of one. The signals on the host after the fact are:
 
 - `systemctl --user status docker-desktop` reports `Result: oom-kill`;
 - the kernel log has an `Out of memory: Killed process <pid> (qemu-system-x86)` line;
@@ -223,9 +243,19 @@ The reasoning behind the original sizing, and why it was wrong, is
   archived), check `capture_outage`. Cause: desktop use plus the VM's full 51,712 MiB exceeded host RAM and
   swap; this page and the ADR-045 Outcome record the corrected sizing rule.
 
+- **2026-12-01**, a second occurrence, and a different one. The host's out-of-memory killer
+  killed the Docker VM at about 01:08 UTC. Later the host itself hung, at about 03:20 UTC, and was
+  rebooted at about 04:19 UTC; the journal has no out-of-memory line for the hang, and its cause is
+  not yet diagnosed. No memory record covers either event: `~/k2-logs/host-mem.log` starts at
+  04:30 UTC, after the reboot. `HostMemoryLow` and `HostMemoryPressure` (Detection above) were
+  added in response; whether either would have fired before the hang is not known.
+
 **Revisit when** the VM is killed a second time (then the owner's "keep the desktop light"
 decision has failed and the VM setting comes down), or the host's RAM or the VM setting
 changes (re-do the table above).
+
+*Appended 2026-12-02:* the first trigger has now happened (2026-12-01, above). The decision it
+reopens, the VM setting against the desktop's use, is the owner's and is not changed by this page.
 
 ---
 

@@ -23,14 +23,20 @@ refused unless the release is the one every pointer names.
 `reset` removes what the live release holds beyond the baseline and redeploys the baseline, in I-8's
 order, one `demo-reset: <step>: ok | skipped <why> | FAILED <why>` line each: refuse; `make backup`;
 each product's DAG paused and its running tasks waited for (deploy's Airflow command path); `make
-drop` of its namespaces in its domain's warehouse and in k2, and of its landing prefix; only then
-`make deploy RELEASE=<baseline>` (deploy refuses a release whose backup set drops storage still held);
-the DAG deleted; its fetch spool removed; `make principal-remove` of its builder and publisher; then
-`make release-verify` with no DRIFT or LEFT line of it, and SHOW CATALOGS as svc.catalog. With
-PROJECT, every container it touches must carry that project's label and name, and drop.sh and
-backup-lake.sh are given that project's MinIO and Postgres, so a rehearsal never reaches the live
-stack. Exits: 0 reset and verified (or nothing to reset); 1 a step failed, where it stopped; 2
-refused before any change.
+drop` of its namespaces in its domain's warehouse and in k2, and of its landing prefix; `make
+principal-remove` of its builder and publisher, before the deploy, whose preflight counts a password
+line no document of the checkout declares as STALE; only then `make deploy RELEASE=<baseline>` (deploy
+refuses a release whose backup set drops storage still held); the DAG deleted; its fetch spool
+removed; then `make release-verify` with no DRIFT or LEFT line of it, and SHOW CATALOGS as
+svc.catalog. Its backup and every drop's own backup copy the baseline's backup set
+(K2_BACKUP_RELEASE): the live one names the product's restore tables, so once a drop took them, a
+backup of it would fail and refuse every drop after. Rerunnable from any failed step: a target
+already dropped is `skipped absent`, and once the baseline is live the products removed are those
+the release before it in the deploy log held, the deploy skipped, a DAG already deleted `skipped
+absent`. With PROJECT, every container it touches must carry that project's label and name, and
+drop.sh and backup-lake.sh are given that project's MinIO and Postgres, so a rehearsal never reaches
+the live stack. Exits: 0 reset and verified (or nothing to reset); 1 a step failed, where it
+stopped; 2 refused before any change.
 """
 
 from __future__ import annotations
@@ -78,6 +84,7 @@ FETCH_KINDS = ("https-file", "public-api")  # a connector that lands through the
 TOUCHED = ("minio", "prefect-db", "airflow-scheduler")  # the containers the reset reaches by name
 WAIT_MINUTES = 30  # a running task waited for at most this, or the schedule's timeoutMinutes
 ABSENT = ("the catalog has no namespace", "MinIO holds no object under")  # drop.sh's lines for a target already gone
+NO_DAG = "Dag id {} not found"  # Airflow 3.3.2's DagNotFound from `dags delete` (airflow/api/common/delete_dag.py)
 WRITE_BASELINE = ("import os, sys\n"
                   f"p = '{model.RELEASES_MOUNT}/{BASELINE}'\n"
                   "with open(p + '.tmp', 'w') as f:\n    f.write(sys.argv[1] + '\\n')\n    f.flush()\n    os.fsync(f.fileno())\n"
@@ -368,12 +375,18 @@ def reset(ctx: Any, project: str | None) -> int:
             raise CannotRun(f"no live release: {ctx.root}/pointers/trino names none")
         if lacks := sorted(products(ctx.root, base) - products(ctx.root, live)):
             raise CannotRun(f"the live release {live} lacks {', '.join(lacks)}, which the baseline holds: the reset only removes")
-        items = removed(ctx, live, base)
+        goods, since = deploy.standing(deploy.history(ctx.root))
+        deployed = live == base and goods[-1:] == [base] and not since  # the baseline's deploy reached done, nothing since
+        # Once the baseline is live (a rerun after its deploy), what the reset removes is what the release before it
+        # held: the one `make rollback` would return to, which the reset's own deploy replaced.
+        frm = live if live != base else next((g for g in reversed(goods) if g != base), None)
+        items = removed(ctx, frm, base) if frm and (ctx.root / frm / model.MANIFEST).is_file() else []
         if not items and live == base:
             say("refuse", "ok")
             print(f"demo-reset: nothing to reset: the baseline {base} is live")
             return 0
         env = stack(ctx, project)
+        held = {**env, "K2_BACKUP_RELEASE": base}  # backup-lake.sh copies the baseline's set, which never names what is dropped
     except (CannotRun, deploy.Refused) as e:
         say("refuse", f"FAILED {e}")
         print("demo-reset: FAIL at refuse")
@@ -381,10 +394,13 @@ def reset(ctx: Any, project: str | None) -> int:
     say("refuse", "ok")
     step = "backup"
     try:
-        ran(step, make(ctx, "backup", **env))
-        say(step, "ok")
+        ran(step, make(ctx, "backup", **held))
+        say(step, f"ok: the backup set of {base}")
         for i in [i for i in items if i["dag"]]:
             step = f"pause {i['dag']}"
+            if live == base:
+                say(step, "skipped the baseline is live, so its DAG is not deployed")
+                continue
             cid = deploy.scheduler(ctx)
             if cid is None:
                 raise StepFailed(step, f"{deploy.SCHEDULER} is not running")
@@ -400,21 +416,36 @@ def reset(ctx: Any, project: str | None) -> int:
                        f"{model.LAKE_WAREHOUSE}.{i['fence']}"] + ([f"landing:{i['domain']}/{i['name']}"] if i["fetch"] else [])
             for target in targets:
                 step = f"drop TARGET={target}"
-                done = make(ctx, "drop", TARGET=target, DRY_RUN="0", **env)
+                done = make(ctx, "drop", TARGET=target, DRY_RUN="0", **held)
                 if done.returncode and any(m in done.stderr for m in ABSENT):
                     say(step, "skipped absent")
                     continue
                 ran(step, done)
                 say(step, "ok")
+        for i in items:  # before the deploy: its preflight refuses a password line the checkout does not declare (STALE)
+            declared = (ctx.home / "contracts" / i["domain"] / i["name"] / "product.odps.yaml").is_file()
+            for pid in (model.builder(i["name"]), model.publisher(i["name"])):
+                step = f"principals {pid}"
+                ran(step, make(ctx, "principal-remove", PRINCIPAL=pid, FORCE="1" if declared else ""))
+                say(step, "ok")
         step = f"deploy RELEASE={base}"
-        ran(step, make(ctx, "deploy", RELEASE=base, PLAN="", ALLOW_STATEFUL="", **env))
-        say(step, "ok")
+        if deployed:
+            say(step, "skipped the baseline is live and its deploy reached done")
+        else:
+            ran(step, make(ctx, "deploy", RELEASE=base, PLAN="", ALLOW_STATEFUL="", **env))
+            say(step, "ok")
         for i in [i for i in items if i["dag"]]:
             step = f"dag {i['dag']}"
             cid = deploy.scheduler(ctx)
             if cid is None:
                 raise StepFailed(step, f"{deploy.SCHEDULER} is not running")
-            deploy.airflow(ctx, cid, "dags", "delete", i["dag"], "-y")
+            try:
+                deploy.airflow(ctx, cid, "dags", "delete", i["dag"], "-y")
+            except deploy.Failed as e:
+                if NO_DAG.format(i["dag"]) not in str(e):
+                    raise
+                say(step, "skipped absent")
+                continue
             say(step, "ok")
         for i in items:
             step, volume = f"spool /spool/{i['dag']}", f"{ctx.project}_k2-spool"
@@ -427,12 +458,6 @@ def reset(ctx: Any, project: str | None) -> int:
                 ran(step, sh("docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", "-v", f"{volume}:/spool",
                              "--entrypoint", "rm", image, "-rf", "--", f"/spool/{i['dag']}"))
                 say(step, "ok")
-        for i in items:
-            declared = (ctx.home / "contracts" / i["domain"] / i["name"] / "product.odps.yaml").is_file()
-            for pid in (model.builder(i["name"]), model.publisher(i["name"])):
-                step = f"principals {pid}"
-                ran(step, make(ctx, "principal-remove", PRINCIPAL=pid, FORCE="1" if declared else ""))
-                say(step, "ok")
         step = "verify"
         done = make(ctx, "release-verify", **env)
         ran(step, done)
@@ -442,8 +467,13 @@ def reset(ctx: Any, project: str | None) -> int:
         print(f"demo-reset: SHOW CATALOGS as {CATALOG_USER}: {', '.join(str(r[0]) for r in catalogs)}")
         say(step, f"ok: make release-verify exit 0, no DRIFT or LEFT line of {', '.join(i['fence'] for i in items) or 'any product'}")
     except (StepFailed, deploy.Failed, deploy.Refused, k2tools.TrinoError, k2tools.Unreachable, OSError, ValueError, KeyError) as e:
-        say(getattr(e, "step", step), f"FAILED {str(e)[:600]}")
-        print(f"demo-reset: FAIL at {getattr(e, 'step', step)}")
+        at = getattr(e, "step", step)
+        say(at, f"FAILED {str(e)[:600]}")
+        if at == f"deploy RELEASE={base}":  # deploy's own rollback goes to frm, whose storage the drops took (exit 3)
+            print(f"demo-reset: recover: never make rollback, which returns to {frm}, whose storage this reset dropped; "
+                  f"make release-status, fix the cause the deploy names, then make demo-reset again, which deploys {base} "
+                  "and finishes the steps after it")
+        print(f"demo-reset: FAIL at {at}")
         return 1
     print(f"demo-reset: PASS baseline {base} live; removed {', '.join(i['id'] for i in items) or 'nothing'}")
     return 0
