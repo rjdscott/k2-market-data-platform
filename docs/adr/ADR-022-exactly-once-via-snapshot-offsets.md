@@ -1,6 +1,6 @@
 # ADR-022: Exactly-once ingest via Kafka offsets in the Iceberg snapshot summary
 
-**Status:** Proposed; built in Phase D, and kept by [ADR-063](ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md) for each Kafka product, live from `v3.0.0-alpha.6`; see Outcome (2026-12)
+**Status:** Accepted (2026-12-02); built in Phase D, and kept by [ADR-063](ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md) for each Kafka product, live from `v3.0.0-alpha.6`; see Outcome (2026-12)
 **Date:** 2026-08-26
 **Author:** Rob Scott
 **Category:** Ingestion

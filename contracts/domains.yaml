@@ -1,8 +1,8 @@
 # The data mesh domains (ADR-033). Each owns contracts/<domain>/ and is named in
 # .github/CODEOWNERS. A domain with no product yet has no directory: it is
-# declared here so its owner exists before its first contract does. No domain
-# has a product today: the old lake ingest's products retired with it to
-# legacy/v3-lake-ingest/ (ADR-056).
+# declared here so its owner exists before its first contract does. Six domains
+# are declared and each has products today (the old lake ingest's products
+# retired to legacy/v3-lake-ingest/, ADR-056).
 domains:
   market-capture:
     owner: capture-team

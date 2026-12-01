@@ -1,6 +1,6 @@
 # ADR-020: Avro-only contracts: fixed-point int64 @1e-8, recv_ts in body
 
-**Status:** Proposed; built in Phase C and live in the capture tier, see Outcome (2026-12)
+**Status:** Accepted (2026-12-02); built in Phase C and live in the capture tier, see Outcome (2026-12)
 **Date:** 2026-08-26
 **Author:** Rob Scott
 **Category:** Data contracts

@@ -239,7 +239,7 @@ copy. It was live after 0.1 s, and access-verify failed row 2 and no other (2026
 access-verify's drift row fails with the same lines.
 
 **Detection**, manual only. Step S19's `release-verify` runs the check, and the dbt wrapper's
-reconcile will run it from phase 002.
+reconcile imports the same check (`docker/dbt-runner/k2_dbt.py`). Run records are written on every DAG outcome.
 
 **Expected behaviour**, the catalog must hold exactly what the release generates. That means the
 storage plan's namespaces, `retention.json`'s tables and the seeds, as Iceberg tables. It also
@@ -247,7 +247,7 @@ means each view of `views.json`, with one `trino` representation and SQL equal b
 the lake emitter generates over the tagged columns. Each view's owner must be the product's
 publisher, and its base's `audited` tag must be a tag on a snapshot that was once the table's
 main and whose files are its own. A product that has not published yet prints `PENDING`, not
-drift. Each tag prints a `SKIP` for the run-record comparison until phase 002 writes run records.
+drift. Each tag prints a `SKIP` for the run-record comparison when the check is run without a run-records reader, as on a throwaway lake, which has no records; run records themselves are written on every DAG outcome.
 
 | Line | Meaning |
 |---|---|
@@ -284,7 +284,7 @@ bash scripts/lib/throwaway-lake.sh py av-debug scripts/verify/catalog_drift.py -
    owner, with the JSON, before changing anything.
 3. Roll back to the previous release with `make rollback` (step S19), which does not repair the
    catalog. A view or tag stays wrong until its publisher recreates it from the release, which is
-   the wrapper's reconcile (phase 002). Then run the drift check again.
+   the wrapper's reconcile. Then run the drift check again.
 4. Remove the throwaway lake: `bash scripts/lib/throwaway-lake.sh down av-debug`.
 
 **Measured**, on 2026-11-26 the check named each plant of section 6 and was clean once each was

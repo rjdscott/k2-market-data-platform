@@ -29,7 +29,7 @@ a later plan's chapter). A1 is the versions table.
 | New to the platform | 01 → 04 → 23 → 21 → 22 → 20, then 02–03 when a term bites |
 | Reviewing the engineering | 04 → 21 → 22 → 16 → 20, then the ADRs each chapter cites |
 | On call | 11 → 16 → 23 → [`../runbooks/`](../runbooks/README.md) |
-| Adding or owning a data product | 18 → 19 → 21 → 23 → 25 → [`../development/golden-path.md`](../development/golden-path.md) |
+| Adding or owning a data product | 18 → 19 → 21 → 23 → 25 → [`../development/golden-path.md`](../development/golden-path.md), the index of the onboarding runbooks |
 
 **Conventions.** Every number cites [`../benchmarks/`](../benchmarks/README.md); every
 decision cites [`../adr/`](../adr/README.md); every practice names the file, test or alert

@@ -5,7 +5,7 @@ recover when a rollback itself failed (exit 3) or a first deploy failed with not
 A deploy that fails verification rolls itself back; that case is section 6 of
 [deploy-a-release.md](./deploy-a-release.md). A healthy rollback across a release that added a product
 exits 1, the deploy having failed and been undone, not 3: the tables and views that release created stay
-and verify reports them as `LEFT` (section 3); a rollback to a release before phase 002 still exits 3 on the
+and verify reports them as `LEFT` (section 3); a rollback to a release before phase 002 (a release cut before run records existed) still exits 3 on the
 catalog fence (section 6). Why rollback is a deploy in reverse:
 [ADR-058](../adr/ADR-058-deploy-sealed-releases-by-pointer-swap.md).
 
@@ -15,9 +15,11 @@ catalog fence (section 6). Why rollback is a deploy in reverse:
 
 > **Where these commands ran.** On 2026-11-27, against the rehearsal (`make deploy-rehearsal KEEP=1`),
 > compose project `k2-rehearsal`; the outputs of sections 1 and 2 are the rehearsal's. On the live stack
-> one rollback has run: the automatic one of the failed deploy of `v3.0.0-alpha.4-rc.1-7d00791fc1fe` at
+> `~/k2-releases/deploy-log.jsonl` (read 2026-12-02) records four rollbacks, all automatic, from failed
+> deploys and none from a hand-run `make rollback` (two reached `rollback-done`, two failed their verify). The first
+> was the automatic one of the failed deploy of `v3.0.0-alpha.4-rc.1-7d00791fc1fe` at
 > 08:34 UTC, back to `v3.0.0-alpha.3.2-bae18019daef`, which itself failed (exit 3) and is quoted in
-> section 3. `make rollback` by hand has not been run live. Going back from the cutover itself, to the
+> section 3. Going back from the cutover itself, to the
 > shape before releases, is section 2 of
 > [first-cutover-to-releases.md](./first-cutover-to-releases.md).
 
@@ -28,7 +30,7 @@ catalog fence (section 6). Why rollback is a deploy in reverse:
 | 3 | A rollback failed (exit 3) | <15 min | live, once (2026-11-27, 08:34 UTC): converged by the deploy of the next release, rc.2, exit 0 in 166 s, after the fixes it needed |
 | 4 | A first deploy failed (exit 3, nothing to go back to) | <15 min | not induced on the rehearsal |
 | 5 | A migration ran forward: restore the database's dump | <15 min | the restore commands ran on a throwaway Postgres from compose's pinned image (2026-11-27); not induced on a stack |
-| 6 | A rollback to a release before phase 002 | <5 min | not yet measured: `make rollback` not run live; the automatic rollback of 08:34 UTC went this way and failed its verify (section 3) |
+| 6 | A rollback to a release before phase 002 | <5 min | not yet measured: no hand-run `make rollback` is in the deploy log; the automatic rollback of 08:34 UTC went this way and failed its verify (section 3) |
 
 ---
 
@@ -300,7 +302,7 @@ make release-verify
 Moving forward again is an ordinary deploy of the newer release, `ALLOW_STATEFUL=minio` included, since its
 MinIO definition differs once more.
 
-**Measured**, not yet measured: `make rollback` across phase 002 has not run on the live stack; the
+**Measured**, not yet measured: no hand-run `make rollback` across phase 002 is in the deploy log; the
 automatic rollback of 2026-11-27 crossed it and failed its verify (section 3).
 
 ---

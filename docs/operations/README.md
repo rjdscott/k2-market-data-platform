@@ -139,52 +139,18 @@ started in.
 
 You need Docker with Compose v2, `git`, `python3`, `jq` (the reads in section 3), and enough
 memory: the Docker engine must
-offer at least 30 GiB, so that every container's declared memory limit fits (29.375 GiB at the
-bootstrap peak, when the one-shots run beside everything else; 37.375 GiB, so 38, with the paused
+offer at least 32 GiB, so that every container's declared memory limit fits (31.625 GiB at the
+bootstrap peak, when the one-shots run beside everything else; 39.625 GiB, so 40, with the paused
 ClickHouse running; `python3 scripts/check-budget.py`, [setup.md](../development/setup.md)),
 and on Docker Desktop the host must have more RAM than the VM's memory setting plus everything
 else it runs ([sizing](../runbooks/docker-vm-oom-kill.md#2-size-the-vm-so-the-host-keeps-enough-memory)).
 `docker info --format '{{.MemTotal}} {{.NCPU}}'` prints what the engine offers, in bytes and
 CPUs; the reference host prints `53149335552 28` (49.5 GiB).
 
-```bash
-git clone https://github.com/rjdscott/k2-market-data-platform.git && cd k2-market-data-platform
-cp .env.example .env
-
-# Replace every change-me-in-production value with a random one: 24 random bytes as hex,
-# and 32 random bytes as base64 for LAKEKEEPER_ENCRYPTION_KEY, which Lakekeeper requires.
-python3 - <<'EOF'
-import base64, pathlib, re, secrets
-p = pathlib.Path(".env")
-def fill(m):
-    name = m.group(1)
-    value = base64.b64encode(secrets.token_bytes(32)).decode() if name == "LAKEKEEPER_ENCRYPTION_KEY" else secrets.token_hex(24)
-    return f"{name}={value}"
-p.write_text(re.sub(r"^([A-Z0-9_]+)=change-me-in-production$", fill, p.read_text(), flags=re.M))
-EOF
-python3 scripts/check-env.py
-
-set -a && . ./.env && set +a
-make up         # check-env again, then docker compose up -d; builds three images on the first run
-make health
-```
-
-Run 2026-11-26 against a copy of `.env.example`, the fill step left no placeholder and
-check-env printed `check-env: PASS ... (MinIO user and password differ; no placeholder secrets)`.
-`make up` and `make health` on a fresh clone were last timed on 2026-08-28, about 15 minutes
-from nothing to data in every layer of the v3 lake, most of it building the Spark image
-([fresh-install.md](../runbooks/fresh-install.md), which also covers the build race and the
-benign start-up noise); that lake is retired, so a fresh clone now stops at an empty lake.
-
-**Since the cutover to releases on 2026-11-27 this sequence alone does not bring Trino up.** Trino
-starts only from a deployed release's etc, over HTTPS, with its certificate and password files under
-`${K2_SECRETS}`. Before `make up`, `.env` needs `K2_HOME` and `K2_COMPOSE_PROJECT` set, then
-`make engine-keys`, which writes each engine's MinIO pair (`K2_<ENGINE>_S3_ACCESS_KEY` and
-`_SECRET_KEY` for spark, trino, maintenance, backup and tools) where it is missing or still the
-shipped placeholder, and `K2_RUN_UID` / `K2_RUN_GID`, and prints names, never a value. Then
-`make tls`, the service passwords, `make release` and `make deploy`, in the order
-[fresh-install.md](../runbooks/fresh-install.md) gives. That path has not yet been run end to end
-from an empty host. <!-- VERIFY: run fresh-install.md from an empty host and record its output here -->
+Clone, fill `.env`, bring the stack up and deploy a release in the order the one bring-up
+sequence gives: [fresh-install.md](../runbooks/fresh-install.md). That runbook is marked unproven from an
+empty host: nobody has run it end to end from one since the cutover to releases on 2026-11-27.
+Trino starts only from a deployed release's etc, over HTTPS, so `make up` alone does not bring it up.
 
 These `.env` values are host-specific, not secrets:
 
