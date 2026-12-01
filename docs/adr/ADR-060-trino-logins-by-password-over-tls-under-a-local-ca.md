@@ -4,7 +4,8 @@
 ([`DECISIONS-FINAL.md`](../research/2026-11-26-unified-platform-architecture/DECISIONS-FINAL.md)); its mechanisms
 here were decided 2026-11-26 by the build's orchestrator under the owner's standing delegation, on the same
 footing as [ADR-061](ADR-061-readers-see-dbt-outputs-through-a-view-over-the-tested-tag.md), and are
-**flagged to the owner for confirmation**. Built and tested from phase 001 step S13; live with step S22
+**flagged to the owner for confirmation**. Built and tested from phase 001 step S13; live with step S22. Implemented: live
+from the first release deployed, `v3.0.0-alpha.3-rc.1` on 2026-11-27, and every release since; see Outcome (2026-12)
 **Date:** 2026-11-26
 **Author:** Platform
 **Category:** Access / Identity
@@ -245,3 +246,30 @@ RFC 5280 defines; Java, which the Trino CLI and JDBC run on, parses it, and the 
 (`identity.sh` row `I15`). A leaf carrying only an email or a URI name still verifies, which no TLS client accepts in
 place of a server name. A CA made before this change lacks the exclusions: `make tls-status` fails it, and
 `make tls-init FORCE=1` replaces it (`docs/runbooks/tls-and-passwords.md` section 4).
+
+## Outcome (2026-12, how it held on the live stack)
+
+**The decision stands, live since 00:31 UTC on 2026-11-27**, the first deploy of a release
+([ADR-058](ADR-058-deploy-sealed-releases-by-pointer-swap.md)'s Outcome of 2026-12): Trino answers HTTPS
+only, on `127.0.0.1:${K2_TRINO_PORT:-8443}`, and every client logs in with its own password over a
+connection [verified against the local CA](glossary.md#tls-certificate-and-certificate-authority). Three
+things this ADR left unverified have run on the live stack since the release that brought each: the dbt
+wrapper logging in from `dbt-runner` with its builder's and publisher's password files, and Airflow's
+tasks as clients (both from `v3.0.0-alpha.4`), and `k2-api`'s impersonation (from `v3.0.0-alpha.5`).
+
+**What it cost.** A new principal is a [password file](glossary.md#password-file-and-bcrypt) to write
+before the release that declares it can deploy. Preflight refused `v3.0.0-alpha.7-rc.1` and
+`v3.0.0-alpha.8-rc.2` until a new builder's file existed (`dbt_candles_eur`, `dbt_lineage_events`), and
+`v3.0.0-beta.1-rc.3` on a malformed or stale line of `password.db` (`<releases root>/deploy-log.jsonl`);
+each refusal changed nothing (exit 2). After the host restarted on 2026-12-01, Airflow started overdue
+runs before Trino had loaded its authenticators, and three hourly runs failed once (CHANGELOG
+`3.0.0-beta.1`, Known and open): nothing ties a client's start to the login being ready.
+
+**Still not built:** the certificate expiry alert. The server certificate lives 90 days
+(`SERVER_DAYS=90` in `scripts/tls.sh`), and `make tls-status`, which exits 1 when either certificate
+expires within 30 days, is run by hand only: `git grep -l -e 'tls.sh status' -e tls-status -- scripts mk
+Makefile docker platform services` lists `scripts/tls.sh` and `mk/identity.mk`, and nothing that schedules
+it.
+
+**Still flagged to the owner for confirmation**, as the status line says. No confirmation is recorded in
+this directory, in `docs/research/2026-11-26-decisions-addendum.md` or in `CHANGELOG.md` as of 2026-12-02.

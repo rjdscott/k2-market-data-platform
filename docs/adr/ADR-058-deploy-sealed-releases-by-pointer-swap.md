@@ -1,6 +1,6 @@
 # ADR-058: Deploy sealed releases by moving a pointer, and recreate only what changed
 
-**Status:** Accepted
+**Status:** Accepted, Implemented: live from the first release deployed, `v3.0.0-alpha.3-rc.1` on 2026-11-27, and every release since; still flagged to the owner for confirmation; see Outcome (2026-12)
 **Date:** 2026-11-26
 **Author:** Platform
 **Category:** Release engineering / Operations
@@ -386,3 +386,41 @@ The decision stands. Built on branch `phase/004-005-kraken-and-enriched`; **not 
    with the holds table, the table stays (DDL is additive) in a namespace the live release declares;
    the drift check reports it as LEFT, not drift, when a release in `--left-by` declares it and no
    table rule of the live release grants a privilege on it.
+
+## Outcome (2026-12, how it held on the live stack)
+
+**The decision stands, and every release since the cutover went live through it.** The
+[deploy record](glossary.md#deploy-needs-and-the-deploy-record), `<releases root>/deploy-log.jsonl`, read
+on 2026-12-02 by grouping its lines from each `preflight` line, holds 53 attempts from 00:06 UTC on
+2026-11-27 to 19:42 UTC on 2026-12-01:
+
+| Ended | Attempts | What happened |
+|---|---|---|
+| `done`, verified | 29 | 26 distinct releases, from `v3.0.0-alpha.3-rc.1` (the cutover, 00:31 UTC on 2026-11-27) to `v3.0.0-beta.2` |
+| the plan only (`PLAN=1`) | 15 | nothing moved |
+| refused at preflight, exit 2 | 5 | a secret file missing (3: the alert webhook, then the new builders `dbt_candles_eur` and `dbt_lineage_events`), MinIO changed without `ALLOW_STATEFUL` (1), a malformed or stale `password.db` line (1) |
+| failed after the views began to move, rolled back and verified, exit 1 | 2 | `v3.0.0-alpha.5` (the drift check read dbt's leftover `__dbt_tmp` view; fixed in `v3.0.0-alpha.5.1`) and `v3.0.0-beta.1-rc.2` (the catalog fence failed 4 of its 10 rows, among them its two probes from `fetch`, which could not resolve their names; the same release deployed and verified about 13 minutes later) |
+| failed, and the rollback's verify failed too, exit 3 | 2 | `v3.0.0-alpha.4-rc.1` (the Outcome of 2026-11-27 above) and `v3.0.0-alpha.6-rc.5` (the drift check found the access canary's and `quality_results`' outputs with no `audited` tag; `rc.6` deployed and verified about 6 minutes later) |
+
+Each verified deploy took 25 s to 264 s from its preflight line to its last line, the site step
+included (n = 29), so the 10-minute revisit trigger has not fired. Every rollback in the record is a
+deploy undoing itself; no `make rollback` by hand appears in it, so that path is still proven on the
+rehearsal and against a fake stack only. Twice an older release was deployed forward by name: at 12:45
+UTC on 2026-11-27 (`v3.0.0-alpha.5` over `v3.0.0-alpha.5.1`) and at 19:42 UTC on 2026-12-01
+(`v3.0.0-beta.2` over its `rc.1`, the demo reset's return to its baseline). The three changes of the
+2026-11-28 Outcome went live with the `v3.0.0-alpha.6` release candidates (CHANGELOG `3.0.0-alpha.6`).
+
+**What it cost.** Every change, a one-line fix included, went through a tag and `make release`: 33 tags
+from `v3.0.0-alpha.3-rc.1` to `v3.0.0-beta.2-rc.1`, made between 2026-11-27 and 2026-12-02
+(`git tag -l 'v3.0.0-*'`, less `alpha.1` and `alpha.2`).
+
+**What it does not cover.** A deploy creates no Kafka topic: `redpanda-init` creates them from the
+checkout. On 2026-11-30 the first deploy of the release that added the governance topics ran before
+`k2.governance.openlineage` existed, and a load and two products' `record` tasks failed once, until
+`docker compose run --rm redpanda-init` ran from the live checkout (CHANGELOG `3.0.0-alpha.8`, Known and
+open). [`deploy-a-release.md`](../runbooks/deploy-a-release.md) section 9 makes that a step before
+`make deploy`.
+
+**Still flagged to the owner for confirmation.** No confirmation is recorded in this directory, in
+`docs/research/2026-11-26-decisions-addendum.md` or in `CHANGELOG.md` as of 2026-12-02. Confirming it,
+or reversing it, is the owner's act.

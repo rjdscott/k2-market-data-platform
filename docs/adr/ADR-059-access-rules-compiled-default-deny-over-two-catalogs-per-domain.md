@@ -3,7 +3,8 @@
 **Status:** Accepted, decided 2026-11-26 by the build's orchestrator under the owner's standing delegation,
 on the same footing as [ADR-061](ADR-061-readers-see-dbt-outputs-through-a-view-over-the-tested-tag.md);
 **flagged to the owner for confirmation**. The rules are compiled and tested from phase 001 step S12; they and
-the `k2-catalog` network go live with step S22
+the `k2-catalog` network go live with step S22. Implemented: live from the first release deployed, `v3.0.0-alpha.3-rc.1`
+on 2026-11-27, and every release since; see Outcome (2026-12)
 **Date:** 2026-11-26
 **Author:** Platform
 **Category:** Access / Storage layout
@@ -339,3 +340,40 @@ The decision stands; four rules join it. Built on branch `phase/004-005-kraken-a
 Provenance: `platform/k2gen/tests/test_checks_access.py`, `test_checks_connectors.py`,
 `test_emit_trino_rules.py`, `tests/test_hold.py`, and the access rows in
 `tests/access/expectations.yaml`, which run in `make access-verify RELEASE=<dir>` on a throwaway lake.
+
+## Outcome (2026-12, how the rules held on the live stack)
+
+**The decision stands; the rules have been live since 00:31 UTC on 2026-11-27**, when
+`v3.0.0-alpha.3-rc.1` was the first release deployed, and each of the 29 verified deploys since passed a
+verify step that runs the [drift check](glossary.md#catalog-fence-and-drift-check) and, once every
+product has published, the live access suite
+([ADR-058](ADR-058-deploy-sealed-releases-by-pointer-swap.md)'s Outcomes of 2026-11-27 and 2026-12). The
+access suite is the hand-written rows of `tests/access/expectations.yaml`, each a principal, a relation
+and the one outcome it must get. It grew from 66 rows at tag `v3.0.0-alpha.3` to 256 on `main` on
+2026-12-02, 8 of them run through REST as well as SQL (`yaml.safe_load` of the file, counting
+`expectations`, at each commit). The rules of the 2026-11-28 Outcome went live with the `v3.0.0-alpha.6`
+release candidates (CHANGELOG `3.0.0-alpha.6`).
+
+**REST is decided by the same rules.** From `v3.0.0-alpha.5`, `k2-api` logs in as `svc.api` and
+[impersonates](glossary.md#impersonation) the declared reader behind each API key for every data
+request, so Trino allows or refuses a REST read exactly as it would the reader's SQL
+([ADR-028](ADR-028-non-goals-and-honest-limits.md)'s Outcome of 2026-12). The later phases added
+principals and grants with no new kind of rule: `full_reader` for `p.analyst-a` on the ECB product's
+gold (`v3.0.0-alpha.4`), `fx-crosses` (`v3.0.0-alpha.8`) and `world-gdp` (`v3.0.0-beta.1`); the
+governance products read by the platform team only; and no grant on any Kraken-derived product
+(CHANGELOG `3.0.0-alpha.4` and `3.0.0-alpha.8`, Decided).
+
+**Against its triggers.** The live release's compiled rules are 142,450 bytes
+(`stat -c %s <releases root>/v3.0.0-beta.2-af26df3c98c7/compiled/trino/rules.json`, 2026-12-02), against
+trigger (3)'s 1 MiB. Lakekeeper still has no authentication, so trigger (2) waits for the release gate.
+
+**What the rules have not caught, stated plainly.** The owner's rule that no reader holds a grant on a
+Kraken-derived product until Kraken's terms are recorded is kept by the documents, not by a check, for a
+grantee inside the owning team (CHANGELOG `3.0.0-alpha.7`, Known and open, A-L2). Redpanda has no ACLs,
+so any container on `k2-net` can read the two governance topics
+([ADR-064](ADR-064-query-usage-from-trinos-own-event-listener.md)). The rules phases 006 and 007 added,
+the usage and lineage readers among them, have had no independent review yet (CHANGELOG `3.0.0-beta.1`,
+Known and open).
+
+**Still flagged to the owner for confirmation**, as the status line says. No confirmation is recorded in
+this directory, in `docs/research/2026-11-26-decisions-addendum.md` or in `CHANGELOG.md` as of 2026-12-02.

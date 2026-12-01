@@ -1,6 +1,6 @@
 # ADR-018: A lake-first v3 with a Rust capture tier
 
-**Status:** Proposed; the "Prefect + Spark are retained" clause **superseded by [ADR-034](ADR-034-airflow-3-replaces-prefect.md)** for Prefect only (Airflow 3 schedules the lake, Spark stays; 2026-11 cutover)
+**Status:** Proposed; the "Prefect + Spark are retained" clause **superseded by [ADR-034](ADR-034-airflow-3-replaces-prefect.md)** for Prefect only (Airflow 3 schedules the lake, Spark stays; 2026-11 cutover); built in Phases B to E, see Outcome (2026-12)
 **Date:** 2026-08-26
 **Author:** Rob Scott
 **Category:** Architecture (umbrella)
@@ -459,3 +459,30 @@ The premise was wrong. Five tags were tested — 2025-04-22, 05-24, 06-13, 07-23
 | Lake namespaces `raw`/`bronze`/`audit` are created by `lake-init` over the REST catalog API; no `lake-ddl` Spark one-shot in Phase B | Three HTTP calls against a service already running versus a ~20 s JVM start for zero tables. Table DDL arrives with Phase D and can pay for the JVM then. Namespace create is `POST /catalog/v1/{warehouse-uuid}/namespaces` — the warehouse *name* returns `400 WarehouseIdIsNotUUID`; the UUID is `defaults.prefix` from `GET /catalog/v1/config?warehouse=k2`. |
 | `schemas/avro/normalized-trade.avsc` is kept | `KafkaProducerService.kt:115` parses it at producer start in all three v2 handlers; deleting it in Phase B would fail the "v2 still green" exit. It goes with the Kotlin handlers in Phase C. |
 | DuckDB pinned to `==1.4.4`, not the plan's "≥1.4" | S10: 1.5 renames the `ATTACH` option `ENDPOINT` to `URI`, so an unpinned upgrade breaks every notebook attach. |
+
+---
+
+## Outcome (2026-12)
+
+**Built phase by phase, then reshaped by [ADR-056](ADR-056-unified-data-product-platform.md).** Phases B
+to E landed as tags: `v3-phase-b` and `v3-phase-c` on 2026-08-26, `v3-phase-d` and `v3-phase-e` on
+2026-08-27 (UTC, from the tagger dates). Where each of the five commitments stands:
+
+1. **Lake-first** holds. Exactly-once by offsets in the snapshot summary was built
+   ([ADR-022](ADR-022-exactly-once-via-snapshot-offsets.md)) and is kept per Kafka product; the shared
+   `raw.messages` was dropped on 2026-11-26 and each product now has a landing of its own
+   ([ADR-063](ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md)).
+2. **The Rust capture tier** runs today, one `k2-capture` container per venue
+   ([ADR-019](ADR-019-rust-capture-tier.md), Accepted).
+3. **ClickHouse as a derived hot tier** was built in Phase E and is paused
+   ([ADR-057](ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)).
+4. **DuckDB and PyIceberg notebooks** were the query layer until they retired with the old ingest to
+   `legacy/v3-lake-ingest/notebooks/`; SQL is now served by Trino
+   ([ADR-035](ADR-035-trino-and-dbt-for-marts.md)) and REST by `k2-api`
+   ([ADR-028](ADR-028-non-goals-and-honest-limits.md)'s Outcome of 2026-12).
+5. **16 CPU / 40 GB** gave way to a ceiling of 25 CPU / 48 GiB at the bootstrap peak
+   ([ADR-034](ADR-034-airflow-3-replaces-prefect.md), then [ADR-045](ADR-045-ceiling-25-cpu-48-gib.md)).
+
+ADR-056 replaced the single lake pipeline with a data product platform on 2026-11-26 without naming
+this ADR among the clauses it changes. The status stays Proposed: whether to accept it as built, or mark
+it superseded, is the owner's call.
