@@ -11,4 +11,4 @@ after a backup, and the chapter is archived unchanged at
 beside the code, DAGs and runbooks under [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/).
 [Chapter 20](20-target-data-product-platform.md) is the target that replaces it, phase by phase: a
 connector and a verbatim landing per product, the first a file in phase 002 and the first Kafka
-topic, Kraken trades, in phase 004.
+topic, Kraken trades, in phase 004 (2026-11-29). What runs now is [chapter 23](23-crypto-as-products.md).

@@ -1,6 +1,7 @@
 # Architecture: the book
 
-Numbered chapters, in reading order. Start at [00](00-start-here.md). Number 24 is held for the
+Numbered chapters, in reading order. Start at [00](00-start-here.md). Chapters 21 to 26 describe
+what runs today, product by product; 00 says how the rest relate to it. Number 24 is held for the
 chapter the [plan to release](../plans/2026-11-26-unified-product-platform-to-release/001-widen-crypto.md)
 names, today beside the target.
 
@@ -24,7 +25,7 @@ names, today beside the target.
 | 15 | [Capacity model](15-capacity-model.md) | predicted vs measured bytes/day, CPU, disk runway |
 | 16 | [Failure modes](16-failure-modes.md) | FMEA with detection, blast radius, recovery, proof |
 | 17 | [Scale-out path](17-scale-out-path.md) | HA, DR and cost on AWS at TB/PB, designed, not exercised |
-| 18 | [Data mesh](18-data-mesh.md) | five domains, products and their contracts, what `k2gen` checks and writes |
+| 18 | [Data mesh](18-data-mesh.md) | six domains, the 15 products of the live release and their contracts, what `k2gen` checks and writes |
 | 19 | [Lakehouse and domain warehouses](19-lakehouse-and-domain-warehouses.md) | tables, catalog, warehouses; the producer lake, a mart warehouse per domain, who may write what |
 | 20 | [The target: a data product platform](20-target-data-product-platform.md) | the TARGET decided on 2026-11-26, not what runs: ethos, twelve diagrams, worked examples, distance from today |
 | 21 | [Releases and deploy](21-releases-and-deploy.md) | how documents become a running system: the tag's document set, checks, emitters, the sealed release and its run code, the pointers each service reads, the drain, verification, rollback, and the ECB product's path from file to reader |
