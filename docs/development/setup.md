@@ -8,17 +8,18 @@ rolling out a change) is the [operator guide](../operations/README.md).
 
 | Tool | Needed for | Notes |
 |------|-----------|-------|
-| Docker Engine + Compose v2 | everything | A Docker engine with ≥ 30 GiB memory so every `deploy.resources.limits` can be honoured, the 29.625 GiB bootstrap peak included, ≥ 32 GiB to hold both dbt-runner slots of a product run beside it, or ≥ 38 GiB to run the paused ClickHouse as well (`docker info --format '{{.MemTotal}}'`, **Docker Desktop defaults far lower and silently clips every limit above the VM size**; Settings → Resources → Memory); measured steady-state usage is far lower (see [../operations/docker-resources.md](../operations/docker-resources.md)), so the stack runs on less, but limits then exceed the engine. `python3 scripts/check-budget.py` prints the sums: steady state 15.80 CPU / 28.000 GiB across 19 long-running services (`steady default`), 17.30 / 29.625 across 23 while the four one-shot init containers run (`bootstrap default`), and that peak plus one profile: 18.30 / 31.125 with `build` (the two dbt-runner slots), 17.80 / 30.125 with `fetch`, 18.30 / 31.625 with `tools`, 21.30 / 37.625 with `hot-gold`. All are under the 25 CPU / 48 GiB ceiling of [ADR-045](../adr/ADR-045-ceiling-25-cpu-48-gib.md) (v2 alone: 15.1 CPU / 21.875 GB), computed on 2026-11-29 from the compose file after `lakekeeper`'s memory limit doubled (ADR-010's Outcome of that day). The engine requirement follows the declared sum, not the ceiling: 30 GiB today (38 with ClickHouse), 48 GiB if a later phase fills the ceiling. On Docker Desktop the host has a requirement of its own: the VM grows to its whole memory setting, so host RAM must exceed that setting plus everything else the host runs ([sizing](../runbooks/docker-vm-oom-kill.md#2-size-the-vm-so-the-host-keeps-enough-memory)) |
-| [`uv`](https://docs.astral.sh/uv/) | the Python unit tests and ruff | Nothing else uses Python locally |
+| Docker Engine + Compose v2 | everything | A Docker engine with ≥ 32 GiB memory so every `deploy.resources.limits` can be honoured, the 31.625 GiB bootstrap peak included, ≥ 34 GiB to hold both dbt-runner slots of a product run or the `tools` one-shot beside it, or ≥ 40 GiB to run the paused ClickHouse as well (`docker info --format '{{.MemTotal}}'`, **Docker Desktop defaults far lower and silently clips every limit above the VM size**; Settings → Resources → Memory); measured steady-state usage is far lower (see [../operations/docker-resources.md](../operations/docker-resources.md)), so the stack runs on less, but limits then exceed the engine. `python3 scripts/check-budget.py` prints the sums: steady state 15.80 CPU / 30.000 GiB across 19 long-running services (`steady default`), 17.30 / 31.625 across 23 while the four one-shot init containers run (`bootstrap default`), and that peak plus one profile: 18.30 / 33.125 with `build` (the two dbt-runner slots), 17.80 / 32.125 with `fetch`, 18.30 / 33.625 with `tools`, 21.30 / 39.625 with `hot-gold`. All are under the 25 CPU / 48 GiB ceiling of [ADR-045](../adr/ADR-045-ceiling-25-cpu-48-gib.md) (v2 alone: 15.1 CPU / 21.875 GB), printed on 2026-12-02 from the compose file after Trino's memory limit rose to 7G (pull request #266). The engine requirement follows the declared sum, not the ceiling: 32 GiB today (40 with ClickHouse), 48 GiB if a later phase fills the ceiling. A deploy of a new release also starts a throwaway lake of about 4 GiB beside the stack ([deploy-a-release.md](../runbooks/deploy-a-release.md)). On Docker Desktop the host has a requirement of its own: the VM grows to its whole memory setting, so host RAM must exceed that setting plus everything else the host runs ([sizing](../runbooks/docker-vm-oom-kill.md#2-size-the-vm-so-the-host-keeps-enough-memory)) |
+| [`uv`](https://docs.astral.sh/uv/) | the Python tests and ruff, and k2gen's locked environment | `make release`, `make deploy`, `make release-verify` and `make rollback` run in it (`mk/release.mk`) |
+| `git`, `python3`, `openssl` | bringing the stack up ([fresh-install.md](../runbooks/fresh-install.md)) | `python3` runs `scripts/check-env.py` and `scripts/check-budget.py`; `openssl` makes the `.env` secrets |
 | `jq`, `psql` | the diagnostic one-liners in the ops docs | optional |
 
 ## First run
 
-```bash
-cp .env.example .env      # then replace every change-me-in-production value: the operator guide, section 1, has a command for it
-make up                   # refuses while one is left, or MINIO_ROOT_USER = MINIO_ROOT_PASSWORD
-make health
-```
+The bring-up from a fresh clone is one sequence, in
+[fresh-install.md](../runbooks/fresh-install.md): `.env`, the engine keys, the local CA, the services
+a deploy never starts, a release, its secret files, the first deploy. `make up` alone no longer
+brings a fresh clone up. That sequence has not yet been run end to end from an empty host; the page
+says what has been proven.
 
 Two values in `.env` are host-specific, not secrets:
 
@@ -30,13 +31,6 @@ Two values in `.env` are host-specific, not secrets:
 - `K2_AIRFLOW_PORT` (default `8090`) and `K2_TRINO_PORT` (default `8443`, HTTPS only since
   2026-11-27) are the Airflow and Trino host ports. `K2_AIRFLOW_PORT` also feeds Airflow's own base URL, so moving it
   moves the links its UI builds; set either if something else on the host owns the port.
-
-`make up` builds three images on the first run: the Rust `k2-capture` binary, `k2-airflow`
-and the Spark image (which bakes the Kafka and Avro jars, each pinned by sha256). Allow **several minutes**; subsequent starts are seconds. Services come up healthy in
-dependency order: Redpanda, then `redpanda-init` creates the topics, registers the nine v3 Avro
-subjects and exits (9 topics of 12 partitions, 108 in all, `market.crypto.v3.{raw,trades,book}.<ex>`;
-the six v2 topics were deleted at the Phase E cutover on 2026-08-27 and are not recreated),
-then the three `capture-*` containers.
 
 Never commit `.env`. Everything reads its secrets from it; nothing in the repo hardcodes a
 password.
@@ -89,8 +83,11 @@ curl -sG localhost:9090/api/v1/query \
   --data-urlencode 'query=sum by (exchange, kind) (rate(k2_capture_records_produced_total[5m]))' | jq
 ```
 
-Nothing reads the topics further until phase 004: the v3 lake ingest pipeline is retired and
-archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/), and ClickHouse, which
+Of the three venues' topics only Kraken's raw topic is read further: the Kafka product
+`market-capture.kraken-trades` lands it into the lake every five minutes
+([ADR-063](../adr/ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md)). The v3 lake
+ingest pipeline that read every topic is retired and archived in
+[`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/), and ClickHouse, which
 serves `gold` while the `hot-gold` profile runs, is paused (the v2 `k2` database was dropped on
 2026-08-27, so any `k2.*` query is an error, not an empty result). See
 [../architecture/README.md](../architecture/README.md); the per-component commands are in
@@ -152,9 +149,9 @@ Tests: `make test-rust`, see [testing.md](./testing.md).
 
 `docker/lake` keeps the modules the new platform's connectors reuse (`offsets.py`, the framing
 half of `wire.py`, `bars.py`, `books.py` and the four modules `books.py` imports). They are
-bind-mounted into the Spark container (`docker/lake` at `/home/iceberg/lake`), but nothing runs
-them on the stack until
-[phase 004](../plans/2026-11-26-unified-product-platform/004-kraken-trades-instruments-security-master.md).
+bind-mounted into the Spark container (`docker/lake` at `/home/iceberg/lake`), but a DAG's Spark
+task runs the copy in the release its run pinned, `/k2/releases/<id>/platform/docker/lake/`, so a
+change reaches the stack only through a tag, `make release` and `make deploy`.
 The v3 ingest's own loop (`ingest.py` by stage, its probe, the ingest DAG) is archived with it in
 [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/). The unit tests need no stack:
 
