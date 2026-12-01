@@ -11,7 +11,7 @@ layouts and commands, without notice. `3.0.0` is reserved for the release gate t
 `3.0.0-beta.1` marks the demo point of
 [the unified product platform plan](docs/plans/2026-11-26-unified-product-platform/README.md).
 
-## [Unreleased]
+## [3.0.0-beta.2] - 2026-12-02
 
 ### Added
 
@@ -42,6 +42,11 @@ layouts and commands, without notice. `3.0.0` is reserved for the release gate t
   public-API connector beside `world-gdp` with an object landed, run once after its `k2` namespace was dropped
   by hand and once more after it passed. `docs/runbooks/run-the-demo-and-reset-it.md` says which checkout runs
   each step of the cycle.
+
+### Known and open
+
+- `make deploy-rehearsal` section 10 fails 10 checks on main. Cause recorded: it deploys this checkout's
+  documents, which include macro_economy, over alpha.5.1 with a compose that has no lake-init; not yet fixed.
 
 ## [3.0.0-beta.1] - 2026-12-01
 
