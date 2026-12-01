@@ -31,6 +31,16 @@ below says which steps and why. Since `3.0.0-alpha.8` (`56f59fc5`, whose detail 
 
 - `make spine-e2e` keeps the logs of a failed run (pull request #265), and the rehearsal's canary delay is 600
   minutes, so rows published at R1 stay hidden for the whole chain.
+- A dbt build that fails inside a model no longer wedges its product. On 2026-12-01 a Trino error during
+  `kraken_trades`'s MERGE at 04:36 UTC left dbt's temporary view `silver_trade__dbt_tmp`, which the rollback did
+  not drop, and the drift check refused the next 25 builds (04:40 to 06:40 UTC) until the view was dropped by
+  hand as `dbt_kraken_trades` at 06:41; `load`, `audit` and `publish` passed throughout, so bronze lost nothing,
+  and the 06:45 build passed and published. The wrapper now drops each output's `<table>__dbt_tmp` and
+  `<table>__dbt_backup` as the builder after a rollback and again before the drift check of every build, never
+  a table holding a tag; a drop that fails is in the result line as `transientLeft`, the build's own exit
+  unchanged, and the next drift check still refuses what is left (`clear_transient()` in
+  `docker/dbt-runner/k2_dbt.py`; [airflow-scheduling.md](docs/runbooks/airflow-scheduling.md) section 2, pull
+  request #267).
 
 ### Proved
 
@@ -66,6 +76,10 @@ On the tagged tree, 2026-12-01:
   refusing at the start: the preflight that deploy has is not run by verify.
 - **After a host restart Airflow started overdue runs before Trino had loaded its authenticators.** Three
   hourly runs failed once, and one hourly listing snapshot of `kraken_instruments` was missed.
+- **A one-off Trino `Checksum verification failure` on its single node** was seen once, at 2026-12-01 04:36
+  UTC, reading a task's results inside `kraken_trades`'s MERGE (`GENERIC_INTERNAL_ERROR`). It is not diagnosed.
+- **The stack was down from about 03:20 to 04:22 UTC on 2026-12-01**, so Kraken trades of that hour were not
+  captured.
 - Still open from `3.0.0-alpha.8`, below, except its line "Not in this entry", which this entry supersedes.
 
 ## [3.0.0-alpha.8] - 2026-12-01
