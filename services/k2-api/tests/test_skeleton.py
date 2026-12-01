@@ -1,6 +1,8 @@
 """W3-1: /healthz, /v1/release through the pointer, /v1/openapi.json from the frozen file."""
 
+import inspect
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -76,6 +78,24 @@ def test_the_app_serves_exactly_the_frozen_routes_each_by_get() -> None:
     assert set(served) == {path for path, ops in frozen.items() if "x-k2-unbuilt" not in ops["get"]}
     assert all(methods == {"GET"} for methods in served.values())
     assert all(set(ops) <= {"get", "parameters"} for ops in frozen.values())
+
+
+def test_every_error_the_app_answers_is_declared() -> None:
+    """Each Refused(status, code) app.py raises is a status the document declares, whose response
+    names the code; every route that reads the release through the pointer declares its 503."""
+    spec = yaml.safe_load(FROZEN.read_text())
+    raised = set(re.findall(r'Refused\((\d{3}), "([a-z_]+)"', inspect.getsource(api)))
+    assert ("503", "snapshot_moving") in raised and ("404", "not_published") in raised  # the parse finds them
+    used: dict[str, list[dict]] = {}
+    for ops in spec["paths"].values():
+        for status, answer in ops["get"]["responses"].items():
+            used.setdefault(status, []).append(spec["components"]["responses"][answer["$ref"].rsplit("/", 1)[1]]
+                                               if "$ref" in answer else answer)
+    for status, code in sorted(raised):
+        assert used.get(status), f"no route declares {status}"
+        assert all(code in json.dumps(r) for r in used[status]), f"{status} {code} is not declared"
+    reads = [path for path in spec["paths"] if path not in ("/healthz", "/v1/openapi.json")]
+    assert all("503" in spec["paths"][p]["get"]["responses"] for p in reads)
 
 
 def test_an_unknown_path_answers_the_frozen_error_body(client: TestClient) -> None:

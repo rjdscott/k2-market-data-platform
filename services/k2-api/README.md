@@ -47,10 +47,10 @@ release in [`tests/release/`](tests/release/README.md).
 
 ## Where the frozen document is silent
 
-Decided 2026-11-27, for phase 007 to fold into `openapi.yaml`:
+Decided 2026-11-27. Every status and code above is in `openapi.yaml` since its version 1.1.0
+(2026-12-02; `tests/test_skeleton.py` fails on a code the app answers and the document does not
+name). What it does not say:
 
-- 503 and `not_published` stay as above; the document declares no 5xx and no code for a table
-  never tested.
 - Row values: a decimal is its exact string, a time is an ISO date and time in UTC, a bigint is a JSON
   number. The snapshot id is a decimal string, as the document says.
 - Rows are sorted by the table's declared primary key (`primaryKeyPosition`, then declaration

@@ -63,7 +63,7 @@ def test_the_lineage_route_is_metadata_by_product_name_with_a_required_direction
     assert "security" not in get  # the document's default: metadata needs no key
     assert get["parameters"] == [{"name": "direction", "in": "query", "required": True,
                                   "schema": {"type": "string", "enum": ["up", "down"]}}]
-    assert {"200", "400", "404", "410"} == get["responses"].keys()
+    assert {"200", "400", "404", "410", "503"} == get["responses"].keys()  # 503 no_release, as every route reading the pointer
     lineage = doc["components"]["schemas"]["Lineage"]
     assert lineage["required"] == ["release", "product", "direction", "modelEdges", "nodes", "edges", "facts"]
     edge = lineage["properties"]["edges"]["items"]["properties"]["kind"]
