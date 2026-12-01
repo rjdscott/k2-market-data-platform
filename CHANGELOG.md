@@ -11,6 +11,16 @@ layouts and commands, without notice. `3.0.0` is reserved for the release gate t
 `3.0.0-beta.1` marks the demo point of
 [the unified product platform plan](docs/plans/2026-11-26-unified-product-platform/README.md).
 
+## [Unreleased]
+
+### Changed
+
+- The first live showing cycle ran on 2026-12-01 (UTC): `v3.0.0-beta.2-rc.1` deployed over `v3.0.0-beta.2`,
+  `make demo` PASS 4 of 4, `make demo-reset` back to the baseline in 280 s, `make demo` PASS twice after.
+- `docs/runbooks/run-the-demo-and-reset-it.md` records those times and three things the cycle showed: unpausing
+  a product DAG starts a catch-up run, a deploy's catalog site step can warn that Trino did not answer and still
+  finish ok, and a reset waits for zero running one-shots and runs from `main` after the pre-reset backup.
+
 ## [3.0.0-beta.2] - 2026-12-02
 
 ### Added
