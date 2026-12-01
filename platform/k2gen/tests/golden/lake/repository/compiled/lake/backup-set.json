@@ -8,6 +8,11 @@
     {
       "bucket": "k2-landing",
       "kind": "landing",
+      "prefix": "macro-economy/world-gdp/"
+    },
+    {
+      "bucket": "k2-landing",
+      "kind": "landing",
       "prefix": "market-capture/kraken-instruments/"
     },
     {
@@ -176,6 +181,30 @@
       "mode": "restore",
       "ref": "main",
       "table": "k2.query_usage.landing"
+    },
+    {
+      "kind": "table",
+      "mode": "restore",
+      "ref": "main",
+      "table": "k2.world_gdp.audit_checks"
+    },
+    {
+      "kind": "table",
+      "mode": "restore",
+      "ref": "main",
+      "table": "k2.world_gdp.bronze_observations"
+    },
+    {
+      "kind": "table",
+      "mode": "restore",
+      "ref": "main",
+      "table": "k2.world_gdp.landing_files"
+    },
+    {
+      "kind": "table",
+      "mode": "rebuild",
+      "ref": "audited",
+      "table": "macro_economy.world_gdp__base.silver_gdp"
     },
     {
       "kind": "table",

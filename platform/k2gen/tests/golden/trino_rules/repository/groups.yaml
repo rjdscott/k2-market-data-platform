@@ -8,3 +8,5 @@ ecb_fx_rates__full_reader:
 - p.analyst-a
 fx_crosses__full_reader:
 - p.analyst-a
+world_gdp__full_reader:
+- p.analyst-a

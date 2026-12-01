@@ -142,7 +142,7 @@ class Shape(unittest.TestCase):
         self.assertEqual(set(dags["station_readings"].task_dict), set(FULL))
         self.assertEqual(set(dags["daily_load"].task_dict), set(DBT_ONLY))
         self.assertEqual(sorted(factory.build(CANARY)), ["access_canary", "calendars", "candles", "candles_eur", "canonical_trades", "currency_master", "ecb_fx_rates",
-                          "fx_crosses", "kraken_instruments", "kraken_trades", "lineage_events", "quality_results", "query_usage", "security_master"])
+                          "fx_crosses", "kraken_instruments", "kraken_trades", "lineage_events", "quality_results", "query_usage", "security_master", "world_gdp"])
         for d in dags.values():
             self.assertEqual((d.max_active_runs, d.catchup, d.is_paused_upon_creation), (1, False, True))  # a new DAG never starts under its own deploy
         self.assertEqual((dags["station_readings"].schedule, dags["daily_load"].schedule), ("15 * * * *", "30 1 * * *"))

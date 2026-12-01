@@ -216,6 +216,24 @@
         "record",
         "maintain"
       ]
+    },
+    {
+      "dagId": "world_gdp",
+      "pipeline": "compiled/products/macro-economy.world-gdp/pipeline.json",
+      "product": "macro-economy.world-gdp",
+      "schedule": "26 6 * * *",
+      "status": "active",
+      "tasks": [
+        "resolve",
+        "fetch",
+        "load",
+        "audit",
+        "publish",
+        "build",
+        "expire",
+        "record",
+        "maintain"
+      ]
     }
   ]
 }

@@ -21,6 +21,16 @@
       "allow": "all"
     },
     {
+      "user": "pub_world_gdp",
+      "catalog": "macro_economy",
+      "allow": "all"
+    },
+    {
+      "user": "dbt_world_gdp|pub_world_gdp|svc\\.platform",
+      "catalog": "macro_economy_build",
+      "allow": "all"
+    },
+    {
       "user": "pub_candles|pub_candles_eur|pub_canonical_trades",
       "catalog": "market_analytics",
       "allow": "all"
@@ -61,8 +71,13 @@
       "allow": "read-only"
     },
     {
-      "user": "dbt_currency_master|dbt_ecb_fx_rates|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_query_usage|svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
+      "user": "dbt_currency_master|dbt_ecb_fx_rates|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_query_usage|dbt_world_gdp|svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
       "catalog": "lake",
+      "allow": "read-only"
+    },
+    {
+      "user": "dbt_quality_results|svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
+      "catalog": "macro_economy",
       "allow": "read-only"
     },
     {
@@ -81,7 +96,7 @@
       "allow": "read-only"
     },
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master|svc\\.platform",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master|dbt_world_gdp|svc\\.platform",
       "catalog": "system",
       "allow": "read-only"
     },
@@ -93,6 +108,11 @@
     {
       "group": "access_canary__delayed_reader|access_canary__full_reader|access_canary__public_reader",
       "catalog": "governance",
+      "allow": "read-only"
+    },
+    {
+      "group": "world_gdp__full_reader",
+      "catalog": "macro_economy",
       "allow": "read-only"
     },
     {
@@ -111,7 +131,7 @@
       "allow": "read-only"
     },
     {
-      "group": "access_canary__delayed_reader|access_canary__full_reader|access_canary__public_reader|calendars__full_reader|candles__delayed_reader|candles__full_reader|candles_eur__delayed_reader|candles_eur__full_reader|canonical_trades__delayed_reader|canonical_trades__full_reader|currency_master__full_reader|ecb_fx_rates__full_reader|fx_crosses__full_reader|kraken_instruments__full_reader|kraken_trades__delayed_reader|kraken_trades__full_reader|security_master__full_reader",
+      "group": "access_canary__delayed_reader|access_canary__full_reader|access_canary__public_reader|calendars__full_reader|candles__delayed_reader|candles__full_reader|candles_eur__delayed_reader|candles_eur__full_reader|canonical_trades__delayed_reader|canonical_trades__full_reader|currency_master__full_reader|ecb_fx_rates__full_reader|fx_crosses__full_reader|kraken_instruments__full_reader|kraken_trades__delayed_reader|kraken_trades__full_reader|security_master__full_reader|world_gdp__full_reader",
       "catalog": "system",
       "allow": "read-only"
     },
@@ -191,6 +211,18 @@
       "user": "pub_query_usage",
       "catalog": "governance_build",
       "schema": "query_usage",
+      "owner": true
+    },
+    {
+      "user": "dbt_world_gdp",
+      "catalog": "macro_economy_build",
+      "schema": "world_gdp__base",
+      "owner": true
+    },
+    {
+      "user": "pub_world_gdp",
+      "catalog": "macro_economy_build",
+      "schema": "world_gdp",
       "owner": true
     },
     {
@@ -322,6 +354,14 @@
     },
     {
       "user": "svc\\.platform",
+      "catalog": "macro_economy_build",
+      "schema": "world_gdp__base",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.platform",
       "catalog": "market_analytics_build",
       "schema": "candles__base|candles_eur__base|canonical_trades__base",
       "privileges": [
@@ -345,7 +385,7 @@
       ]
     },
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master|dbt_world_gdp",
       "catalog": "system",
       "schema": "metadata",
       "table": "analyze_properties|catalogs|column_properties|materialized_view_properties|materialized_views|schema_properties|table_comments|table_properties",
@@ -354,7 +394,7 @@
       ]
     },
     {
-      "group": "access_canary__delayed_reader|access_canary__full_reader|access_canary__public_reader|calendars__full_reader|candles__delayed_reader|candles__full_reader|candles_eur__delayed_reader|candles_eur__full_reader|canonical_trades__delayed_reader|canonical_trades__full_reader|currency_master__full_reader|ecb_fx_rates__full_reader|fx_crosses__full_reader|kraken_instruments__full_reader|kraken_trades__delayed_reader|kraken_trades__full_reader|security_master__full_reader",
+      "group": "access_canary__delayed_reader|access_canary__full_reader|access_canary__public_reader|calendars__full_reader|candles__delayed_reader|candles__full_reader|candles_eur__delayed_reader|candles_eur__full_reader|canonical_trades__delayed_reader|canonical_trades__full_reader|currency_master__full_reader|ecb_fx_rates__full_reader|fx_crosses__full_reader|kraken_instruments__full_reader|kraken_trades__delayed_reader|kraken_trades__full_reader|security_master__full_reader|world_gdp__full_reader",
       "catalog": "system",
       "schema": "jdbc",
       "table": "attributes|catalogs|columns|procedure_columns|procedures|pseudo_columns|schemas|super_tables|super_types|table_types|tables|types|udts",
@@ -363,7 +403,7 @@
       ]
     },
     {
-      "group": "access_canary__delayed_reader|access_canary__full_reader|access_canary__public_reader|calendars__full_reader|candles__delayed_reader|candles__full_reader|candles_eur__delayed_reader|candles_eur__full_reader|canonical_trades__delayed_reader|canonical_trades__full_reader|currency_master__full_reader|ecb_fx_rates__full_reader|fx_crosses__full_reader|kraken_instruments__full_reader|kraken_trades__delayed_reader|kraken_trades__full_reader|security_master__full_reader",
+      "group": "access_canary__delayed_reader|access_canary__full_reader|access_canary__public_reader|calendars__full_reader|candles__delayed_reader|candles__full_reader|candles_eur__delayed_reader|candles_eur__full_reader|canonical_trades__delayed_reader|canonical_trades__full_reader|currency_master__full_reader|ecb_fx_rates__full_reader|fx_crosses__full_reader|kraken_instruments__full_reader|kraken_trades__delayed_reader|kraken_trades__full_reader|security_master__full_reader|world_gdp__full_reader",
       "catalog": "system",
       "schema": "metadata",
       "table": "analyze_properties|catalogs|column_properties|materialized_view_properties|materialized_views|schema_properties|table_comments|table_properties",
@@ -923,6 +963,15 @@
     },
     {
       "user": "dbt_quality_results",
+      "catalog": "macro_economy",
+      "schema": "world_gdp__base",
+      "table": "dq_test_results",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "dbt_quality_results",
       "catalog": "market_analytics",
       "schema": "candles__base",
       "table": "dq_test_results",
@@ -1209,6 +1258,127 @@
       "catalog": "governance",
       "schema": "query_usage__base",
       "table": "query_usage|query_usage\\$refs",
+      "privileges": [
+        "SELECT",
+        "GRANT_SELECT"
+      ]
+    },
+    {
+      "user": "dbt_world_gdp",
+      "catalog": "macro_economy_build",
+      "schema": "world_gdp__base",
+      "privileges": [
+        "SELECT",
+        "INSERT",
+        "DELETE",
+        "UPDATE",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "dbt_world_gdp",
+      "catalog": "lake",
+      "schema": "world_gdp",
+      "table": "bronze_observations",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "pub_world_gdp",
+      "catalog": "macro_economy_build",
+      "schema": "world_gdp",
+      "table": "silver_gdp",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_world_gdp",
+      "catalog": "macro_economy_build",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_0",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_world_gdp",
+      "catalog": "macro_economy_build",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_1",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_world_gdp",
+      "catalog": "macro_economy_build",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_2",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_world_gdp",
+      "catalog": "macro_economy_build",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_3",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_world_gdp",
+      "catalog": "macro_economy_build",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_4",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_world_gdp",
+      "catalog": "macro_economy_build",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_5",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_world_gdp",
+      "catalog": "macro_economy_build",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_6",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_world_gdp",
+      "catalog": "macro_economy_build",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_7",
+      "privileges": [
+        "SELECT",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": "pub_world_gdp",
+      "catalog": "macro_economy",
+      "schema": "world_gdp__base",
+      "table": "silver_gdp|silver_gdp\\$refs",
       "privileges": [
         "SELECT",
         "GRANT_SELECT"
@@ -2610,6 +2780,24 @@
     },
     {
       "user": "svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
+      "catalog": "lake",
+      "schema": "world_gdp",
+      "table": "bronze_observations\\$refs",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
+      "catalog": "macro_economy",
+      "schema": "world_gdp__base",
+      "table": "silver_gdp\\$refs",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "user": "svc\\.api|svc\\.catalog|svc\\.platform|svc\\.runs",
       "catalog": "market_analytics",
       "schema": "candles_eur__base",
       "table": "ohlcv_1d_eur\\$refs",
@@ -3264,6 +3452,87 @@
         "SELECT"
       ],
       "filter": "(\"region\" IN ('north'))"
+    },
+    {
+      "group": "world_gdp__full_reader",
+      "catalog": "macro_economy",
+      "schema": "world_gdp",
+      "table": "silver_gdp",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "world_gdp__full_reader",
+      "catalog": "macro_economy",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_0",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "world_gdp__full_reader",
+      "catalog": "macro_economy",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "world_gdp__full_reader",
+      "catalog": "macro_economy",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_2",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "world_gdp__full_reader",
+      "catalog": "macro_economy",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_3",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "world_gdp__full_reader",
+      "catalog": "macro_economy",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_4",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "world_gdp__full_reader",
+      "catalog": "macro_economy",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_5",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "world_gdp__full_reader",
+      "catalog": "macro_economy",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_6",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "world_gdp__full_reader",
+      "catalog": "macro_economy",
+      "schema": "world_gdp",
+      "table": "silver_gdp__asof_7",
+      "privileges": [
+        "SELECT"
+      ]
     },
     {
       "group": "candles__delayed_reader",
@@ -5419,7 +5688,7 @@
   ],
   "system_session_properties": [
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_lineage_events|pub_quality_results|pub_query_usage|pub_security_master|svc\\.catalog|svc\\.platform|svc\\.runs",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master|dbt_world_gdp|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_lineage_events|pub_quality_results|pub_query_usage|pub_security_master|pub_world_gdp|svc\\.catalog|svc\\.platform|svc\\.runs",
       "allow": true
     }
   ],
@@ -5429,7 +5698,7 @@
       "allow": true
     },
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_lineage_events|pub_quality_results|pub_query_usage|pub_security_master|svc\\.catalog|svc\\.runs",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master|dbt_world_gdp|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_lineage_events|pub_quality_results|pub_query_usage|pub_security_master|pub_world_gdp|svc\\.catalog|svc\\.runs",
       "property": "statistics_enabled",
       "allow": true
     }
@@ -5444,7 +5713,7 @@
       ]
     },
     {
-      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master|k2_release_000000000000|p\\.analyst\\-a|p\\.canary\\-delayed|p\\.canary\\-full|p\\.canary\\-scoped|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_lineage_events|pub_quality_results|pub_query_usage|pub_security_master|svc\\.api|svc\\.catalog|svc\\.operator|svc\\.partner\\-dashboard|svc\\.runs",
+      "user": "dbt_access_canary|dbt_calendars|dbt_candles|dbt_candles_eur|dbt_canonical_trades|dbt_currency_master|dbt_ecb_fx_rates|dbt_fx_crosses|dbt_kraken_instruments|dbt_kraken_trades|dbt_lineage_events|dbt_quality_results|dbt_query_usage|dbt_security_master|dbt_world_gdp|k2_release_000000000000|p\\.analyst\\-a|p\\.canary\\-delayed|p\\.canary\\-full|p\\.canary\\-scoped|pub_access_canary|pub_calendars|pub_candles|pub_candles_eur|pub_canonical_trades|pub_currency_master|pub_ecb_fx_rates|pub_fx_crosses|pub_kraken_instruments|pub_kraken_trades|pub_lineage_events|pub_quality_results|pub_query_usage|pub_security_master|pub_world_gdp|svc\\.api|svc\\.catalog|svc\\.operator|svc\\.partner\\-dashboard|svc\\.runs",
       "allow": [
         "execute"
       ]

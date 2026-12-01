@@ -1,0 +1,77 @@
+{
+  "bronze": [
+    {
+      "audits": [
+        "complete_against_total",
+        "no_future_year"
+      ],
+      "branch": "audit",
+      "checks": "lake.world_gdp.audit_checks",
+      "decimal": [],
+      "key": [
+        "economy_id",
+        "year",
+        "fetched_at",
+        "source_file_sha256"
+      ],
+      "patterns": {
+        "indicator_id": "^NY\\.GDP\\.MKTP\\.CD$"
+      },
+      "table": "lake.world_gdp.bronze_observations",
+      "values": [
+        "indicator_id",
+        "economy_iso3",
+        "economy_name",
+        "value",
+        "obs_status",
+        "last_updated",
+        "page",
+        "per_page",
+        "publisher_total"
+      ]
+    }
+  ],
+  "build": {
+    "engine": "dbt",
+    "outputs": [
+      "macro_economy_build.world_gdp__base.silver_gdp"
+    ],
+    "publisher": "pub_world_gdp",
+    "selector": "world_gdp",
+    "writer": "dbt_world_gdp"
+  },
+  "connector": {
+    "allowHosts": [
+      "api.worldbank.org"
+    ],
+    "kind": "public-api",
+    "maxPages": 30,
+    "minIntervalS": 1,
+    "pagination": "page",
+    "params": {
+      "format": "json",
+      "per_page": "1000"
+    },
+    "parser": "world_bank_indicator",
+    "records": "/1",
+    "url": "https://api.worldbank.org/v2/country/all/indicator/NY.GDP.MKTP.CD"
+  },
+  "dagId": "world_gdp",
+  "domain": "macro-economy",
+  "fence": "world_gdp",
+  "inputs": [],
+  "landing": {
+    "bucket": "k2-landing",
+    "log": "lake.world_gdp.landing_files",
+    "prefix": "macro-economy/world-gdp/"
+  },
+  "maintain": {
+    "cron": "54 2 * * *"
+  },
+  "product": "macro-economy.world-gdp",
+  "schedule": {
+    "cron": "26 6 * * *",
+    "timeoutMinutes": 10
+  },
+  "status": "active"
+}

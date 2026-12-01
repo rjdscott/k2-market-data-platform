@@ -56,6 +56,14 @@ parser tests (domains/market-capture/tests/):
 
   domains/market-capture/tests/fixtures/asset-pairs-synthetic.json
 
+Hand-written synthetic pages, invented economies and round numbers in the shape
+one paged answer of the World Bank Indicators API showed, for the
+macro-economy parser tests (domains/macro-economy/tests/):
+
+  domains/macro-economy/tests/fixtures/indicator-page-1-synthetic.json
+  domains/macro-economy/tests/fixtures/indicator-page-2-synthetic.json
+  domains/macro-economy/tests/fixtures/indicator-page-3-synthetic.json
+
 Hand-written synthetic usage files, invented times and the fixture set's
 made-up product ids, no query and no principal of any stack, for the
 retirement rule's tests (platform/k2gen/tests/test_checks_versions.py, I-7):

@@ -396,5 +396,14 @@ expectations:
   - {storageKey: {engine: tools, target: k2-lake/warehouse/governance, operation: write}, expect: refused}     # a domain warehouse,
   - {storageKey: {engine: tools, target: k2-landing, operation: write}, expect: refused}                       # the landing bucket
 
+  # macro-economy.world-gdp (the World Bank's indicators, CC BY 4.0): full_reader for p.analyst-a
+  # (owner, 2026-11-30); nobody else, and never the base, bronze or landing.
+  - {principal: p.analyst-a, table: macro_economy.world_gdp.silver_gdp, via: [sql, rest], visible: [economy_id, year, economy_iso3, economy_name, gdp_usd, obs_status, last_updated, fetched_at, source_file_sha256]}
+  - {principal: p.canary-full, table: macro_economy.world_gdp.silver_gdp, denied: true}
+  - {principal: p.analyst-a, table: macro_economy.world_gdp__base.silver_gdp, denied: true}
+  - {principal: p.analyst-a, table: "macro_economy.world_gdp__base.silver_gdp$files", denied: true}
+  - {principal: p.analyst-a, table: lake.world_gdp.bronze_observations, via: [sql, rest], denied: true}
+  - {principal: p.analyst-a, table: lake.world_gdp.landing_files, denied: true}
+
   # The catalog equals the release: no planted view, table or tag (ADR-061 part 6).
   - {drift: catalog, expect: clean}

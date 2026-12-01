@@ -33,6 +33,11 @@ domains:
     kind: source-aligned
     description: >-
       Foreign exchange reference rates as their publisher released them.
+  macro-economy:
+    owner: macro-economy-team
+    kind: source-aligned
+    description: >-
+      Macroeconomic indicators by economy and year, as their publisher released them.
   market-analytics:
     owner: analytics-team
     kind: consumer-aligned

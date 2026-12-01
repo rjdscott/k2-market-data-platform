@@ -3,6 +3,7 @@
     "bucket": "k2-landing",
     "prefixes": [
       "fx-reference/ecb-fx-rates/",
+      "macro-economy/world-gdp/",
       "market-capture/kraken-instruments/",
       "reference-data/currency-master/"
     ]
@@ -41,7 +42,16 @@
         "kraken_instruments",
         "kraken_trades",
         "lineage_events",
-        "query_usage"
+        "query_usage",
+        "world_gdp"
+      ],
+      "remoteSigningEnabled": false
+    },
+    {
+      "name": "macro_economy",
+      "namespaces": [
+        "world_gdp",
+        "world_gdp__base"
       ],
       "remoteSigningEnabled": false
     },

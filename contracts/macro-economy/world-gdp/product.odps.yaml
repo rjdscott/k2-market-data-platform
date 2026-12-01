@@ -1,0 +1,131 @@
+# GDP in current US dollars (the World Bank's indicator NY.GDP.MKTP.CD) for every economy and year
+# the World Bank Indicators API answers: its pages fetched daily in the fetch container
+# (pagination page, records at the JSON pointer /1), each changed page landed verbatim, parsed by
+# domains/macro-economy/parsers/world_bank_indicator.py, published to bronze after its audits (each
+# page's rows against the count the publisher's metadata states, I-10), then one row per economy
+# and year by dbt (silver_gdp).
+apiVersion: v1.1.0
+kind: DataProduct
+id: macro-economy.world-gdp
+name: world-gdp
+version: 1.0.0
+status: active
+domain: macro-economy
+type: sourceAligned
+description:
+  purpose: >-
+    Gross domestic product in current US dollars for every economy and aggregate the World Bank
+    reports (its indicator NY.GDP.MKTP.CD, from the World Development Indicators), one row per
+    economy and year, the value the World Bank published in its newest release that this
+    platform fetched.
+  limitations: >-
+    Annual figures in current US dollars, converted from domestic currency at official exchange
+    rates by the World Bank: not adjusted for inflation or for purchasing power. The World Bank
+    revises past years at each release; a revision replaces the value from the fetch that brought
+    it, and history starts at the first fetch landed. Aggregates (regions, income groups, the
+    world) are rows beside countries; an aggregate may have no ISO code (economy_iso3 null).
+    An economy and year the World Bank stops answering stays as last fetched, since a run lands
+    only the pages that changed. value is null where the World Bank publishes none.
+    Terms of reuse (the terms property and the licence links below, read by the owner on
+    2026-11-30): the World Bank's Terms of Use for Datasets grant the data under CC BY 4.0 with
+    additional terms; it may be shared, with attribution in the form "The World Bank: Dataset
+    name: Data source (if known)", the same attribution requirement passed on to anyone the data
+    is shared with (the URL of the terms meets it), changes indicated, and no claim that the
+    World Bank endorses the use. The indicator's own metadata labels it CC BY-4.0, so the terms'
+    exception for third-party data does not apply. silver_gdp keeps each published value
+    unchanged (typed only), the newest fetched release winning.
+  usage: >-
+    Read macro_economy.world_gdp.silver_gdp, keyed by (economy_id, year); economy_iso3 joins other
+    country-coded data, and economy_name is the World Bank's label. Filter out aggregates by
+    joining a country list of your own: the API marks none here. Attribute as the terms property
+    states, which links the terms.
+team:
+  name: macro-economy-team
+authoritativeDefinitions:
+  - type: licence
+    url: https://www.worldbank.org/ext/en/legal/terms-conditions/datasets
+    description: >-
+      The World Bank's "Terms of Use for Datasets" (last updated 23 March 2018), read by the owner
+      on 2026-11-30; the link data.worldbank.org gives,
+      https://www.worldbank.org/en/about/legal/terms-of-use-for-datasets, now leads to the general
+      Terms and Conditions, which name this page. It says "these Datasets are provided to you under
+      a Creative Commons Attribution 4.0 International License (CC BY 4.0), with the additional
+      terms below", that "you may share that data with third parties according to these terms of
+      use", and "You agree to provide attribution to The World Bank and its data providers in the
+      following format: The World Bank: Dataset name: Data source (if known). When sharing or
+      facilitating access to the Datasets, you agree to include the same acknowledgment
+      requirement in any sub-licenses of the data that you grant, and a requirement that any
+      sub-licensees do the same. You may meet this requirement by providing the uniform resource
+      locator (URL) of these terms of use." Its exception: "Some datasets and indicators are
+      provided by third parties, and may not be redistributed or reused without the consent of
+      the original data provider ... Where applicable, these conditions are included in the
+      dataset or indicator metadata"; NY.GDP.MKTP.CD's metadata (the API's sources/2/series
+      metadata, read the same day) states License_Type "CC BY-4.0". It also says "You may not
+      publicly represent or imply that The World Bank is participating in, or has sponsored,
+      approved or endorsed the manner or purpose of your use or reproduction of the Datasets."
+  - type: baseLicence
+    url: https://creativecommons.org/licenses/by/4.0/
+    description: >-
+      CC BY 4.0, the licence the dataset terms name, read on 2026-11-30. Its deed grants Share,
+      "copy and redistribute the material in any medium or format for any purpose, even
+      commercially", and Adapt, under the term Attribution: "You must give appropriate credit,
+      provide a link to the license, and indicate if changes were made. You may do so in any
+      reasonable manner, but not in any way that suggests the licensor endorses you or your use."
+      and the term No additional restrictions.
+outputPorts:
+  - name: bronze_observations
+    version: 1.0.0
+    contractId: macro-economy.world-gdp.bronze_observations
+  - name: silver_gdp
+    version: 1.0.0
+    contractId: macro-economy.world-gdp.silver_gdp
+    inputContracts:  # a sibling, not an input port: the catalog's lineage edge bronze to silver
+      - id: macro-economy.world-gdp.bronze_observations
+        version: 1.0.0
+customProperties:
+  - property: connector
+    value:
+      kind: public-api
+      url: "https://api.worldbank.org/v2/country/all/indicator/NY.GDP.MKTP.CD"
+      allowHosts: [api.worldbank.org]
+      params:
+        format: json
+        per_page: "1000"
+      # page=1, 2, ... until a page holds [] at /1: one real paged fetch (2026-11-30, a handful of
+      # economies, per_page 10) answered page 3 of a 2-page result with [metadata, []]. Every
+      # economy and year since 1960 is about 270 economies times 65 years, some 18 pages of 1000
+      # and the stop page; 30 leaves room for that to grow, and a run that needs more fails
+      # (more pages than maxPages) rather than land a part. Not yet measured for this url: the
+      # first fetch of it (the onboarding rehearsal) records the pages and bytes.
+      pagination: page
+      maxPages: 30
+      minIntervalS: 1
+      records: "/1"
+      # No volatileFields: a page carries no timestamp or counter but lastupdated, the release
+      # date, which changes only with the data. An unchanged answer lands nothing (fetch exits 10).
+      parser: world_bank_indicator
+  - property: schedule
+    value:
+      # Daily at 06:26 UTC, a minute no other product's schedule names. The World Bank releases a
+      # few times a year, so most runs fetch the same pages and exit 10. The timeout is not yet
+      # measured for this product: ten minutes, the ECB product's, set from its largest measured
+      # run (121.7 s, docs/benchmarks/2026-11-27-ecb-fx-run-times.md); reset from this product's
+      # first runs.
+      cron: "26 6 * * *"
+      timeoutMinutes: 10
+  - property: terms
+    value:
+      # The World Bank's Terms of Use for Datasets (the licence link above), read 2026-11-30: CC BY
+      # 4.0 with the World Bank's additional terms, attribution in its stated form.
+      redistribution: allowed
+      # Its form, "The World Bank: Dataset name: Data source (if known)", the data source as the
+      # indicator's metadata states it (Source), and the terms' URL, which passes the requirement on.
+      attribution: >-
+        The World Bank: World Development Indicators (GDP, current US$, NY.GDP.MKTP.CD): Country
+        official statistics, National Statistical Organizations and/or Central Banks; National
+        Accounts data files, Organisation for Economic Co-operation and Development (OECD); Staff
+        estimates, World Bank (WB). Terms: https://www.worldbank.org/ext/en/legal/terms-conditions/datasets
+  - property: examples
+    value:
+      - description: Each economy's GDP in current US dollars for one year, largest first.
+        sql: "SELECT economy_name, gdp_usd FROM macro_economy.world_gdp.silver_gdp WHERE year = 2020 ORDER BY gdp_usd DESC"

@@ -670,6 +670,128 @@
     "partitioning": [],
     "sort": []
   },
+  "k2.world_gdp.bronze_observations": {
+    "columns": [
+      {
+        "name": "indicator_id",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "economy_id",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "economy_iso3",
+        "required": false,
+        "type": "varchar"
+      },
+      {
+        "name": "economy_name",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "year",
+        "required": true,
+        "type": "integer"
+      },
+      {
+        "name": "value",
+        "required": false,
+        "type": "varchar"
+      },
+      {
+        "name": "obs_status",
+        "required": false,
+        "type": "varchar"
+      },
+      {
+        "name": "last_updated",
+        "required": true,
+        "type": "date"
+      },
+      {
+        "name": "page",
+        "required": true,
+        "type": "integer"
+      },
+      {
+        "name": "per_page",
+        "required": true,
+        "type": "integer"
+      },
+      {
+        "name": "publisher_total",
+        "required": true,
+        "type": "integer"
+      },
+      {
+        "name": "fetched_at",
+        "required": true,
+        "type": "timestamp(6) with time zone"
+      },
+      {
+        "name": "source_file_sha256",
+        "required": true,
+        "type": "varchar"
+      }
+    ],
+    "partitioning": [],
+    "sort": []
+  },
+  "macro_economy.world_gdp__base.silver_gdp": {
+    "columns": [
+      {
+        "name": "economy_id",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "year",
+        "required": true,
+        "type": "integer"
+      },
+      {
+        "name": "economy_iso3",
+        "required": false,
+        "type": "varchar"
+      },
+      {
+        "name": "economy_name",
+        "required": true,
+        "type": "varchar"
+      },
+      {
+        "name": "gdp_usd",
+        "required": false,
+        "type": "double"
+      },
+      {
+        "name": "obs_status",
+        "required": false,
+        "type": "varchar"
+      },
+      {
+        "name": "last_updated",
+        "required": true,
+        "type": "date"
+      },
+      {
+        "name": "fetched_at",
+        "required": true,
+        "type": "timestamp(6) with time zone"
+      },
+      {
+        "name": "source_file_sha256",
+        "required": true,
+        "type": "varchar"
+      }
+    ],
+    "partitioning": [],
+    "sort": []
+  },
   "market_analytics.candles__base.ohlcv_1d": {
     "columns": [
       {
