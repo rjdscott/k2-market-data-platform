@@ -17,7 +17,7 @@ section 3's first table.
 |---|------|-------------|----------|
 | 1 | Run the four moments | <10 min | `demo: PASS 4 of 4 moments in 314 s` (2026-11-30, live) |
 | 2 | Record the baseline | <1 min | on the rehearsal only (`make deploy-rehearsal`, section 7d); **not yet run on the live stack** |
-| 3 | Reset to the baseline | <15 min | on the rehearsal only (`make deploy-rehearsal FAST=1`, section 7d, a connector product with a landed object, 2026-12-02); **not yet run on the live stack** |
+| 3 | Reset to the baseline | <15 min | `demo-reset: PASS` in 109 s, 91 s after its `k2` namespace was dropped by hand, 60 s run again after it passed (`make deploy-rehearsal FAST=1`, section 7d, a connector product with a landed object, 2026-12-02); **not yet run on the live stack** |
 | 4 | A moment failed | <15 min | not yet seen |
 
 ---
@@ -177,8 +177,11 @@ carry that project's label and name.
 product beside `world-gdp` (its restore tables made in `k2` by the deploy) and lands an object under its
 prefix, checks the baseline's deploy is refused while its tables and landing are held, then runs `make
 demo-reset PROJECT=k2-rehearsal` and its verify; the second time after dropping its `k2` namespace by hand
-first (a reset that stopped past that drop), and once more after it passed. **Not yet run on the live
-stack**, and not timed.
+first (a reset that stopped past that drop), and once more after it passed. On 2026-12-02 every 7d check
+passed: `demo-reset: PASS` in 109 s (the landing dropped after `k2.trial_gdp`), in 91 s with `drop
+TARGET=k2.trial_gdp: skipped absent`, and in 60 s run again (every drop `skipped absent`, the deploy
+skipped, `dag trial_gdp: skipped absent`). The rehearsal has no spool volume, so the spool step there is
+`skipped no volume`. **Not yet run on the live stack.**
 
 ---
 
@@ -213,6 +216,7 @@ curl -s '127.0.0.1:8095/v1/lineage/candles-eur?direction=up'   # (d)'s lineage: 
 
 ---
 
-**Last verified:** 2026-11-30, section 1 on the live stack; sections 2
-and 3 on the rehearsal project only, inside `make spine-e2e` on `phase/006-007-serving`; section 4's
-commands written from `scripts/demo.py`, not run as a recovery.
+**Last verified:** 2026-11-30, section 1 on the live stack; 2026-12-02, sections 2 and 3 on the
+rehearsal project only (`make deploy-rehearsal FAST=1`, every 7d check PASS); section 3's checkout table
+and failure table and section 4's commands written from `scripts/demo.py` and `scripts/deploy.py`, not run
+as a recovery.
