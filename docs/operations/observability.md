@@ -1,19 +1,19 @@
 # Observability
 
-Prometheus scrapes the stack, Grafana renders it, and 18 alert rules (10 capture, 2 Airflow, 4 platform,
-2 Alertmanager) cover the things that actually break: capture goes down or silent, sequence gaps
-and book checksum failures, the scheduler stops or a task fails, the disk the volumes share fills,
-and an alert stops reaching anyone. Alertmanager routes every firing alert to one Slack channel
+Prometheus scrapes the stack, Grafana renders it, and 18 static alert rules (10 capture, 2 Airflow, 4 platform,
+2 Alertmanager) and 3 generated for each scheduled product (63 on 2026-12-02, with 15 products) cover the things that
+actually break: capture goes down or silent, sequence gaps and book checksum failures, the
+scheduler stops or a task fails, the disk the volumes share fills, a product's runs fail, go stale
+or run slow, and an alert stops reaching anyone. Alertmanager routes every firing alert to one Slack channel
 ([where-an-alert-goes.md](../runbooks/where-an-alert-goes.md)); the webhook URL is a local secret,
 and until it is installed `make alert-test` prints `SKIP alert delivery to Slack: webhook not
 installed`.
 
-**The lake is not observed while it receives no live data.** The old lake ingest retired to
-[`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/) ([ADR-056](../adr/ADR-056-unified-data-product-platform.md)),
-and with it the `lake-metrics` exporter and its scrape job, the 14 rules of `lake-alerts.yml`
-and their promtool tests, the K2 Lake dashboard, and the four Airflow rules and two recording
-rules that watched the old DAGs: with nothing committing, each would fire for ever or never.
-Lake metrics and alerts return in phase `004`, with the first live product.
+**The lake is observed through its products' runs.** The old lake ingest's `lake-metrics`
+exporter, the 14 rules of `lake-alerts.yml`, the K2 Lake dashboard and the old DAG rules retired to
+[`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/) ([ADR-056](../adr/ADR-056-unified-data-product-platform.md)).
+What replaced them is the per-product alerts below, read from Airflow's run metrics. There is no
+alert on the lake's disk or on MinIO ([lake-disk-usage-high.md](../runbooks/lake-disk-usage-high.md)).
 
 **ClickHouse is not observed while its hot tier is paused**
 ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)): its scrape
@@ -94,14 +94,14 @@ other service: [dashboards.md](./dashboards.md).
 |-----------|-----|---------------|
 | K2 Pipeline Overview | `k2-pipeline-overview` | The one to open first. Three rows: stack health (service up/down, trade records produced per exchange), Redpanda (throughput, connections), and the resources of the captures and Redpanda from cAdvisor |
 | K2 Capture (v3) | `k2-l2-capture` | The Rust capture tier, now the only ingestion tier: health (up, staleness, reconnects, gaps, checksum failures, resyncs), throughput (messages/bytes/records/produce errors), exchange→recv latency p50/p95/p99, book depth/levels/precision loss. `exchange` template variable filters all panels |
-| K2 Airflow | `k2-airflow` | Airflow's statsd series: run duration and lateness per DAG, task failures and skips, scheduler heartbeat and DAG parse time. Until phase `002` adds the first product DAG only the heartbeat and the parse loop move |
+| K2 Airflow | `k2-airflow` | Airflow's statsd series: run duration and lateness per DAG, task failures and skips, scheduler heartbeat and DAG parse time. |
 | K2 Resources | `k2-resources` | Every running container against its compose limit: CPU and process memory in use against the 25 CPU / 48 GiB ceiling, a table of each container's use, limit and share of it (with file cache, working set and OOM kills columns), the top five consumers, and the share of time each was CPU-throttled. Limits come from the cgroups, not from the dashboard |
 
 ![Redpanda topics](../images/redpanda-console-topics.jpg)
 
 ## Alert rules
 
-18 alert rules across four files, and no recording rules. **Prometheus loads rule files at start and on SIGHUP only**, after editing anything under `docker/prometheus/rules/`, `docker kill -s HUP k2-prometheus` (or a restart); the rules dir is a mount and the file changing is not enough. Found 2026-08-27 when a ClickHouse rule (since removed, ADR-057) could not fire because its group had never been loaded (`curl -s localhost:9090/api/v1/rules | grep -c <AlertName>` is the check). Every annotation carries the diagnostic commands and a
+18 static alert rules across four files, 3 more for each scheduled product from a fifth (below), and no recording rules. **Prometheus loads rule files at start and on SIGHUP only**, after editing anything under `docker/prometheus/rules/`, `docker kill -s HUP k2-prometheus` (or a restart); the rules dir is a mount and the file changing is not enough. Found 2026-08-27 when a ClickHouse rule (since removed, ADR-057) could not fire because its group had never been loaded (`curl -s localhost:9090/api/v1/rules | grep -c <AlertName>` is the check). Every annotation carries the diagnostic commands and a
 `runbook:` annotation — enforced by `scripts/check-docs.sh` gate (d2), added
 2026-09-03 after the 6 ClickHouse rules were found carrying none while gate (d),
 which only checks that the paths present resolve, passed them. The tables below are the index. The three `FeedHandler*` rules retired with
@@ -155,6 +155,24 @@ promtool cases in `docker/prometheus/rules/tests/airflow-alerts_test.yml`.
 |-------|----------|-----------|
 | `AirflowSchedulerHeartbeatLost` | warning | no scheduler heartbeat for 2m, held 3m, or none at all |
 | `AirflowTaskFailed` | warning | a task of any DAG ended `failed`, its retries spent, a 15-minute pulse |
+
+### `product-alerts.yml`: one product's runs (3 per scheduled product)
+
+Not in the checkout: `k2gen` emits it as `compiled/prometheus/product-alerts.yml` from the
+contracts (`platform/k2gen/k2gen/emit/alerts.py`), a release carries it, and Prometheus reads it
+through its pointer, rereading it on the SIGHUP that `make deploy` sends at each swap. A product
+with no schedule has no DAG and no rule. The series are Airflow's run durations and running tasks
+from `airflow-statsd`. Every rule carries `dag_id`, `domain` and `product` labels and the runbook
+[airflow-scheduling.md](../runbooks/airflow-scheduling.md). Severity is `critical` for a product
+with a gold or mart table and `warning` otherwise.
+
+| Alert | Fires when |
+|-------|-----------|
+| `ProductRunFailed_<dag>` | a run of the DAG ended `failed` in the last 15 minutes (a pulse) |
+| `ProductStale_<dag>` | no run succeeded within three schedule intervals, or one interval plus the run's timeout if longer, held 2m, and no `maintain` or `compact` task is running. A paused or held DAG goes stale |
+| `ProductRunSlow_<dag>` | the runs that succeeded in the last schedule interval took on average over 80% of the product's `timeoutMinutes` (warning) |
+
+Count them live: `curl -s localhost:9090/api/v1/rules | jq '[.data.groups[] | select(.file | endswith("product-alerts.yml")) | .rules[]] | length'`.
 
 ### `platform-alerts.yml`: the disk the volumes share, and the containers (4)
 
@@ -212,7 +230,7 @@ link to the file on GitHub, and the start time in UTC; nothing else from the rul
 
 ### Tested rules
 
-Twelve of the eighteen carry promtool unit tests, run by `make check-alerts` and by
+Twelve of the eighteen static rules carry promtool unit tests, run by `make check-alerts` and by
 `make check-docs` gate (c2): the four `Capture*` rules above, both Airflow rules, all four platform
 rules and both Alertmanager rules.
 

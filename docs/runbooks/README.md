@@ -67,20 +67,18 @@ no longer exists, do not follow them against this stack.
 | [capture-sequence-gaps.md](./capture-sequence-gaps.md) | Exchange sequence continuity broke (messages lost), or the book keeps being resynced | `CaptureSequenceGaps`, `CaptureResyncStorm` |
 | [capture-checksum-failure.md](./capture-checksum-failure.md) | Kraken CRC32 mismatch, book thinner than top-20, or a venue quoting finer than 8 dp | `CaptureChecksumFailure`, `CaptureBookDepthDegraded`, `CapturePrecisionLoss` |
 
-> **These four carry no measured MTTR yet, and say so on every row.** The capture tier
-> ([ADR-019](../adr/ADR-019-rust-capture-tier.md)) is built and running; what has not
-> happened is a fault injection. Commands run against it are marked ✅. The Phase C
-> chaos run
-> (`make chaos`) induces each failure, waits for the alert, and fills in the
-> **Measured** rows and the **Last verified** stamp. Until then they are procedures,
-> not measurements, which is exactly the distinction this directory's conventions
-> exist to protect.
+> **Each page carries its own Measured and Last-verified lines; read those, not this note.** The
+> capture tier ([ADR-019](../adr/ADR-019-rust-capture-tier.md)) took the Phase C chaos run on
+> 2026-08-26 (`make chaos`, results in `scripts/chaos/results/`): `capture-down.md` and
+> `capture-produce-stalled.md` record measured MTTRs, `capture-feed-stale.md` measures its stalled-stream
+> case, and the sequence-gap and checksum pages say on each row which cases no script has induced.
+> Where a row says not measured, it is a procedure, not a measurement.
 
 ### Orchestration (Airflow 3)
 
 | Runbook | When to use | Triggering alert |
 |---------|-------------|------------------|
-| [airflow-scheduling.md](./airflow-scheduling.md) | How a product's DAG runs (the DAG folder through the release pointer, the factory, pools `lake_spark`, `fetch`, `dbt`, one-shots); the scheduler stopped (§1, drilled on 2026-11-25), a task failed, per task (§2), a DAG missing, paused or stale (§3), triggering and reading a product's run and its run record (§4). The product sections written from the code at this release, **not yet run on the live stack**; the v3 lake's lock and catch-up sections retired with its DAGs | `AirflowSchedulerHeartbeatLost`, `AirflowTaskFailed` |
+| [airflow-scheduling.md](./airflow-scheduling.md) | How a product's DAG runs (the DAG folder through the release pointer, the factory, pools `lake_spark`, `fetch`, `dbt`, one-shots); the scheduler stopped (§1, drilled on 2026-11-25), a task failed, per task (§2), a DAG missing, paused or stale (§3), triggering and reading a product's run and its run record (§4), a product's runs near their timeout (§5). Last verified on the live stack 2026-12-02 (read-only), the induced task failure not yet; the v3 lake's lock and catch-up sections retired with its DAGs | `AirflowSchedulerHeartbeatLost`, `AirflowTaskFailed`, `ProductRunFailed_<dag>`, `ProductStale_<dag>`, `ProductRunSlow_<dag>` (§5, runs near their timeout) |
 
 ### File products (phase 002)
 

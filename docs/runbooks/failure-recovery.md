@@ -9,7 +9,7 @@ exists to tell you what "normal recovery" looks like so you can spot when it isn
 > 30 s MTTR are archived verbatim at
 > [`legacy/v2-kotlin/runbooks/feed-handler-crash.md`](../../legacy/v2-kotlin/runbooks/feed-handler-crash.md);
 > the live equivalent for the Rust capture tier is [capture-down.md](./capture-down.md),
-> whose MTTR is not yet measured.
+> whose MTTR is measured: 3 s to recover, 2026-08-26.
 >
 > **§4 and §5 no longer describe what was measured in February either.** The batch job they
 > were induced against was the v2 ClickHouse→Iceberg offload, which is deleted. Its v3
@@ -38,7 +38,7 @@ exists to tell you what "normal recovery" looks like so you can spot when it isn
 |---|---------|-------------|----------|
 | 1 | Redpanda restart | <2 min | ~10 s |
 | 2 | ClickHouse restart (only with `hot-gold` running) | <3 min | ~32 s |
-| 3 | Capture container crash | <1 min | ~30 s (Kotlin, 2026-02-19; not re-measured on Rust) |
+| 3 | Capture container crash | <1 min | ~30 s (Kotlin, 2026-02-19); 3 s on Rust (2026-08-26, [capture-down.md](./capture-down.md) row 1) |
 | 4 | Spark batch-job failure (the lake ingest) | retired with the v3 lake ingest | |
 | 5 | MinIO unavailable | <5 min | ~5 s (v2) |
 | 6 | Network partition | <5 min | ~20–30 s |
@@ -177,9 +177,9 @@ docker exec k2-minio curl -fsS localhost:9000/minio/health/live && echo OK
 30-second outage, confirming ingest was never in the blast radius; that isolation is a
 property of the topology. The lake-side recovery time with MinIO stopped is not measured on this
 stack. What phase 004 measured is the restore of a lake whose objects are gone, on a throwaway lake
-only: `make restore-drill` restored it in 32.0 s on 2026-11-28
-([lake-backup-and-restore.md](./lake-backup-and-restore.md) section 3b); no drill has run on the live
-stack.
+first (`make restore-drill` restored it in 32.0 s on 2026-11-28), then on the live stack: `restore: OK in 60.3 s` on
+`v3.0.0-alpha.6-rc.4`, 2026-11-28
+([lake-backup-and-restore.md](./lake-backup-and-restore.md) section 3b, row 5).
 
 ---
 

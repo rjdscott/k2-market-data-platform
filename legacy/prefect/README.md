@@ -46,14 +46,14 @@ Measured figures for what replaced it (peak memory per Airflow service, the 2 s 
 
 | Prefect | Airflow |
 |---|---|
-| `flows/lake_flows.py` (`lake_ingest`, `lake_maintenance`) | `docker/airflow/dags/lake.py`: `lake_ingest`, `lake_maintenance`, `lake_rebuild` |
+| `flows/lake_flows.py` (`lake_ingest`, `lake_maintenance`) | `lake.py` with `lake_ingest`, `lake_maintenance` and `lake_rebuild`, itself archived in [`legacy/v3-lake-ingest/airflow/dags/`](../v3-lake-ingest/airflow/dags/); since then one DAG per product from `docker/airflow/dags/factory.py` |
 | `flows/deploy_lake.py`, upserting deployments at worker start | none: the dag-processor parses `docker/airflow/dags/` |
 | `prefect-worker` (process worker, `docker exec` dispatch) | `airflow-scheduler` (LocalExecutor, four slots) |
 | `prefect-server` UI on `K2_PREFECT_PORT` (4200), unauthenticated | `airflow-api-server` on `127.0.0.1:${K2_AIRFLOW_PORT}` |
 | `concurrency_limit=1` | `max_active_runs=1`, `catchup=False`, `dagrun_timeout`; the `flock` still covers every path |
 | `subprocess.run(timeout=...)` | `execution_timeout` plus an `on_kill` that stops the recorded driver PID |
-| a failed flow run, seen in the UI | the four `Airflow*` alerts in `docker/prometheus/rules/airflow-alerts.yml`, the K2 Airflow dashboard |
-| `image/Dockerfile` (also carried `prometheus-client` for the exporter) | `docker/airflow/Dockerfile` and `docker/lake-metrics/Dockerfile` |
+| a failed flow run, seen in the UI | the `Airflow*` alerts in `docker/prometheus/rules/airflow-alerts.yml` (two today) and `ProductRunFailed_<dag>`, the K2 Airflow dashboard |
+| `image/Dockerfile` (also carried `prometheus-client` for the exporter) | `docker/airflow/Dockerfile`; the exporter's image, `lake-metrics/Dockerfile`, is archived in [`legacy/v3-lake-ingest/lake-metrics/`](../v3-lake-ingest/lake-metrics/) |
 | `docs/operations/prefect-schedules.md` (deleted at the archive) | [`airflow-schedules.md`](../../docs/operations/airflow-schedules.md), [`airflow-scheduling.md`](../../docs/runbooks/airflow-scheduling.md) |
 | the `prefect` database on `prefect-db` | unchanged: the service, the `prefect` role and the `PREFECT_DB_*` variables keep their names, now also holding the `airflow` and `lakekeeper` databases (ADR-034, "What keeps the name") |
 

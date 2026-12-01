@@ -47,13 +47,13 @@ Deleted with it, per ADR-014's Outcome: `docker/offload/`, `docker/iceberg/`, th
 
 | v2 | v3 |
 |---|---|
-| `docker/offload/offload_generic.py` | `docker/lake/ingest.py` |
-| `docker/offload/iceberg_maintenance.py` | `docker/lake/maintenance.py` |
-| `docker/offload/metrics.py` (`iceberg-metrics`) | `docker/lake/metrics.py` (`lake-metrics`) |
+| `docker/offload/offload_generic.py` | `docker/lake/ingest.py` (archived: [`legacy/v3-lake-ingest/lake/ingest.py`](../v3-lake-ingest/lake/ingest.py)) |
+| `docker/offload/iceberg_maintenance.py` | `docker/lake/maintenance.py` (archived: [`legacy/v3-lake-ingest/lake/maintenance.py`](../v3-lake-ingest/lake/maintenance.py)) |
+| `docker/offload/metrics.py` (`iceberg-metrics`) | `docker/lake/metrics.py` (`lake-metrics`, archived: [`legacy/v3-lake-ingest/lake/metrics.py`](../v3-lake-ingest/lake/metrics.py)) |
 | `offload_watermarks` in PostgreSQL | `k2.kafka-offsets` snapshot summary property |
-| `docker/iceberg/ddl/`, hadoop catalog | `docker/lake/ddl/lake.sql` on Lakekeeper |
-| `iceberg-offload-alerts.yml` (9 rules) | `lake-alerts.yml` (11 rules) |
-| `iceberg-offload.json` dashboard | `k2-lake.json` |
+| `docker/iceberg/ddl/`, hadoop catalog | `lake.sql` on Lakekeeper (archived: [`legacy/v3-lake-ingest/lake/ddl/lake.sql`](../v3-lake-ingest/lake/ddl/lake.sql)) |
+| `iceberg-offload-alerts.yml` (9 rules) | `lake-alerts.yml` (11 rules, then 14; retired with the v3 lake ingest, in git history) |
+| `iceberg-offload.json` dashboard | `k2-lake.json` (retired with the v3 lake ingest, in git history) |
 | the six runbooks here | [`lake-recovery.md`](../../docs/runbooks/lake-recovery.md), [`lake-ingest-lag.md`](../../docs/runbooks/lake-ingest-lag.md) |
 
 ## State at archive

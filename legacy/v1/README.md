@@ -32,9 +32,9 @@ The decisions are in [`docs/adr/`](../../docs/adr/): Kafka to Redpanda ([ADR-001
 |---|---|
 | Python WebSocket ingestion (`src/k2/ingestion/`) | v2: Kotlin feed handlers (now [`../v2-kotlin/`](../v2-kotlin/README.md)); v3: [`services/capture-rust/`](../../services/capture-rust/) ([ADR-019](../../docs/adr/ADR-019-rust-capture-tier.md)) |
 | Kafka + Schema Registry | Redpanda with its built-in registry ([ADR-001](../../docs/adr/ADR-001-replace-kafka-with-redpanda.md)); topics in [`docker/redpanda/init.sh`](../../docker/redpanda/init.sh) |
-| Spark Structured Streaming (`src/k2/spark/`) | v2: ClickHouse materialized views (now [`../v2-clickhouse/`](../v2-clickhouse/README.md)); v3: batch ingest in [`docker/lake/ingest.py`](../../docker/lake/ingest.py) |
-| Iceberg on MinIO | Iceberg on MinIO behind Lakekeeper: [`docker/lake/ddl/lake.sql`](../../docker/lake/ddl/lake.sql) |
-| DuckDB query engine (`src/k2/query/`) | ClickHouse `gold` for the hot tier ([`docker/clickhouse/ddl/10-gold-tables.sql`](../../docker/clickhouse/ddl/10-gold-tables.sql)); DuckDB research notebooks in [`notebooks/`](../../notebooks/) |
+| Spark Structured Streaming (`src/k2/spark/`) | v2: ClickHouse materialized views (now [`../v2-clickhouse/`](../v2-clickhouse/README.md)); v3: batch ingest in `docker/lake/ingest.py`, archived as [`legacy/v3-lake-ingest/lake/ingest.py`](../v3-lake-ingest/lake/ingest.py), then replaced by the product connectors in [`docker/lake/`](../../docker/lake/README.md) |
+| Iceberg on MinIO | Iceberg on MinIO behind Lakekeeper: `lake.sql`, archived as [`legacy/v3-lake-ingest/lake/ddl/lake.sql`](../v3-lake-ingest/lake/ddl/lake.sql), now each product's contract under `contracts/` |
+| DuckDB query engine (`src/k2/query/`) | ClickHouse `gold` for the hot tier ([`docker/clickhouse/ddl/10-gold-tables.sql`](../../docker/clickhouse/ddl/10-gold-tables.sql)); DuckDB research notebooks, archived in [`legacy/v3-lake-ingest/notebooks/`](../v3-lake-ingest/notebooks/) |
 | FastAPI (`src/k2/api/`) | none: the v2 query API was never built ([MIGRATION-JOURNEY](../../docs/MIGRATION-JOURNEY.md), predictions table) |
 | Prefect orchestration | Prefect 3, retained ([ADR-008](../../docs/adr/ADR-008-eliminate-prefect-orchestration.md) Outcome); flows in `docker/lake/flows/` until ADR-034 replaced it with Airflow 3, then archived in [`legacy/prefect/`](../prefect/README.md) |
 | `docs/runbooks/` (14) | [`docs/runbooks/`](../../docs/runbooks/README.md) (v3 runbooks); the v1 ones describe an architecture that no longer exists |

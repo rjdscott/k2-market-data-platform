@@ -3,7 +3,9 @@
 Airflow 3 schedules the platform's jobs as DAGs ([ADR-034](../adr/ADR-034-airflow-3-replaces-prefect.md)):
 **one DAG per product, generated from the release** the `airflow` pointer names. This covers the
 two alerts in `docker/prometheus/rules/airflow-alerts.yml`, the scheduler stopping (§1) and a task
-failing (§2), a DAG missing or stuck (§3), and triggering and reading one product's run (§4). What
+failing (§2), the three generated per product (`ProductRunFailed_<dag>` with §2,
+`ProductStale_<dag>` with §3, `ProductRunSlow_<dag>` with §5), a DAG missing or stuck (§3), and
+triggering and reading one product's run (§4). What
 a failed fetch and a failed audit leave behind, and how to clear them, are
 [connector-failure.md](./connector-failure.md) and
 [file-source-audit-failed.md](./file-source-audit-failed.md). The four DAGs of the retired v3 lake
@@ -374,6 +376,49 @@ and `quality_results` a success in 21 s.
 
 ---
 
+## 5. A product's runs near their timeout (`ProductRunSlow_<dag>`)
+
+**Symptom**, `ProductRunSlow_<dag>` (warning) fires: the runs of the DAG that succeeded within the
+last schedule interval took on average more than 80% of the product's `timeoutMinutes` (the
+interval when the contract sets none), from the Airflow run durations in `airflow-statsd`
+([`emit/alerts.py`](../../platform/k2gen/k2gen/emit/alerts.py), `SLOW_FRACTION`). The runs still
+succeed. A run that passes the timeout is failed by Airflow (`dagrun_timeout`) and is
+`ProductRunFailed_<dag>`'s, §2.
+
+**Detection**, the alert itself. Its `description` annotation names the threshold in seconds, and the
+rule is in the release's `compiled/prometheus/product-alerts.yml`. A healthy example: `kraken_trades`
+has a 10-minute timeout, so the alert needs a mean over 480 s, and its mean was 112.6 s on 2026-12-02
+(`curl -sG localhost:9090/api/v1/query` with the expression in
+[latency-budgets.md](../operations/latency-budgets.md)).
+
+**Expected behaviour**, none to wait for: every further slow run risks the timeout, and a product
+that starts a run before the last ended cannot (one active run at a time), so a run past its
+schedule interval skips the next slot.
+
+**Recovery**
+
+```bash
+# 1. Which task took the time: start and end of each task of a recent run.
+docker exec k2-airflow-scheduler airflow dags list-runs <dag_id> --state success -o json 2>/dev/null | tail -n 1 | jq -r '.[0].run_id'
+docker exec k2-airflow-scheduler airflow tasks states-for-dag-run <dag_id> <run_id>
+
+# 2. Pool contention: a task waits queued while another holds the slot. `lake_spark` has one slot,
+#    so every product's load, audit, publish, expire and maintain queue behind one driver.
+docker exec k2-airflow-scheduler airflow pools list
+```
+
+Read the table of step 1: a `load` or `build` that is long on its own is the product's work (more
+data than its timeout allows); a task that starts long after the one before it ended waited for a
+pool slot, which is contention between products' schedules. Then one of: stagger the schedules of
+the products that share the pool, raise `timeoutMinutes` in the product's contract, or split the
+product. A contract change is a tag and `make release`, then `make deploy RELEASE=<id>`
+([deploy-a-release.md](./deploy-a-release.md)); the alert's threshold follows the new timeout.
+
+**Measured**, not yet measured: the alert has not fired on the live stack. Steps 1 and 2's commands
+ran on 2026-12-02 against `kraken_trades` (all tasks a success, the pools `lake_spark` 1, `fetch` 1, `dbt` 2).
+
+---
+
 ## Retired with the v3 lake
 
 The sections on the lake's writer lock (an ingest skipped three runs in a row) and on a catch-up
@@ -383,7 +428,7 @@ on 2026-11-26. They are in git history; the DAGs are in
 
 ---
 
-**Last verified:** 2026-12-01 on the live stack, release `v3.0.0-beta.1-rc.1-f84cca52a297`: §2's
+**Last verified:** 2026-12-02 on the live stack, release `v3.0.0-beta.2-af26df3c98c7`: §5's steps 1 and 2, read-only (`dags list-runs`, `tasks states-for-dag-run`, `pools list`). 2026-12-01 on the live stack, release `v3.0.0-beta.1-rc.1-f84cca52a297`: §2's
 `__dbt_tmp` drop for `kraken_trades` (the `DROP VIEW` through the release's dbt-runner image as
 `dbt_kraken_trades`, the listing through `trino_cli` as the same principal). 2026-11-29 on the live stack, release `v3.0.0-alpha.7-rc.1-5b38f8758230`: §3's
 detection, `ProductStale_<dag>` firing for the two DAGs the release added and gone after their first
