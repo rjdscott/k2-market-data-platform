@@ -5,19 +5,16 @@ This is a personal portfolio project. Issues and questions are welcome; pull req
 ## Prerequisites
 
 - Docker Engine with Compose v2
-- Nothing else is required: `make test-rust` runs the Rust suite in a `rust:1.100.0-bookworm` container, so no local `cargo` or JDK is needed
-- [`uv`](https://docs.astral.sh/uv/) (only for the Python unit tests and ruff)
+- [`uv`](https://docs.astral.sh/uv/): the Python tests and ruff, and k2gen's locked environment, in which `make release`, `make deploy`, `make release-verify` and `make rollback` run (`mk/release.mk`)
+- No local `cargo` or JDK: `make test-rust` runs the Rust suite in a `rust:1.100.0-bookworm` container
+- To bring the stack up, also `git`, `python3` and `openssl`
 
 ## Setup
 
-```bash
-cp .env.example .env     # then change the passwords
-```
-
-The stack then starts from a deployed release, not a bare `make up`: `make tls`, the service
-passwords, `make release TAG=<annotated tag>`, `make deploy RELEASE=<id>`, in the order
-[`docs/runbooks/first-cutover-to-releases.md`](docs/runbooks/first-cutover-to-releases.md) and
-[`docs/runbooks/deploy-a-release.md`](docs/runbooks/deploy-a-release.md) give. `make ps` shows it.
+The stack starts from a deployed release, not a bare `make up`. The bring-up from a fresh clone is
+one sequence, in [`docs/runbooks/fresh-install.md`](docs/runbooks/fresh-install.md); it has not yet
+been run end to end from an empty host, and that page says what has been proven. `make ps` shows
+what runs.
 
 `docs/development/setup.md` covers running a single capture process locally, the instrument registry (`config/instruments.yaml`) and the bind-mount gotcha when editing it.
 
@@ -31,9 +28,9 @@ make test-clickhouse     # the gold DDL and its assertions on a throwaway 24.3 s
 make lint                # ruff 0.17.6 over the paths the Makefile lists; ruff and mypy over platform/k2gen
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same three suites plus a Docker build of every image, a compose config check, the doc gates and a Trivy scan.
+CI (`.github/workflows/ci.yml`) runs those suites, Trino's access rules, dbt, k2gen and k2-api, plus a Docker build of every image, a compose config check, the doc gates and a Trivy scan.
 
-A change to the compiler, the access rules, identity, compose or the deploy is also expected to pass `make spine-e2e` (about 27 minutes, on throwaway containers; [what it runs and how to read it](docs/development/spine-e2e.md)); a docs-only change does not need it.
+A change to the compiler, the access rules, identity, compose or the deploy is also expected to pass `make spine-e2e` (over an hour on throwaway containers: all nine stages took 5604 s on 2026-11-30; [what it runs and how to read it](docs/development/spine-e2e.md)); a docs-only change does not need it.
 
 `make test-legacy-kotlin` runs the archived v2 Kotlin feed-handler tests against `legacy/v2-kotlin/` ([ADR-019](docs/adr/ADR-019-rust-capture-tier.md)). It needs the `gradle:8.12-jdk21` Docker image and is deliberately outside `make test` and outside CI, that code is archived, not maintained.
 

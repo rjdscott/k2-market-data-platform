@@ -231,11 +231,15 @@ It missed one more, found by review on 2026-11-28 while phase 004 was built, bef
 
 ## Known limits
 
-- It takes about 18 minutes (a full run, 1085 s on 2026-11-27), and the rehearsal is most of it.
+- It takes over an hour: all nine stages passed in 5604 s on 2026-11-30. Before tag
+  `v3.0.0-beta.2` the [CHANGELOG](../../CHANGELOG.md) records "every stage but the full rehearsal,
+  passed: eight stages in 3006 s".
 - Nothing runs it automatically: a person or the build orchestrator types it.
-- It does not cover a fresh install from an empty host (that is the
-  `/release-check` skill's fresh-clone gate), and it deploys nothing real: the release's images are
-  placeholders (the `run` stage runs the local images it builds or the compose file pins instead).
+- It does not cover a fresh install from an empty host, and nothing else has yet: that path is
+  unproven ([fresh-install.md](../runbooks/fresh-install.md) says what has and has not run). It
+  deploys nothing real: the release's images are placeholders (the `run` stage runs the local images
+  it builds or the compose file pins instead), and the rehearsal's compose file has stand-ins for the
+  captures and Redpanda.
 
 Revisit when: the rehearsal alone passes 30 minutes (split or trim it), a second engineer joins
 (a required pre-merge check, then), or a nightly runner exists on the host (run it there

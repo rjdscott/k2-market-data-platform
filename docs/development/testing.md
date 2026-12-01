@@ -1,17 +1,18 @@
 # Testing
 
-The test suite is deliberately small. It covers the pure logic that is easy to get
-wrong and cheap to test, fixed-point conversion, book state, per-venue frame decoding,
-config loading, offset bookkeeping, the Avro↔ClickHouse contract, and leans on manual
-failure-mode testing for everything that needs a live stack. Where that leaves gaps, they
-are listed below rather than papered over.
+The unit suites cover the pure logic that is easy to get wrong and cheap to test (fixed-point
+conversion, book state, per-venue frame decoding, config loading, offset bookkeeping, the
+Avro↔ClickHouse contract, the compiler, the access rules, the deploy and the gates); proofs on
+throwaway containers and `make spine-e2e` cover what needs a lake or a Trino; manual failure-mode
+testing covers what needs the live stack. Where that leaves gaps, they are listed below rather than
+papered over.
 
 ```bash
-make test             # every suite below but spine-e2e: python, rust, clickhouse, trino, dbt, notebooks, k2gen, airflow, connectors, api, platform
+make test             # every suite below but spine-e2e: python, rust, clickhouse, trino, dbt, notebooks, k2gen, airflow, connectors, api, platform, release alerts
 make test-python      # contract, lake-offset, wire-format, bars, the connector's and the scripts' tests (needs uv)
 make test-rust        # capture unit + replay integration tests (runs in rust:1.100.0-bookworm)
 make test-trino       # a compiled release's rules on a throwaway Trino and Lakekeeper: default deny, exact names, writer fenced from writer
-make test-dbt         # lint, parse, compile, the manifest check, then each compiled product built with its unit tests on a throwaway lake, then k2_as_of's unit tests there (Docker, about 75 s)
+make test-dbt         # lint, parse, compile, the manifest check, then each compiled product built with its unit tests on a throwaway lake, then k2_as_of's unit tests there (Docker; about 8 min in CI run 46735138398)
 make test-airflow     # inside the Airflow image: the DAG factory, the one-shot operator, every dbt package at the version dbt/ pins
 make test-connectors  # the fetch container's address guard and run contract (docker/fetch/fetch.py), every lookup and socket faked
 make test-api         # k2-api's tests and ruff from its own lock (services/k2-api/); a fake at its one Trino client
@@ -23,36 +24,31 @@ make spine-e2e        # the release and rules spine end to end on throwaway cont
 
 ## Inventory
 
-Counted on 2026-11-26, after phase 000 moved the v3 lake's suites, the parity comparator's among
-them, to [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/): the Python counts are what
-`pytest --collect-only -q tests` prints per file (499 in all), the Rust counts are `#[test]`
-functions per file.
+Counted on 2026-12-02 from the last lines of main's CI run 46735138398 (commit `24939f3`), each
+suite's own test runner: the Python counts per file are what `pytest --collect-only -q tests`
+prints (1841 in all, the same as that run's `1841 passed`), the Rust counts are that run's
+`test result` lines (81 in all).
 
 | Suite | Count | Location | What it covers |
 |-------|------:|----------|----------------|
-| Rust, capture lib unit | 54 | [`services/capture-rust/src/`](../../services/capture-rust/src/) | `decimal`, `record`, `config`, `ws`, `book`, `resync`, `sink`, `metrics`, `exchanges/{binance,kraken,coinbase}`, fixed-point conversion, book state, per-exchange framing |
-| Rust, capture binary unit | 9 | [`services/capture-rust/src/main.rs`](../../services/capture-rust/src/main.rs) | The healthcheck's staleness parsing and per-stream bounds, the "green while the primary feed is dead" bug and its opposite; the book switch's streams and series, Binance's ping and pong watchdog, the scheduled reconnect |
+| Rust, capture lib unit | 55 | [`services/capture-rust/src/`](../../services/capture-rust/src/) | `decimal`, `record`, `config`, `ws`, `book`, `resync`, `sink`, `metrics`, `exchanges/{binance,kraken,coinbase}`, fixed-point conversion, book state, per-exchange framing |
+| Rust, capture binary unit | 10 | [`services/capture-rust/src/main.rs`](../../services/capture-rust/src/main.rs) | The healthcheck's staleness parsing and per-stream bounds, the "green while the primary feed is dead" bug and its opposite; the book switch's streams and series, Binance's ping and pong watchdog, the scheduled reconnect |
 | Rust, book switch integration | 4 | [`services/capture-rust/tests/book_switch.rs`](../../services/capture-rust/tests/book_switch.rs) | The `book_capture` switch through the public API ([ADR-050](../adr/ADR-050-order-book-capture-paused-during-platform-build.md)): each venue's subscriptions with it off and on, and every synthetic fixture replaying to its golden hash either way |
 | Rust, capture replay integration | 12 | [`services/capture-rust/tests/`](../../services/capture-rust/tests/) | `replay.rs` (2), `replay_binance.rs` (2), `replay_coinbase.rs` (2), `replay_failures.rs` (3), `replay_cli.rs` (3), synthetic golden-fixture replay through the same `handle_frame()` path live capture runs; `make record-fixtures` runs the first three over real sessions recorded locally |
 | Python, v3 data contracts | 41 | [`tests/test_contracts.py`](../../tests/test_contracts.py) | Structural checks on `schemas/avro/*.avsc` and `config/instruments.yaml`, sibling `logicalType`, fixed-point prices, nullable defaults, duplicate/malformed canonical symbols |
-| Python, lake offsets | 66 | [`tests/test_lake_offsets.py`](../../tests/test_lake_offsets.py) | `docker/lake/offsets.py`: the exactly-once bookkeeping written into the Iceberg snapshot summary, encode/decode round-trips, next-offset arithmetic, gap detection (ADR-022) |
+| Python, lake offsets | 69 | [`tests/test_lake_offsets.py`](../../tests/test_lake_offsets.py) | `docker/lake/offsets.py`: the exactly-once bookkeeping written into the Iceberg snapshot summary, encode/decode round-trips, next-offset arithmetic, gap detection (ADR-022) |
 | Python, wire format | 20 | [`tests/test_wire_format.py`](../../tests/test_wire_format.py) | `docker/lake/wire.py`'s framing, and the contract between `schemas/avro/*.avsc` and the ClickHouse DDL, CLAUDE.md's schema-change rule, executable |
-| Python, everything else | 372 | [`tests/`](../../tests/) | bars, the lake's book, instruments and empty batch, the gate scripts (`check-budget`, `check-docs`, `check-env`, `health`, `drop`, `backup-lake`), and `test_synthetic_fixtures.py` (the committed fixtures are what the generator writes) |
-| Airflow image | 2 | [`docker/airflow/tests/`](../../docker/airflow/tests/) | every package in the dbt virtualenv at the version `dbt/uv.lock` pins, and the dbt packages installed from this `dbt/package-lock.yml`. Not in the Rust and Python counts. Since 2026-11-27 also `test_factory.py` and `test_oneshot.py`, the DAG factory and the one-shot operator, not counted here |
-| dbt | none on 2026-11-26 | [`dbt/`](../../dbt/) | No models then: the v3 marts and their unit and data tests are archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/). Each product's models and unit tests now live in its contract, `contracts/<domain>/<product>/models/` and `unit_tests.yml`, and `make test-dbt` builds them on a throwaway lake |
+| Python, the fetch container | 160 | [`tests/test_fetch.py`](../../tests/test_fetch.py), also `make test-connectors` | `docker/fetch/fetch.py`: the address guard (https on 443, `allowHosts`, public unicast only, at most five redirects followed by hand, the 64 MiB cap, the deadline) and the run contract's exits 0, 10, 20, 30 and 1, with every lookup and socket faked |
+| Python, everything else | 1551 | [`tests/`](../../tests/) | bars, the lake's book, instruments and empty batch, the connectors as pure flows, `scripts/deploy.py`, the gate scripts (`check-budget`, `check-docs`, `check-env`, `health`, `drop`, `backup-lake`), and `test_synthetic_fixtures.py` (the committed fixtures are what the generator writes) |
+| k2gen | 1655, 4 skipped | [`platform/k2gen/`](../../platform/k2gen/), `make test-k2gen` | the compiler's checks, its emitters against their goldens, each check made to fail |
+| Airflow image | 115 | [`docker/airflow/tests/`](../../docker/airflow/tests/), `make test-airflow` | the DAG factory and the one-shot operator; every package in the dbt virtualenv at the version `dbt/uv.lock` pins, and the dbt packages installed from `dbt/package-lock.yml` |
+| k2-api | 269 | [`services/k2-api/tests/`](../../services/k2-api/tests/), `make test-api` | the routes, keys and status codes against a fake at the one Trino client that enforces the compiled rules of a release |
+| Run records and catalog site | 77 | [`platform/runs/`](../../platform/runs/), [`platform/catalog-site/`](../../platform/catalog-site/), `make test-platform` | the one client every writer of the run records uses; the catalog site's pages, escaping and atomic publish |
+| The dbt wrapper | 199 | [`docker/dbt-runner/`](../../docker/dbt-runner/), `make test-platform` | `k2_dbt.py`'s order (orphans, reconcile, resolve, build, restore, publish) and exit codes 0 to 4 against fakes |
+| Parsers | 122 | `domains/<domain>/parsers/`, `make test-platform` | each product's registered parser and its audits, over synthetic fixtures |
+| dbt | not counted | [`dbt/`](../../dbt/) | Each product's models and unit tests live in its contract, `contracts/<domain>/<product>/models/` and `unit_tests.yml`; `make test-dbt` builds every product with them on a throwaway lake. The v3 marts and their tests are archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/) |
 | Archived v2 Kotlin | 20 | [`legacy/v2-kotlin/`](../../legacy/v2-kotlin/README.md) | `TradeNormalizerTest` (7), `InstrumentsLoaderTest` (13). `make test-legacy-kotlin` runs them; deliberately **not** part of `make test` and not run in CI |
 | Legacy v1 | 180 | [`legacy/v1/tests/unit/`](../../legacy/v1/tests/unit/) | Archived. Kept for reference; not run in CI |
-
-Suites added on 2026-11-27, not in the 499, counted the same way (`pytest --collect-only -q
-<path>`, its last line):
-
-| Suite | Count | Run by | What it covers |
-|-------|------:|--------|----------------|
-| The fetch container | 74 | `make test-connectors` ([`tests/test_fetch.py`](../../tests/test_fetch.py)) | `docker/fetch/fetch.py`: the address guard (https on 443, `allowHosts`, public unicast only, at most five redirects followed by hand, the 64 MiB cap, the deadline) and the run contract's exits 0, 10, 20, 30 and 1, with every lookup and socket faked |
-| k2-api | 153 | `make test-api` ([`services/k2-api/tests/`](../../services/k2-api/tests/)) | the routes, keys and status codes against a fake at the one Trino client that enforces the compiled rules of a release |
-| Run records and catalog site | 40 | `make test-platform` ([`platform/runs/`](../../platform/runs/), [`platform/catalog-site/`](../../platform/catalog-site/)) | the one client every writer of the run records uses; the catalog site's pages, escaping and atomic publish |
-| The dbt wrapper | 79 | `make test-platform` ([`docker/dbt-runner/`](../../docker/dbt-runner/)) | `k2_dbt.py`'s order (orphans, reconcile, resolve, build, restore, publish) and exit codes 0 to 4 against fakes |
-| Parsers | 53 | CI's python job (`pytest domains -q`), not `make test` | each product's registered parser and its audits under `domains/<domain>/parsers/`, over synthetic fixtures |
 
 ## Proofs on throwaway containers
 
@@ -71,7 +67,7 @@ the one whose part a change touches.
 | `kafka-path.sh <release dir> a\|b\|c\|d` | phase 004's Kafka connector, each task the release's own `connector.py`, on a throwaway lake with a Redpanda and the synthetic fixture product `market-capture.kafka-fixture` (frames from `services/capture-rust/tests/fixtures/synthetic-kraken-20s.jsonl`). Group a: one load lands every frame and stages the trades, staged plus skipped equal to landed; kills before and after the landing commit and a retry add nothing twice and leave no hole; Spark's own key; a corrupt frame fails `parses`; bronze carries the decoded envelope; an unaudited batch healed by the next run (a11) and a failed one never reset (a12). Group b: below the log start refused naming each partition; `--accept-data-loss` lands from the log start with the gap in `k2.kafka-gaps`, still there after a further run; a topic trimmed before the first run (b6). Group c: compaction skipped while `audit` holds a batch, then a `replace` per table; expiry keeps the newest connector snapshot; the next run resumes from it. Group d (`make rebuild`, on the phase 004 chain's own products on Kraken's raw topic, `scripts/rebuild.py`'s own code with Airflow and the scheduler's one-shot launcher as stand-ins): canonical-trades rebuilt by `--full-refresh` with `load_seq` after the old maximum, and candles' next build rewriting every window to the same values; a failing full refresh rolled back over an operator's hold; an open lock refused and `UNLOCK=1`; kraken-trades' bronze replaced from its release DDL and restaged from the landing as one batch, silver rebuilt to the same rows. On 2026-11-28: a `10 PASS, 0 FAIL`, b `5 PASS, 0 FAIL`, c `6 PASS, 0 FAIL`, before a11, a12 and b6 were added; no PASS line of their run is recorded; d `8 PASS, 0 FAIL`. Limit: a fixture product (groups a to c) and the connector run directly, not through Airflow |
 | `restore-path.sh <release dir>` | `make restore-drill` (`scripts/restore.py`) on a throwaway lake with a Redpanda, the run path and the Kafka chain filled by their own steps, backed up by the backup's own code, then: refusals that leave the lake as it was (an older run, a damaged copy, the drill without `CONFIRM`, after a commit since the run, a backup set naming a table the run lacks, a restore with no product held, Postgres stopped); the drill's damage and restore, every restore table back at the backup's metadata with its rows, every landing object back, kraken-trades' bronze and the access canary's own dbt output recreated and their products and every product downstream held for rebuild in order; the drift check clean but for the canary output's two lines awaiting its rebuild; a second restore a no-op that takes those lines as awaiting; `make rebuild` in the printed order back to every trade; a rebuild table missing a data file recreated; a restore table replaced by another refused; then the canary (claims 20 to 23): no snapshot and no tag after the drill, a `make rebuild` whose key test fails (a seed row written twice) exiting 1 with its reader view dropped by the publisher and no tag, the next one passing, its tag its newest audited run record, the view the release's generated SQL, a grantee reading the seed's rows, the drift check clean. On 2026-11-28, before claims 20 to 23: `19 PASS, 0 FAIL in 661 s`, the drill's restore 32.0 s, 53.9 s with checks and damage (claim 10). On 2026-11-29, with claims 20 to 23: `restore-path: 23 PASS, 0 FAIL in 739 s`, the drill's restore 30.3 s, 52.3 s with checks and damage (claim 10). Limit: no Airflow (`--no-airflow`) and the holds written in-network, not from the host |
 | `duckdb-landing.sh <release dir>` | DuckDB in the `tools` image built from the tree: its extensions load with no network; it reads the Kafka landing at a pinned snapshot with the `tools` key alone, writes nothing, on a network with no way out; `make parity-silver`'s and `make parity-ohlcv`'s scripts pass on tables the chain built with position deletes, and each fails on exactly the planted class (a column one too high and a trade left out; a volume off by one). On 2026-11-28: `7 PASS, 0 FAIL in 546 s`, the tools run's largest `memory.peak` 105 MiB of 2 GiB on synthetic frames |
-| `dbt-patterns.sh <release dir>` | three dbt patterns through the real wrapper on a throwaway lake, the fixture product `reference-data.pattern-lab`: (a) type-2 history from a listing as a `table` model, the first version at `1970-01-01`, the open row at `9999-12-31 23:59:59`, a rebuild equal; (b) a held table whose rows move into silver exactly once when they resolve; (c) a `warn` test that publishes and reports `degraded`; claim 12, compaction after the tests to zero delete files and an INSERT after the optimize refused. Its last run printed `10 PASS, 1 FAIL`; the failing claim is fixed since and two claims added, the rerun pending. Limit: fixture products, not phase 004's own |
+| `dbt-patterns.sh <release dir>` | three dbt patterns through the real wrapper on a throwaway lake, the fixture product `reference-data.pattern-lab`: (a) type-2 history from a listing as a `table` model, the first version at `1970-01-01`, the open row at `9999-12-31 23:59:59`, a rebuild equal; (b) a held table whose rows move into silver exactly once when they resolve; (c) a `warn` test that publishes and reports `degraded`; claim 12, compaction after the tests to zero delete files and an INSERT after the optimize refused. Its last recorded run printed `10 PASS, 1 FAIL`; the failing claim was fixed and two claims added after it, and no run since is recorded, so those three claims are unproven. Limit: fixture products, not phase 004's own |
 | `runrecord-expiry.sh <release dir>` | the run records' expiry ([failure-recovery.md](../runbooks/failure-recovery.md) section 9) on a throwaway lake, the release's own code in the shape the DAG factory gives each task: 60 run-record rows as `svc.runs` and 4 holds rows as `svc.operator`, one INSERT and so one snapshot each; `maintain.py` run as the factory runs it for `governance.quality-results` exits 0 with both tables in its pass and expires none, each snapshot younger than `maintain.IN_FLIGHT`; the expiry two hours on leaves each table its newest snapshot, `main` where it was and every row there, read through Spark and Trino; a following row records and reads back. On 2026-11-29: `rr-expiry: 4 PASS, 0 FAIL in 113 s`. Limit: no Airflow, and the two hours are a later time handed to `maintain.expire_snapshots`, not waited |
 | `usage-listener.sh <release>` | phase 006's usage (W0-1, [ADR-064](../adr/ADR-064-query-usage-from-trinos-own-event-listener.md)) on a scratch release's Trino: the plugin is in the image; Trino starts and serves with no broker; a query never waits on a down broker; only the fields the interface keeps leave Trino; a k2-api read records the caller and `svc.api`; a broker down mid-run fails or slows no query, and delivery resumes once it is back. Its first run amended the excluded fields (three more names) |
 | `usage-tick.sh [--live]` | a test principal's query appears in `query_usage` after one run of `governance.query-usage`, the query's text never landed; it is `run-path.sh` claim 23, and `--live` runs it on the stack |
@@ -86,7 +82,7 @@ the one whose part a change touches.
 ### Rust
 
 ```bash
-make test-rust      # cargo test --locked in rust:1.100.0-bookworm, 79 tests
+make test-rust      # cargo test --locked in rust:1.100.0-bookworm, 81 tests
 ```
 
 No local toolchain needed. For a tight loop use the pre-built builder image and the named
@@ -123,7 +119,7 @@ tests `legacy/v2-kotlin/`.
 
 | Job | What it does |
 |-----|--------------|
-| **Rust (capture)** | `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` on a pinned 1.98.0 toolchain, runs the 79 tests |
+| **Rust (capture)** | `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` on a pinned 1.98.0 toolchain, runs the 81 tests |
 | **Python (lake + tests)** | `make lint`, `pytest tests -q` under `uv`, then `make test-platform` and the parsers' `pytest domains -q` |
 | **k2-api (tests)** | `make test-api`: its pytest and ruff from `services/k2-api/uv.lock`, no network and no Trino |
 | **Docker build** | matrix: Airflow, lake-metrics, Spark, capture, fetch, dbt-runner, tools, k2-api, with GHA layer caching; each image then runs one check of itself (the DAG tests in Airflow's, the fetch command, dbt and the wrapper's command, k2gen in tools', k2-api's `/healthz`). Every leg builds from the repo root. The Airflow leg then runs `make test-airflow`'s tests in the image it built, with `dbt/` mounted; the lake-metrics leg builds the retired exporter's Dockerfile at its archived path in `legacy/v3-lake-ingest/`, so the archive stays buildable and the leg's required name keeps reporting |
@@ -214,8 +210,8 @@ configuration. Each mode is one command to induce and one to recover.
   the job.
 - Adding an exchange means at minimum a synthetic fixture and a replay test for it, see
   [../operations/adding-new-exchanges.md](../operations/adding-new-exchanges.md).
-- Follow the pragmatic TDD loop in [`CLAUDE.md`](../../CLAUDE.md): happy path first, then
-  one meaningful edge case. A few good tests beat fifteen shallow ones.
+- Tests are part of the change ([`CLAUDE.md`](../../CLAUDE.md)): non-trivial logic lands with a
+  test that would fail if the logic broke, and no placeholder or tautological test.
 
 ## Related
 
