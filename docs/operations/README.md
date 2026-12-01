@@ -41,7 +41,7 @@ reach.
 ([ADR-056](../adr/ADR-056-unified-data-product-platform.md)). `kraken-trades` lands Kraken's raw
 topic in the lake every five minutes, `kraken-instruments` fetches the venue's listing, and the
 security master, canonical trades and candles build from them; `candles-eur` and `fx-crosses` join
-them to the ECB's rates; `ecb-fx-rates`, `calendars`, `world-population` and the governance
+them to the ECB's rates; `ecb-fx-rates`, `currency-master`, `calendars`, `world-gdp` and the governance
 products (`access-canary`, `quality-results`, `query-usage`, `lineage-events`) round out the list.
 Kraken is the only venue in the lake: the other two captures stop at Redpanda, which keeps 48
 hours or 2 GiB per partition of raw frames. The v3 lake ingest pipeline that preceded all this is
@@ -91,9 +91,8 @@ rotated, `python3 scripts/check-env.py` prints `check-env: PASS`, and `make up` 
 **The host is short of memory.** The Docker VM reports about 39 GiB
 (`docker info --format '{{.MemTotal}}'` printed `42051203072` on 2026-12-02) on a host with
 62.6 GiB of usable RAM, and it grows to its setting within hours, so the desktop and everything
-else must fit in what is left. The kill of 2026-11-25 happened at a VM setting of 50.5 GiB, which
-left about 12 GiB. On 2026-11-25 they did not and the host killed the VM, every container with
-it. Keep the desktop light, watch `free -h` for swap filling, and do not start a second stack or
+else must fit in what is left. On 2026-11-25 the VM was set to 50.5 GiB, which left about 12 GiB;
+that was not enough, and the host killed the VM and every container with it. Keep the desktop light, watch `free -h` for swap filling, and do not start a second stack or
 an extra heavy container on this host. The arithmetic for any host is in
 [docker-vm-oom-kill.md](../runbooks/docker-vm-oom-kill.md#2-size-the-vm-so-the-host-keeps-enough-memory).
 
