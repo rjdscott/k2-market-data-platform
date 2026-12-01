@@ -104,6 +104,7 @@ class Fake:
         self.compaction: dict = {}  # overrides of the optimize's snapshot: a forged one
         self.after_optimize = None
         self.ignored: set[str] = set()  # ref names the catalog's commit answers for and drops
+        self.tmp_views: set[str] = set()  # dbt's temporary views (<table>__dbt_tmp) in the catalog, by build relation
 
     # -- set-up
     def seed(self, rel=OUT, cols=V1, tagged=True, record=True):
@@ -235,6 +236,9 @@ class Fake:
         elif m := re.fullmatch(rf"DROP TABLE {q}", stmt):
             assert role == "builder", "drop as " + role
             del self.tables[".".join(m.groups())]
+        elif (m := re.fullmatch(rf"DROP VIEW {q}", stmt)) and ".".join(m.groups()) in self.tmp_views:
+            assert role == "builder", "drop of dbt's view as " + role
+            self.tmp_views.remove(".".join(m.groups()))
         elif m := re.fullmatch(rf"DROP VIEW {q}", stmt):
             assert role == "publisher", "drop view as " + role
             del self.views[f"{m[1].removesuffix('_build')}.{m[2]}.{m[3]}"]
@@ -311,6 +315,10 @@ class Fake:
     def view_sql(self, view):
         cols = self.views.get(view.relation)
         return None if cols is None else lake.view_sql(view, list(cols))
+
+    def present(self, ns):  # Live.present: one namespace's tables and views in the catalog
+        return {r.split(".")[2]: "table" for r in self.tables if r.split(".")[1] == ns} | {
+            r.split(".")[2]: "view" for r in self.tmp_views if r.split(".")[1] == ns}
 
     def drift(self):
         diffs = list(self.extra_drift)
@@ -881,7 +889,7 @@ class Catalog:
         return [name for s, name in self._tables() if s == ns]
 
     def views(self, ns):
-        return [r.split(".")[2] for r in self.fake.views if r.split(".")[1] == ns]
+        return [r.split(".")[2] for r in [*self.fake.views, *self.fake.tmp_views] if r.split(".")[1] == ns]
 
     def table(self, ns, name):
         t = self._tables().get((ns, name))
@@ -1077,6 +1085,87 @@ def test_after_a_crash_at_each_point_of_the_publish_the_next_run_finishes_it(cra
     assert events(fake, "access_canary/r1")[-1] == (first_run_left, OUT)
     t = fake.tables[OUT]
     assert t["tag"] == t["main"] and fake.views[VIEW.relation] == V2 and fake.drift()["differences"] == []
+
+
+# ---- dbt's own relations a failed build leaves (2026-12-01) ------------------------------------
+
+TMP = OUT + "__dbt_tmp"
+TMP_LINE = "DRIFT view governance.access_canary__base.events__dbt_tmp: the release declares no such view (it claims owner None)"
+
+
+def merge_fails(f):  # dbt-trino's incremental merge: its temporary view made, then the MERGE fails and dbt never drops it
+    f.tmp_views.add(TMP)
+
+
+def test_a_build_that_fails_after_making_its_temporary_view_leaves_none_and_exits_with_its_own_error():
+    fake = Catalogued()
+    s0 = fake.seed()
+    fake.dbt_code, fake.dbt_status, fake.after_dbt = 1, "error", merge_fails
+    xcom = {}
+    assert w.run(ctx(), fake, xcom)[0] == 2 and "transientLeft" not in xcom
+    assert not fake.tmp_views and ("builder", f"DROP VIEW {k2.quote_relation(TMP)}") in fake.statements
+    assert fake.tables[OUT]["main"] == s0 and fake.drift()["differences"] == []
+    fake.dbt_code, fake.dbt_status, fake.after_dbt = 0, "pass", None
+    assert w.run(ctx(run="access_canary/r2"), fake) == (0, [])  # the next run is not refused at reconcile
+
+
+@pytest.mark.parametrize("status,exit_code", [("error", 2), ("fail", 1)])
+def test_a_drop_that_fails_is_reported_and_the_builds_own_exit_stands(status, exit_code, capsys):
+    fake = Catalogued()
+    s0 = fake.seed()
+    fake.dbt_code, fake.dbt_status, fake.after_dbt, fake.fail_on = 1, status, merge_fails, "__dbt_tmp"
+    xcom = {}
+    assert w.run(ctx(), fake, xcom)[0] == exit_code and fake.tables[OUT]["main"] == s0  # restored all the same
+    assert xcom["transientLeft"] == [f"{TMP}: RuntimeError: Trino refused the statement"]
+    assert f"rollback: {TMP}: RuntimeError" in capsys.readouterr().err
+    fake.after_dbt = None
+    assert w.run(ctx(run="access_canary/r2"), fake) == (3, []) and len(fake.dbt_calls) == 1  # still drift: the check is not weakened
+    fake.fail_on, fake.dbt_code, fake.dbt_status = None, 0, "pass"
+    assert w.run(ctx(run="access_canary/r3"), fake) == (0, []) and not fake.tmp_views
+
+
+def test_a_build_killed_after_making_its_temporary_view_is_cleared_by_the_next_runs_reconcile():
+    fake = Catalogued()
+    fake.seed()
+
+    def killed(f):  # docker rm -f mid-MERGE: no rollback runs
+        merge_fails(f)
+        raise Crash
+    fake.after_dbt = killed
+    with pytest.raises(Crash):
+        w.run(ctx(), fake)
+    assert fake.drift()["differences"] == [TMP_LINE]  # what refused every kraken_trades build from 04:40 UTC
+    fake.after_dbt = None
+    assert w.run(ctx(run="access_canary/r2"), fake) == (0, []) and not fake.tmp_views
+
+
+def test_only_dbts_relations_of_this_products_own_outputs_are_ever_dropped():
+    assert w.transient(ctx()) == [TMP, OUT + "__dbt_backup"]
+    assert w.transient(ctx(outputs=((f"governance_build.access_canary__base.{'x' * 52}", VIEW),))) == [
+        f"governance_build.access_canary__base.{'x' * 52}__dbt_tmp"]  # the backup's name is over 63: none is made
+    fake = Fake()
+    fake.seed()
+    others = {"governance_build.other__base.events__dbt_tmp",  # another product's
+              "governance_build.access_canary__base.planted__dbt_tmp",  # beside no output of this one
+              "governance_build.access_canary.events__dbt_tmp"}  # not the output's namespace
+    fake.tmp_views |= others
+    backup = OUT + "__dbt_backup"
+    fake.tables[backup] = {**fake.tables[OUT], "snaps": dict(fake.tables[OUT]["snaps"]), "asof": {}}  # a rename left the output's table, its tag with it
+    fake.dbt_code, fake.dbt_status, fake.after_dbt = 1, "error", merge_fails
+    xcom = {}
+    assert w.run(ctx(), fake, xcom)[0] == 2
+    assert fake.tmp_views == others and backup in fake.tables
+    assert [s for _, s in fake.statements if s.startswith("DROP")] == [f"DROP VIEW {k2.quote_relation(TMP)}"]
+    assert xcom["transientLeft"] == [f"{backup}: Refused: it holds tag(s) audited: never dropped"]
+
+
+def test_the_live_listing_names_each_relation_a_table_or_a_view():
+    fake = Fake()
+    fake.seed()
+    fake.tmp_views.add(TMP)
+    live = object.__new__(w.Live)
+    live.ctx, live.catalogs = ctx(), {"governance": Catalog(fake, "governance")}
+    assert live.present("access_canary__base") == {"events": "table", "events__dbt_tmp": "view"}
 
 
 def test_the_reconciles_drift_check_covers_this_product_and_holds_tags_to_svc_runs(monkeypatch):
@@ -1958,7 +2047,9 @@ def transcript(monkeypatch, case, c=None):
     setup(fake)
     io = Recording(fake)
     code, expire = w.run(c or dataclasses.replace(ctx(**kw), started_at=AT), io, xcom := {})
-    return {"calls": io.calls, "exit": code, "expire": expire, "xcom": xcom}
+    # clear_transient()'s catalog listing (2026-12-01) is left out: a read, and with no dbt relation left
+    # it sends no statement, so every other call is still the one the hash below recorded.
+    return {"calls": [call for call in io.calls if call[0] != "present"], "exit": code, "expire": expire, "xcom": xcom}
 
 
 # The sha256 of every case's transcript, recorded on the wrapper before the day slots (B1-S4a's parent,

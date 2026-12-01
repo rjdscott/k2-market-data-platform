@@ -186,7 +186,9 @@ unlabelled container still fail it. Inside that network a forgery still
 works, so the **drift check**
 (`scripts/verify/catalog_drift.py`) runs at every `release-verify` and fails on any view, owner or
 view SQL the release does not hold, token for token, and on any tag no publish recorded in the run
-records; the dbt wrapper runs it for its own product's namespaces at every build. It bounds a forgery
+records; the dbt wrapper runs it for its own product's namespaces at every build, first dropping as the
+builder the `<table>__dbt_tmp` and `<table>__dbt_backup` of the product's own outputs that a failed build
+left (never a table holding a tag), which dbt itself drops before an incremental build. It bounds a forgery
 to one check interval; it does not prevent one.
 
 ## The access verification suite, and what "non-circular" means

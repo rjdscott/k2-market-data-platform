@@ -171,7 +171,7 @@ dbt output never keeps a failed build's rows. What each task's failure says in i
 | `resolve` | `/k2/releases/pointers/airflow resolves to '<path>', not /k2/releases/<release id>` | §3: the pointer |
 | `fetch` | `one-shot: docker run --rm --name k2-fetch-<dag>-<try> ...`, then fetch's own lines; `k2-fetch-<dag>-<try> exited <n>` (exit 20 never retried; 10 skips load, audit, publish; 30 succeeds with a warning and the audit fails the batch) | [connector-failure.md](./connector-failure.md) |
 | `load`, `audit`, `publish` | `spark: docker exec k2-spark-iceberg sh -c ...`, the connector's lines, its last line `{"exit": <n>, "task": ...}`, then `<task> exited <n>`: 1 a task error, 2 refused, 3 the batch failed its audit | [file-source-audit-failed.md](./file-source-audit-failed.md) for 2 and 3 |
-| `build` | `one-shot: docker run --rm --name k2-dbt-runner-<dag>-<try> ...`, dbt's output, the wrapper's last line `{"exit": <n>, "expire": [...]}`, then `k2-dbt-runner-<dag>-<try> exited <n>`: 1 tests failed and the outputs restored, 2 a build error and the outputs restored, 3 a restore, the tag commit, the view sync, the reconcile or the drift check failed, 4 a required input was never tested ([`docker/dbt-runner/k2_dbt.py`](../../docker/dbt-runner/k2_dbt.py)) | 1, 2: fix the model or the data in a release; 3: the next run reconciles first, and a second 3 is a page; 4: run the input's DAG |
+| `build` | `one-shot: docker run --rm --name k2-dbt-runner-<dag>-<try> ...`, dbt's output, the wrapper's last line `{"exit": <n>, "expire": [...]}`, then `k2-dbt-runner-<dag>-<try> exited <n>`: 1 tests failed and the outputs restored, 2 a build error and the outputs restored, 3 a restore, the tag commit, the view sync, the reconcile or the drift check failed, 4 a required input was never tested ([`docker/dbt-runner/k2_dbt.py`](../../docker/dbt-runner/k2_dbt.py)) | 1, 2: fix the model or the data in a release; 3: the next run reconciles first, and a second 3 is a page (a `DRIFT view ...__dbt_tmp` line: below the recovery); 4: run the input's DAG |
 | `expire` | skipped with `nothing to expire: build's result is ...` when the build left nothing; else the expire script's exit | read its log |
 | `maintain` | skipped with `maintenance is not due in the run at <time>`; a build output with no good build yet prints `maintain: <table>: not built yet`, is named in the result's `notBuilt` and expires nothing, and the task goes on; else exit 1 names the ref that vanished, a refused delete, a missing retention entry, or a bronze, checks or landing table that is missing (deploy makes those, never a build) ([`docker/lake/maintain.py`](../../docker/lake/maintain.py)). Before that fix, `currency_master`'s first run on 2026-11-27 failed here with `TABLE_OR_VIEW_NOT_FOUND` | read its log |
 | `record` | `run record not written for <dag>/<run>: <error>`; the run's state is unchanged | Trino or `svc.runs`'s password: `make principals-status` |
@@ -197,6 +197,38 @@ docker exec k2-airflow-scheduler sh -c \
 Then the runbook the table names. A run is never rerun from the middle with a newer release:
 every task reads the release `resolve` pinned, so a fix that needs a new release takes a new run
 (§4).
+
+**A `build` refused on every run by dbt's temporary view.** Each run's `build` exits 3 before dbt
+starts, while `load`, `audit` and `publish` pass (bronze stays complete), and its log ends:
+
+```text
+k2-dbt: DRIFT view <warehouse>.<fence>__base.<table>__dbt_tmp: the release declares no such view (it claims owner None)
+k2-dbt: reconcile: Refused: the catalog drift check found 1 difference(s)
+```
+
+An earlier build failed inside an incremental model's MERGE, and dbt drops its temporary view only
+after the MERGE. The wrapper now drops each output's `<table>__dbt_tmp` and `<table>__dbt_backup` as
+the builder after a rollback and again before the drift check of every build, never a table holding a
+tag (`clear_transient()` in [`k2_dbt.py`](../../docker/dbt-runner/k2_dbt.py)); a drop that fails
+is in the result line as `"transientLeft"`, the build's own exit unchanged, and the next run's drift
+check still refuses it. On a release built before that fix, drop the one view the DRIFT line names,
+as the product's builder, between two runs, and let the next scheduled run build. The line names the
+warehouse; Trino writes through its build catalog, `<warehouse>_build`. With `trino_cli` of
+[tls-and-passwords.md](./tls-and-passwords.md), `NET=${K2_COMPOSE_PROJECT}_k2-net` and
+`K2_SECRETS=${K2_SECRETS:-$HOME/k2-secrets}`:
+
+```bash
+trino_cli dbt_<fence> 'DROP VIEW IF EXISTS "<warehouse>_build"."<fence>__base"."<table>__dbt_tmp"'
+trino_cli dbt_<fence> "SELECT table_name, table_type FROM <warehouse>_build.information_schema.tables WHERE table_schema = '<fence>__base'"
+```
+
+2026-12-01, `kraken_trades`: a Trino `Checksum verification failure` failed the 04:35 run's MERGE, and
+the drift check refused the 25 builds from 04:40 to 06:40 UTC. The view
+`market_capture_build.kraken_trades__base.silver_trade__dbt_tmp` was dropped as `dbt_kraken_trades` at
+06:41:40 (the same statement, through the release's dbt-runner image and the wrapper's own password
+read); the 06:45 build passed (`Done. PASS=53 WARN=0 ERROR=0`, `{"exit":0,"expire":[]}`), and
+`canonical_trades` at 06:47 after it. The listing above, through `trino_cli` as `dbt_kraken_trades`
+at 06:49, showed no `__dbt_tmp` left.
 
 **Measured**, 2026-11-25, one drill on a v3 lake DAG: `AirflowTaskFailed` fired 27 s after a run
 failed on purpose. Not yet measured on a product DAG.
@@ -351,7 +383,9 @@ on 2026-11-26. They are in git history; the DAGs are in
 
 ---
 
-**Last verified:** 2026-11-29 on the live stack, release `v3.0.0-alpha.7-rc.1-5b38f8758230`: §3's
+**Last verified:** 2026-12-01 on the live stack, release `v3.0.0-beta.1-rc.1-f84cca52a297`: §2's
+`__dbt_tmp` drop for `kraken_trades` (the `DROP VIEW` through the release's dbt-runner image as
+`dbt_kraken_trades`, the listing through `trino_cli` as the same principal). 2026-11-29 on the live stack, release `v3.0.0-alpha.7-rc.1-5b38f8758230`: §3's
 detection, `ProductStale_<dag>` firing for the two DAGs the release added and gone after their first
 successes, and §3 step 2's `dags unpause <dag> -y` and `dags trigger <dag>` for `fx_crosses` and
 `candles_eur`. 2026-11-27 on the live stack, for the product DAGs: §3 step 1 (`dags list`,
