@@ -1,6 +1,6 @@
 # Observability
 
-Prometheus scrapes the stack, Grafana renders it, and 16 alert rules (10 capture, 2 Airflow, 2 disk,
+Prometheus scrapes the stack, Grafana renders it, and 18 alert rules (10 capture, 2 Airflow, 4 platform,
 2 Alertmanager) cover the things that actually break: capture goes down or silent, sequence gaps
 and book checksum failures, the scheduler stops or a task fails, the disk the volumes share fills,
 and an alert stops reaching anyone. Alertmanager routes every firing alert to one Slack channel
@@ -101,7 +101,7 @@ other service: [dashboards.md](./dashboards.md).
 
 ## Alert rules
 
-16 alert rules across four files, and no recording rules. **Prometheus loads rule files at start and on SIGHUP only**, after editing anything under `docker/prometheus/rules/`, `docker kill -s HUP k2-prometheus` (or a restart); the rules dir is a mount and the file changing is not enough. Found 2026-08-27 when a ClickHouse rule (since removed, ADR-057) could not fire because its group had never been loaded (`curl -s localhost:9090/api/v1/rules | grep -c <AlertName>` is the check). Every annotation carries the diagnostic commands and a
+18 alert rules across four files, and no recording rules. **Prometheus loads rule files at start and on SIGHUP only**, after editing anything under `docker/prometheus/rules/`, `docker kill -s HUP k2-prometheus` (or a restart); the rules dir is a mount and the file changing is not enough. Found 2026-08-27 when a ClickHouse rule (since removed, ADR-057) could not fire because its group had never been loaded (`curl -s localhost:9090/api/v1/rules | grep -c <AlertName>` is the check). Every annotation carries the diagnostic commands and a
 `runbook:` annotation — enforced by `scripts/check-docs.sh` gate (d2), added
 2026-09-03 after the 6 ClickHouse rules were found carrying none while gate (d),
 which only checks that the paths present resolve, passed them. The tables below are the index. The three `FeedHandler*` rules retired with
@@ -156,7 +156,7 @@ promtool cases in `docker/prometheus/rules/tests/airflow-alerts_test.yml`.
 | `AirflowSchedulerHeartbeatLost` | warning | no scheduler heartbeat for 2m, held 3m, or none at all |
 | `AirflowTaskFailed` | warning | a task of any DAG ended `failed`, its retries spent, a 15-minute pulse |
 
-### `platform-alerts.yml`: the disk the volumes share (2)
+### `platform-alerts.yml`: the disk the volumes share, and the containers (4)
 
 From Redpanda's `/public_metrics` (job `redpanda-public`, which keeps its two disk gauges only),
 with promtool cases in `docker/prometheus/rules/tests/platform-alerts_test.yml`. Redpanda reports
@@ -170,6 +170,8 @@ host's `/` while this reads low, and that check is by hand
 |-------|----------|-----------|
 | `DockerDiskUsageHigh` | warning | `1 - redpanda_storage_disk_free_bytes / redpanda_storage_disk_total_bytes > 0.80` for 15m |
 | `DockerDiskUsageCritical` | critical | the same ratio above 0.90 for 5m |
+| `ContainerRestarted` | warning | `sum by (name) (resets(container_cpu_usage_seconds_total{job="cadvisor", name=~"k2-.+"}[15m])) > 0`: a `k2-*` container restarted in place by its restart policy ([failure-recovery.md](../runbooks/failure-recovery.md) section 9) |
+| `ContainerMemoryNearLimit` | warning | a `k2-*` container's `container_memory_rss` over 90 % of its own `container_spec_memory_limit_bytes` (a limit of 0 and `k2-rehearsal-*` excluded) for 5m; RSS, not the working set, which includes reclaimable cache ([failure-recovery.md](../runbooks/failure-recovery.md) section 10) |
 
 `DockerDiskUsageCritical` inhibits `DockerDiskUsageHigh` in Alertmanager: past 90 % Slack gets the
 critical only.
@@ -186,6 +188,17 @@ while it holds, Slack is the thing that is not working. Both show in Prometheus 
 | `AlertmanagerDown` | critical | `up{job="alertmanager"} == 0` for 2m |
 | `AlertmanagerNotificationsFailing` | critical | `increase(alertmanager_notifications_failed_total{integration="slack"}[15m]) > 0`, per reason, no `for`: a notification Alertmanager gave up on is an alert lost |
 
+### Host memory alerts skip Prometheus
+
+Prometheus and cAdvisor run inside the Docker Desktop VM and see the VM's memory, never the host's,
+and when the host kills the VM they die with it. So `HostMemoryLow` (warning: available memory under
+8192 MiB on five consecutive one-minute samples) and `HostMemoryPressure` (critical: the kernel's
+memory-pressure `full avg60` at 5.0 or more) are not rules: a systemd user timer on the host
+(`make hostmem-install`) runs `scripts/k2-hostmem.py` every minute, appends a line to
+`~/k2-logs/host-mem.log`, and while an alert holds posts it to Alertmanager's API, which sends it to
+Slack like any other. It is proven in its tests against fakes, not against a real host kill;
+[docker-vm-oom-kill.md](../runbooks/docker-vm-oom-kill.md) says what it cannot cover.
+
 ### Where an alert goes
 
 Every firing alert goes from Prometheus to Alertmanager (`alertmanager:9093`, the `alerting:` block
@@ -199,13 +212,13 @@ link to the file on GitHub, and the start time in UTC; nothing else from the rul
 
 ### Tested rules
 
-Ten of the sixteen carry promtool unit tests, run by `make check-alerts` and by
-`make check-docs` gate (c2): the four `Capture*` rules above, both Airflow rules, both disk
+Twelve of the eighteen carry promtool unit tests, run by `make check-alerts` and by
+`make check-docs` gate (c2): the four `Capture*` rules above, both Airflow rules, all four platform
 rules and both Alertmanager rules.
 
 ```bash
 grep -rhoE 'alertname: [A-Za-z]+' docker/prometheus/tests/*.test.yml \
-  docker/prometheus/rules/tests/*_test.yml | sort -u | wc -l   # 10 on 2026-11-26 with the Alertmanager rules; 8 with the disk rules; 6 after the lake and old-DAG rules retired, 24 before
+  docker/prometheus/rules/tests/*_test.yml | sort -u | wc -l   # 12 on 2026-12-02 with the two container rules; 10 on 2026-11-26 with the Alertmanager rules; 8 with the disk rules; 6 after the lake and old-DAG rules retired, 24 before
 ```
 
 Each case is either "must fire on a synthetic series" or "must not fire on healthy

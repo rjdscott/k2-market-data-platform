@@ -80,3 +80,24 @@ groups:
             a task of a running DAG. Find why before it repeats: `docker inspect` of the
             container shows State.OOMKilled true after a kill at its memory limit.
           runbook: docs/runbooks/failure-recovery.md
+
+      # WARNING: a K2 container's resident memory is past 90 % of its own limit. The kernel kills
+      # it at the limit and the restart policy hides that (ContainerRestarted fires after the
+      # fact); this fires before, with time to raise the limit. RSS and not the working set: the
+      # working set counts reclaimable page cache and sits above 90 % for MinIO without risk. A
+      # limit of 0 is "none" and is excluded; the throwaway rehearsal containers are not read.
+      - alert: ContainerMemoryNearLimit
+        expr: |
+          max by (name) (container_memory_rss{job="cadvisor", name=~"k2-.+", name!~"k2-rehearsal-.+"} / (container_spec_memory_limit_bytes{job="cadvisor"} > 0)) > 0.90
+        for: 5m
+        labels:
+          severity: warning
+          component: containers
+          tier: infrastructure
+        annotations:
+          summary: "{{ $labels.name }} resident memory is {{ $value | humanizePercentage }} of its limit"
+          description: |
+            Past 90 % of its memory limit for 5 minutes. At the limit the kernel kills the
+            container and its restart policy brings it back, which fails whatever it was
+            doing. Raise the limit now: the runbook gives the stopgap and the real fix.
+          runbook: docs/runbooks/failure-recovery.md
