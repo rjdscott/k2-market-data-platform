@@ -37,7 +37,7 @@ below says which steps and why. Since `3.0.0-alpha.8` (`56f59fc5`, whose detail 
 On the tagged tree, 2026-12-01:
 
 - `make test` passed.
-- `make spine-e2e`, every stage but the full rehearsal, passed (SPINE-RESULT-TO-CONFIRM).
+- `make spine-e2e`, every stage but the full rehearsal, passed: eight stages in 3006 s.
 - `make demo` passed 4 of 4 moments on the live stack.
 - `make release-verify` was clean.
 - The full rehearsal last passed at `56f59fc5` (tag `v3.0.0-alpha.8`) and was not run again on this commit.
