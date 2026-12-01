@@ -322,7 +322,9 @@ def test_the_connection_goes_to_the_checked_address_with_tls_and_host_on_the_nam
     (request,) = web.requests
     assert request["address"] == PUBLIC and request["tls_name"] == HOST
     assert f"Host: {HOST}" in request["headers"]
-    assert set(web.wires[0].timeouts) == {F.READ_TIMEOUT_S}  # at connect, then before each read with time to spare
+    at_connect, head, *body = web.wires[0].timeouts
+    assert at_connect == F.READ_TIMEOUT_S and F.DEADLINE_S - 5 < head <= F.DEADLINE_S  # the head: the time left
+    assert set(body) == {F.READ_TIMEOUT_S}  # before each body read with time to spare
 
 
 def test_a_rebind_between_check_and_connect_cannot_move_the_connection(web):
@@ -506,8 +508,42 @@ def test_a_trickling_body_stops_at_the_deadline_not_after_a_full_chunk(web, tmp_
     assert run() == F.EXIT_ERROR
     assert clock[0] <= F.DEADLINE_S + F.READ_TIMEOUT_S, f"stopped at {clock[0]} s"
     assert nothing_left(tmp_path) and "deadline" in capsys.readouterr().err
-    timeouts = web.wires[-1].timeouts
+    timeouts = web.wires[-1].timeouts[2:]  # the body's reads: after connect's and the head's
     assert max(timeouts) == F.READ_TIMEOUT_S and timeouts[-1] == F.DEADLINE_S - 10 * 29  # the time left, 10 s
+
+
+def slow_head(web, clock, after, page):
+    """`page`, its head arriving `after` seconds after the request: a read waiting less times out,
+    as the World Bank's answer to one page did on 2026-12-01 (98 s and 104 s on a cache miss)."""
+    if web.wires[-1].timeouts[-1] < after:
+        raise TimeoutError("The read operation timed out")
+    clock[0] += after
+    yield from page
+
+
+def test_a_head_slower_than_a_read_timeout_waits_up_to_the_deadline(web, tmp_path, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(F, "monotonic", lambda: clock[0])
+    web.pages[FIRST] = slow_head(web, clock, 104, ok())
+    assert run() == 0
+    assert (spool(tmp_path) / "raw.xml").read_bytes() == BODY
+    assert web.wires[0].timeouts[1] == F.DEADLINE_S  # the head's wait, all the time left
+
+
+def test_a_head_later_than_the_deadline_is_still_a_task_error(web, tmp_path, monkeypatch, capsys):
+    clock = [0.0]
+    monkeypatch.setattr(F, "monotonic", lambda: clock[0])
+    web.pages[FIRST] = slow_head(web, clock, F.DEADLINE_S + 1, ok())
+    assert run() == F.EXIT_ERROR
+    assert nothing_left(tmp_path) and "TimeoutError" in capsys.readouterr().err
+
+
+def test_no_time_left_for_the_head_is_past_the_deadline(web, tmp_path, monkeypatch, capsys):
+    clock = iter([0, 0, F.DEADLINE_S])  # the deadline set, the redirect check, then the head
+    monkeypatch.setattr(F, "monotonic", lambda: next(clock))
+    assert run() == F.EXIT_ERROR
+    assert web.asked == []  # the request sent, its head never waited for
+    assert nothing_left(tmp_path) and "past the 300 s deadline" in capsys.readouterr().err
 
 
 def test_an_http_error_is_a_task_error(web, tmp_path):

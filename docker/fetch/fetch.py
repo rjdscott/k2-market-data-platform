@@ -84,7 +84,7 @@ SPOOL = Path("/spool")
 PARSER = "platform/domains/{domain}/parsers/{parser}.py"  # the release's run code (k2gen model.PLATFORM_CODE)
 MAX_BYTES = 64 * 2**20  # the container's cap; a connector's maxBytes may only lower it
 MAX_REDIRECTS = 5
-CONNECT_TIMEOUT_S, READ_TIMEOUT_S, DEADLINE_S = 10, 30, 300  # per connect, per read, the whole download
+CONNECT_TIMEOUT_S, READ_TIMEOUT_S, DEADLINE_S = 10, 30, 300  # per connect, per read but the head's (download()), the whole download
 CHUNK = 2**16
 MAX_DETAIL, DETAIL_ITEMS = 1000, 5  # an audit's detail: audit_checks.detail's bound, failures quoted
 EXIT_OK, EXIT_UNCHANGED, EXIT_REFUSED, EXIT_PARSE_FAILED, EXIT_ERROR = 0, 10, 20, 30, 1
@@ -199,6 +199,12 @@ def download(url: str, allow: set[str], cap: int, out: Path) -> dict:
         conn = Pinned(host, addresses)
         try:
             conn.request("GET", target, headers={"User-Agent": "k2-fetch/1", "Connection": "close"})
+            # The head waits up to the time left, not READ_TIMEOUT_S: a publisher building its answer
+            # is not a stalled transfer (the World Bank's origin took 98 s and 104 s for one page on a
+            # cache miss, 2026-12-01, and failed two runs at 30 s). The body's reads keep READ_TIMEOUT_S.
+            if (left := deadline - monotonic()) <= 0:
+                raise Failed(f"{where(url)}: past the {DEADLINE_S} s deadline")
+            conn.tls.settimeout(left)
             resp = conn.getresponse()
             if resp.status in REDIRECTS:
                 if not (location := resp.getheader("Location")):
