@@ -517,3 +517,25 @@ def test_the_stack_is_the_one_whose_containers_it_is_given(stack, env, minio, pg
     assert out.returncode == 0, out.stderr
     assert [c["argv"][-1] for c in calls(stack) if c["argv"][0] == "inspect"] == [minio]
     assert {c["argv"][1] for c in calls(stack) if c["argv"][0] == "exec"} == {pg}
+
+
+@pytest.mark.parametrize("named, copied, says", [
+    (None, "rel-1", None),
+    ("rel-0", "rel-0", "backup-lake: the backup set of rel-0 (K2_BACKUP_RELEASE), not the live release's"),
+])
+def test_k2_backup_release_names_the_set_copied_instead_of_the_live_ones(stack, named, copied, says):
+    # make demo-reset passes its baseline's: the live release's names the restore tables its drops take.
+    (stack / "releases/rel-0/compiled/lake").mkdir(parents=True)
+    shutil.copy(stack / "releases/rel-1/compiled/lake/backup-set.json", stack / "releases/rel-0/compiled/lake/backup-set.json")
+    other = "ghcr.io/example/tools@sha256:" + "cd" * 32
+    (stack / "releases/rel-0/manifest.json").write_text(json.dumps({"images": {"tools": other}}))
+    out = run(stack, **({"K2_BACKUP_RELEASE": named} if named else {}))
+    assert out.returncode == 0, out.stderr
+    (r,) = [c["argv"] for c in calls(stack) if c["argv"][0] == "run"]
+    assert r[r.index("--release") + 1] == f"/k2/releases/{copied}" and (other if named else IMAGE) in r
+    assert (says in out.stdout) if says else "K2_BACKUP_RELEASE" not in out.stdout
+
+
+def test_k2_backup_release_naming_no_release_fails(stack):
+    out = run(stack, K2_BACKUP_RELEASE="rel-9")
+    assert out.returncode == 1 and "K2_BACKUP_RELEASE=rel-9 or" in out.stderr and status(stack)["status"] == "failed"

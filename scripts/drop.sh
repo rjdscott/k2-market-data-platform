@@ -371,7 +371,9 @@ if [ "$DRY" = 1 ]; then
 fi
 
 # (2b) The nightly backup itself, the one copy of the backup set (`make backup`), taken
-# now: a drop never runs without a complete backup from just before it.
+# now: a drop never runs without a complete backup from just before it. Of the live
+# release's set, or K2_BACKUP_RELEASE's when the environment names one (`make demo-reset`
+# names its baseline's, scripts/backup-lake.sh).
 bash "$ROOT/scripts/backup-lake.sh" ||
   die "the backup (scripts/backup-lake.sh) did not complete; nothing was copied or dropped"
 
