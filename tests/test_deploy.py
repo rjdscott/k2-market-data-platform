@@ -1388,7 +1388,9 @@ sys.exit(f"fake docker: no answer for {A}")
         assert world.deploy(r2) == 0
         t = world.timeline()
         where = f"/k2/releases/{r2.id}"
-        assert ["tools-run", "python3", f"{where}/{deploy.CATALOG_SITE}", "--release", where, "--out", "/site/catalog"] in t
+        site = ["tools-run", "python3", f"{where}/{deploy.CATALOG_SITE}", "--release", where, "--out", "/site/catalog"]
+        compact = ["sql", "svc.platform", f"ALTER TABLE {deploy.k2runs.TABLE} EXECUTE optimize"[:40]]
+        assert site in t and compact in t and t.index(compact) < t.index(site)  # the run record compacted, as its owner, before its read
         assert ["run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges:true", "--pids-limit", "256", "--cpus", "0.5", "--memory", "768m",
                 "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{world.root}:/k2/releases:ro", "-v", "k2_k2-site:/site",
@@ -1406,6 +1408,20 @@ sys.exit(f"fake docker: no answer for {A}")
         assert deploy.standing(records(world)) == ([r1.id, r2.id, r1.id], [])  # a site moves no release
         assert deploy.sites(world.ctx, world.release()) == ["SKIP sites: " + world.release().id
                                                             + "'s compose has no k2-site volume (a release before phase 003)"]
+        world.write(world.read() | {"run_rc": 0})
+        real = deploy.sql
+
+        def refused(ctx: Any, user: str, statement: str) -> dict[str, Any]:
+            if statement.startswith("ALTER TABLE"):
+                raise deploy.k2tools.TrinoError("PERMISSION_DENIED", "Access Denied")
+            return real(ctx, user, statement)
+
+        deploy.sql = refused  # a compaction refused: named, and the sites are still written
+        before = len(world.timeline())
+        with pytest.raises(deploy.Failed, match="run records not compacted: TrinoError"):
+            deploy.sites(world.ctx, r2)
+        deploy.sql = real
+        assert site in world.timeline()[before:]
         made = subprocess.run(["make", "-s", "-f", "mk/run.mk", "site", "DEPLOY=echo"], cwd=ROOT, capture_output=True, text=True)
         assert made.stdout.strip() == "site", made.stdout + made.stderr
 

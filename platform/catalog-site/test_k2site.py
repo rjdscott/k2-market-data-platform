@@ -371,14 +371,14 @@ def test_facts_unavailable_is_a_visible_line_and_fails_only_when_strict(tmp_path
     rel = release(tmp_path, product())
 
     def refused() -> None:
-        raise k2site.FactsUnavailable("no connection settings (OSError)")
+        raise k2site.FactsUnavailable("Trino not asked: no connection settings (OSError)")
 
     monkeypatch.setattr(k2site, "connect", refused)
     assert k2site.main(["--release", str(rel), "--out", str(tmp_path / "a")]) == 0
     assert k2site.main(["--release", str(rel), "--out", str(tmp_path / "b"), "--strict"]) == 1
     for name in ("index.html", "fx-reference/rates/index.html"):
         words = Page((tmp_path / "a" / k2site.CURRENT / name).read_text()).words
-        assert "Run-time facts unavailable at" in words and "Trino did not answer (no connection settings (OSError))" in words
+        assert "Run-time facts unavailable at 2026" in words and "Trino not asked: no connection settings (OSError)" in words
     assert "fx-reference-team" in Page((tmp_path / "a/current/fx-reference/rates/index.html").read_text()).words
 
 
@@ -441,16 +441,20 @@ def not_found(name: str = "TABLE_NOT_FOUND") -> trino.exceptions.TrinoUserError:
     return trino.exceptions.TrinoUserError({"errorName": name, "message": "m"}, "q")
 
 
+TIMED_OUT = trino.exceptions.TrinoQueryError({"errorName": "EXCEEDED_TIME_LIMIT", "errorType": "INSUFFICIENT_RESOURCES",
+                                              "message": "Query exceeded the maximum execution time limit of 30.00s"}, "q")
+
+
 def test_read_facts_binds_values_and_reads_the_bases_refs(tmp_path: Path) -> None:
     connector = output("bronze", relation="lake.rates.bronze", build="connector", testedRef="main", dbtDocs=None)
     rel = release(tmp_path, product(outputs=[output("daily"), connector]), product("reference-data.calendars"))
     conn = Conn({'"fx_reference"."rates__base"."daily$refs"': [(42,)], '"lake"."rates"."bronze$refs"': [(7,)],
                  '"reference_data"."calendars__base"."daily$refs"': not_found("SCHEMA_NOT_FOUND"),
-                 'min("recorded_at")': [(T,)],
-                 "WITH runs AS": [("fx-reference.rates", "r/1", T, True, "", T)],
+                 'min("recorded_at")': [("fx-reference.rates", 42, T), ("fx-reference.rates", 7, T)],
+                 "WITH runs AS": [("fx-reference.rates", "r/1", T, True, "", T, None)],
                  '"task" = \'build\'': [],
                  "WITH newest AS": [("fx-reference.rates", "inv-1", T, f"t{i}", "pass", 0) for i in range(7)]
-                 + [("fx-reference.rates", "inv-1", T, "t7", "fail", 3)], '"query_usage"': [], '"openlineage_run_id"': []})
+                 + [("fx-reference.rates", "inv-1", T, "t7", "fail", 3)], '"query_usage"': []})
     got = k2site.read_facts(conn, rel)
     pf = got["products"]["fx-reference.rates"]
     assert pf["outputs"] == {"fx-reference.rates.daily": {"snapshot": 42, "publishedAt": T},
@@ -461,7 +465,8 @@ def test_read_facts_binds_values_and_reads_the_bases_refs(tmp_path: Path) -> Non
     assert never["outputs"]["reference-data.calendars.daily"] == {"snapshot": None, "publishedAt": None}
     refs = [p for s, p in conn.calls if "$refs" in s]
     assert ["audited", "TAG"] in refs and ["main", "BRANCH"] in refs
-    assert [p for s, p in conn.calls if "min(" in s] == [["fx-reference.rates", 42], ["fx-reference.rates", 7]]
+    assert got["missing"] == {}
+    assert [p for s, p in conn.calls if "min(" in s] == [[7, 42]]  # one lookup for every output's publish, never one each
     assert [p for s, p in conn.calls if "WITH runs" in s] == [["fx-reference.rates", "reference-data.calendars"]]
     for sql, _ in conn.calls:  # no value is ever part of a statement: only names from the release
         assert "fx-reference.rates" not in sql and "42" not in sql and "TAG" not in sql
@@ -471,7 +476,9 @@ def test_read_facts_with_no_run_records_yet(tmp_path: Path) -> None:
     rel = release(tmp_path, product())
     conn = Conn({"$refs": not_found(), "WITH runs AS": not_found(), "WITH newest AS": not_found(), '"task" = \'build\'': not_found(),
                  '"query_usage"': not_found("SCHEMA_NOT_FOUND")})
-    pf = k2site.read_facts(conn, rel)["products"]["fx-reference.rates"]
+    got = k2site.read_facts(conn, rel)
+    assert got["missing"] == {}  # not built yet is no data, never an unread fact
+    pf = got["products"]["fx-reference.rates"]
     assert pf == {"outputs": {"fx-reference.rates.daily": {"snapshot": None, "publishedAt": None}}, "lastRun": None, "tests": None, "state": None,
                   "gaps": [], "testsByName": [], "builds": [], "inputsRead": None, "usage": None, "jobs": []}
 
@@ -479,13 +486,13 @@ def test_read_facts_with_no_run_records_yet(tmp_path: Path) -> None:
 def test_read_facts_gives_each_tests_status_by_name_and_the_last_runs_newest_first(tmp_path: Path) -> None:
     rel = release(tmp_path, product(), product("reference-data.calendars"))
     t = [datetime(2026, 11, 27, h, 0, tzinfo=timezone.utc) for h in range(10)]
-    conn = Conn({"$refs": [], "WITH runs AS": [("fx-reference.rates", "r/9", t[9], False, "build", t[8]),  # Trino's order: newest first
-                                               ("fx-reference.rates", "r/8", t[8], True, "", t[8]),
-                                               ("reference-data.calendars", "c/1", t[1], True, "", t[1])],
+    conn = Conn({"$refs": [], "WITH runs AS": [("fx-reference.rates", "r/9", t[9], False, "build", t[8], None),  # Trino's order: newest first
+                                               ("fx-reference.rates", "r/8", t[8], True, "", t[8], None),
+                                               ("reference-data.calendars", "c/1", t[1], True, "", t[1], None)],
                  '"task" = \'build\'': [],
                  "WITH newest AS": [("fx-reference.rates", "inv-2", t[9], "unique_x", "fail", 2),
                                     ("fx-reference.rates", "inv-2", t[9], "not_null_day", "pass", 0)],
-                 '"query_usage"': [], '"openlineage_run_id"': []})
+                 '"query_usage"': []})
     got = k2site.read_facts(conn, rel)["products"]
     pf = got["fx-reference.rates"]
     assert pf["lastRun"] == {"runId": "r/9", "at": t[9], "ok": False, "failedTasks": "build", "lastOkAt": t[8]}
@@ -532,9 +539,8 @@ def test_the_inputs_the_newest_build_read_and_its_lineage_jobs(tmp_path: Path) -
              ("fx-reference.rates", "rates/2", "build", "audited", t[6], None, None),
              ("fx-reference.rates", "rates/1", "build", "started", t[1], json.dumps(old), None)]
     ol_task, ol_dbt = "0193a2b4-0000-7000-8000-000000000001", "0193a2b4-0000-7000-8000-000000000002"
-    conn = Conn({"$refs": [], "WITH runs AS": [("fx-reference.rates", "rates/2", t[6], True, "", t[6])], '"task" = \'build\'': build,
-                 "WITH newest AS": [], '"query_usage"': not_found(),
-                 '"openlineage_run_id"': [("fx-reference.rates", ol_task), ("fx-reference.rates", ol_dbt)],
+    conn = Conn({"$refs": [], "WITH runs AS": [("fx-reference.rates", "rates/2", t[6], True, "", t[6], [ol_task, ol_dbt])],
+                 '"task" = \'build\'': build, "WITH newest AS": [], '"query_usage"': not_found(),
                  '"run_event"': [(ol_task, None, "k2", "rates.build", "START", t[4]), (ol_task, None, "k2", "rates.build", "COMPLETE", t[7]),
                                  (ol_dbt, ol_task, "k2", "rates.build.dbt", "COMPLETE", t[6]),
                                  ("node-1", ol_dbt, "k2", "fx_reference_build.rates__base.daily.build.run", "COMPLETE", t[6])]})
@@ -544,15 +550,16 @@ def test_the_inputs_the_newest_build_read_and_its_lineage_jobs(tmp_path: Path) -
     assert pf["jobs"] == [{"namespace": "k2", "name": "rates.build", "runId": ol_task, "eventType": "COMPLETE", "eventTime": t[7]},
                           {"namespace": "k2", "name": "rates.build.dbt", "runId": ol_dbt, "eventType": "COMPLETE", "eventTime": t[6]}]
     assert pf["usage"] is None  # the usage view not built yet: no data, never a failed site
-    ol = next(params for sql, params in conn.calls if '"openlineage_run_id"' in sql)
     events = next(params for sql, params in conn.calls if '"run_event"' in sql)
-    assert ol == ["rates/2"] and sorted(events) == sorted([ol_task, ol_dbt] * 2)
+    assert sorted(events) == sorted([ol_task, ol_dbt] * 2)  # the lastRun's ids, read with its run
+    recs = next(sql for sql, _ in conn.calls if '"task" = \'build\'' in sql)
+    assert 'WHERE "event" = \'offset_gap\' OR "run_id" = newest_build' in recs  # the newest build's rows, not every build's
 
 
 def test_no_lineage_job_without_a_run_or_before_the_events_are_built(tmp_path: Path) -> None:
     rel = release(tmp_path, product(), product("reference-data.calendars"))
-    conn = Conn({"$refs": [], "WITH runs AS": [("fx-reference.rates", "rates/2", T, True, "", T)], '"task" = \'build\'': [],
-                 "WITH newest AS": [], '"query_usage"': [], '"openlineage_run_id"': [("fx-reference.rates", "u-1")], '"run_event"': not_found()})
+    conn = Conn({"$refs": [], "WITH runs AS": [("fx-reference.rates", "rates/2", T, True, "", T, ["u-1"])], '"task" = \'build\'': [],
+                 "WITH newest AS": [], '"query_usage"': [], '"run_event"': not_found()})
     got = k2site.read_facts(conn, rel)["products"]
     assert got["fx-reference.rates"]["jobs"] == [] and got["reference-data.calendars"]["jobs"] == []
     assert got["reference-data.calendars"]["inputsRead"] is None  # never built
@@ -575,10 +582,37 @@ def test_the_run_facts_file_is_i4s_shape_and_says_when_the_facts_were_not_read(t
         "schema": 1, "release": RELEASE_ID, "generatedAt": "2026-11-27T16:00:00.000000Z", "available": False, "products": {}}
 
 
-@pytest.mark.parametrize("error", [trino.exceptions.HttpError("503"), ConnectionRefusedError(), not_found("PERMISSION_DENIED")])
-def test_read_facts_unreachable_or_refused_is_unavailable(tmp_path: Path, error: Exception) -> None:
-    with pytest.raises(k2site.FactsUnavailable):
+@pytest.mark.parametrize("error", [trino.exceptions.HttpError("503"), ConnectionRefusedError(),
+                                   trino.exceptions.TrinoConnectionError("failed to execute: refused")])
+def test_read_facts_unreachable_is_unavailable(tmp_path: Path, error: Exception) -> None:
+    with pytest.raises(k2site.FactsUnavailable, match="^Trino did not answer"):
         k2site.read_facts(Conn({"$refs": error}), release(tmp_path, product()))
+
+
+def test_a_query_trino_stops_leaves_only_its_facts_unknown_and_names_the_error(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The live failure (2026-12-01): a run-record read ran past query_max_run_time. Trino answered
+    EXCEEDED_TIME_LIMIT; the page says so, and shows each fact the other queries read."""
+    rel = release(tmp_path, product(), product("reference-data.calendars"))
+    answers = {'"fx_reference"."rates__base"."daily$refs"': [(42,)],
+               '"reference_data"."calendars__base"."daily$refs"': not_found("PERMISSION_DENIED"),
+               'min("recorded_at")': [("fx-reference.rates", 42, T)], "WITH runs AS": TIMED_OUT,
+               "WITH newest AS": [("fx-reference.rates", "inv-1", T, "t0", "pass", 0)], '"query_usage"': []}
+    got = k2site.read_facts(Conn(answers), rel)
+    why = "a query failed in Trino (EXCEEDED_TIME_LIMIT)"
+    assert got["available"] is True
+    assert got["missing"] == {"publishes": "a query failed in Trino (PERMISSION_DENIED)", "runs": why, "jobs": why}
+    assert got["products"]["fx-reference.rates"]["tests"]["counts"] == {"pass": 1}
+    monkeypatch.setattr(k2site, "connect", lambda: Conn(answers))
+    assert k2site.main(["--release", str(rel), "--out", str(tmp_path / "a")]) == 0
+    assert f"facts read but jobs: {why}; publishes:" in capsys.readouterr().out
+    assert k2site.main(["--release", str(rel), "--out", str(tmp_path / "b"), "--strict"]) == 1
+    words = Page((tmp_path / "a/current/fx-reference/rates/index.html").read_text()).words
+    assert "Some run-time facts unavailable at 2026" in words and f"runs: {why}" in words and "did not answer" not in words
+    assert f"Last run unknown: {why}" in words and f"Freshness unknown: {why}" in words
+    assert "tests passing 1 pass" in words  # the tests were read: shown
+    assert f"Not read: {why} (see Run-time status)." in words  # the last runs, under Quality
+    assert json.loads((tmp_path / "a/current/run-facts.json").read_text())["available"] is False
 
 
 def test_a_name_that_is_not_the_catalogs_grammar_is_never_sent() -> None:
