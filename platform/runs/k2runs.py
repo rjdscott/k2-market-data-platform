@@ -74,13 +74,15 @@ def record(conn: Any, **row: Any) -> None:
     for c in ("started_at", "recorded_at"):
         row[c] = _utc(row[c])
     params = [row[c] for c in COLUMNS]
+    import trino  # as connect(): its client wraps every transport failure (requests') in TrinoConnectionError
+
     for attempt in (1, 2):  # one bounded retry, on a connection error only
         try:
             cur = conn.cursor()
             cur.execute(INSERT, params)
             cur.fetchall()  # the trino client runs the statement as the result is drawn
             return
-        except (ConnectionError, TimeoutError) as e:
+        except trino.exceptions.TrinoConnectionError as e:
             if attempt == 2:
                 raise RunRecordError(f"writing {row['run_id']}: {type(e).__name__}") from None
 
