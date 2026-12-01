@@ -6,13 +6,16 @@
 
 The target the platform is being rebuilt toward is in [chapter 20](20-target-data-product-platform.md); this chapter describes what runs today.
 
-**Retired, 2026-11-26.** The v3 lake ingest is retired ([ADR-056](../adr/ADR-056-unified-data-product-platform.md),
-phase 000 of the [platform plan](../plans/2026-11-26-unified-product-platform/README.md)): its DAGs, its raw,
-bronze, silver, gold and audit tables and the dbt marts read from them were backed up and dropped, and its code,
-tests, notebooks and chapters 08 and 09 are archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/).
-Today the captures publish to Redpanda and nothing consumes the topics: no live crypto data lands in the lake until
-phase 004, and ClickHouse is paused ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)).
-The diagram below is the running system; steps 4 to 8 of the data path are the retired path, kept as its record.
+**What runs.** The live release is `v3.0.0-beta.2`: 15 data products in six domains, one Airflow DAG each,
+compiled from their contracts into a sealed release ([chapter 21](21-releases-and-deploy.md)). Since phase 004
+(2026-11-29) Kraken's trades land from Redpanda every five minutes and build into a security master, canonical
+trades and candles ([chapter 23](23-crypto-as-products.md)); readers query by SQL through Trino and by REST through
+k2-api, and find products on the catalog site ([chapter 22](22-access-and-identity.md)). ClickHouse is paused
+([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)). The diagram and the data path below
+are that system. History: the v3 lake ingest, one Spark job that read every topic into a raw, bronze, silver and
+gold lake, retired on 2026-11-26 with its DAGs, tables, marts and notebooks
+([ADR-056](../adr/ADR-056-unified-data-product-platform.md)); its code and chapters 08 and 09 are archived in
+[`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/).
 
 ## Problem
 
@@ -38,82 +41,87 @@ Versions are the image tags in [`docker-compose.yml`](../../docker-compose.yml);
 
 ```mermaid
 flowchart TB
-    subgraph EX["Exchanges · public WebSocket"]
-        BIN["Binance · 12 pairs"]
-        KRK["Kraken · 11 pairs"]
-        CBS["Coinbase · 11 pairs"]
+    VEN["Binance · Kraken · Coinbase<br/>public WebSocket"]
+    PUB["Publishers over HTTPS<br/>ECB · Kraken AssetPairs · World Bank · SIX"]
+    CAP["Capture · Rust k2-capture<br/>one container per venue"]
+    RP[("Redpanda v25.3.4 + schema registry<br/>11 topics: 9 market, 2 governance")]
+    subgraph RUN["Airflow 3 · one DAG per product · 15 in v3.0.0-beta.2"]
+        CON["Connectors: kafka · public-api · https-file<br/>fetch one-shot on k2-egress, Spark load"]
+        BR["Spark 3.5.9: landing, then bronze<br/>audited, then published"]
+        DBT["dbt-runner one-shot: silver, gold<br/>tested, rolled back on failure"]
     end
-    subgraph CAP["Capture · Rust k2-capture, one container per venue"]
-        FHB["capture-binance"]
-        FHK["capture-kraken"]
-        FHC["capture-coinbase"]
-    end
-    RP[("Redpanda v25.3.4 + schema registry<br/>9 topics · 12 partitions each · Avro")]
-    subgraph BATCH["Airflow 3 → Spark 3.5.9 / Iceberg 1.8.1"]
-        ING["v3 ingest, maintenance, dbt marts: retired<br/>no product DAG until the plan adds one"]
-    end
-    ICE[("Iceberg lake · Lakekeeper v0.13.9 + MinIO<br/>no live crypto data until phase 004")]
+    ICE[("Iceberg 1.8.1 · Lakekeeper v0.13.9 + MinIO<br/>warehouse k2 + one per domain")]
+    TR["Trino 484 · HTTPS, password logins<br/>reader views over the tested tag"]
+    API["k2-api · REST, catalog site, dbt docs<br/>127.0.0.1:8095"]
+    RD["Readers"]
     CH["ClickHouse 24.3 LTS · gold<br/>paused behind profile hot-gold · ADR-057"]
-    TR["Trino 484 · SQL over the lake, read-only<br/>one warehouse per domain"]
     subgraph OBS["Observability"]
-        PR["Prometheus v3.2 · rules as code"]
+        PR["Prometheus v3.2<br/>static rules + per-product rules"]
         GR["Grafana 11.5 · dashboards"]
     end
 
-    BIN --> FHB
-    KRK --> FHK
-    CBS --> FHC
-    FHB & FHK & FHC -->|"raw · trades · book"| RP
-    RP -.->|"trades + book, paused"| CH
-    RP -.->|"retired"| ING
-    ICE --> TR
-    CAP -.-> PR --> GR
+    VEN --> CAP -->|"raw · trades · book"| RP
+    RP -->|"raw.kraken, governance topics"| CON
+    PUB --> CON --> BR -->|"landing, bronze"| ICE
+    DBT -->|"SQL as the product's builder"| TR
+    TR <-->|"reads tested tags, writes build catalogs"| ICE
+    TR -->|"SQL as the caller"| API
+    TR -->|"SQL"| RD
+    API -->|"REST, catalog pages"| RD
+    RP -.->|"paused"| CH
+    CAP & RUN -.-> PR --> GR
 
     classDef ex fill:#e5e7eb,stroke:#4b5563,color:#1f2937
     classDef rs fill:#c7d2fe,stroke:#4338ca,color:#1f2937
     classDef rp fill:#fde68a,stroke:#b45309,color:#1f2937
-    classDef ch fill:#bbf7d0,stroke:#15803d,color:#1f2937
+    classDef ch fill:#f4f4f4,stroke:#777777,stroke-dasharray: 5 5,color:#1f2937
     classDef sp fill:#fed7aa,stroke:#c2410c,color:#1f2937
     classDef lk fill:#bae6fd,stroke:#0369a1,color:#1f2937
     classDef ob fill:#e9d5ff,stroke:#7e22ce,color:#1f2937
-    class BIN,KRK,CBS ex
-    class FHB,FHK,FHC rs
+    class VEN,PUB,RD ex
+    class CAP rs
     class RP rp
     class CH ch
-    class ING sp
-    class ICE,TR lk
+    class CON,BR,DBT sp
+    class ICE,TR,API lk
     class PR,GR ob
 ```
 
-Trino ([ADR-035](../adr/ADR-035-trino-and-dbt-for-marts.md)) reads the lake through a catalog
-that is read-only at the connector, and writes only dbt marts, each in its data domain's own
-Lakekeeper warehouse, generated from `contracts/domains.yaml`
+A product with a connector lands its source verbatim, a Kafka product's as a table in warehouse `k2`
+and a file or API product's as objects in bucket `k2-landing`, and stages bronze in `k2` from that
+landing, audited before it publishes; dbt builds its silver and gold through Trino in its data
+domain's own Lakekeeper warehouse, generated from `contracts/domains.yaml`
 ([ADR-044](../adr/ADR-044-producer-lake-and-domain-mart-warehouses.md),
-[chapter 19](19-lakehouse-and-domain-warehouses.md)). A mart is a table built for consumers
-from lake tables; the marts that ran were retired with the ingest, and the warehouses wait for
-the target's products. Airflow 3 is the one scheduler ([ADR-034](../adr/ADR-034-airflow-3-replaces-prefect.md));
-the Spark ingest and maintenance DAGs and the hourly dbt marts DAG it started are archived with
-the ingest. The scheduler it replaced is archived in [`legacy/prefect/`](../../legacy/prefect/README.md).
+[chapter 19](19-lakehouse-and-domain-warehouses.md)). Trino ([ADR-035](../adr/ADR-035-trino-and-dbt-for-marts.md))
+reads `k2` through a catalog that is read-only at the connector and writes only through each domain's
+build catalog; readers see a dbt output only through a view over its tested tag
+([ADR-061](../adr/ADR-061-readers-see-dbt-outputs-through-a-view-over-the-tested-tag.md)). Airflow 3 is the
+one scheduler ([ADR-034](../adr/ADR-034-airflow-3-replaces-prefect.md)), one DAG per product of the deployed
+release ([`docker/airflow/dags/factory.py`](../../docker/airflow/dags/factory.py)); the DAGs of the retired
+ingest are archived with it, and the scheduler Airflow replaced is archived in [`legacy/prefect/`](../../legacy/prefect/README.md).
 
 Three invariants hold the shape together:
 
-1. **The lake is the record; everything else is derived.** Until the retirement, ClickHouse, the
-   notebooks and every product table could be dropped and rebuilt from the lake's raw table
-   ([ADR-018](../adr/ADR-018-v3-lake-first-rust-capture.md)); the target keeps the rule with a
-   verbatim landing per product ([chapter 20](20-target-data-product-platform.md)).
+1. **The lake is the record; everything else is derived.** A product with a connector lands its source
+   verbatim first; a Kafka product's bronze is restaged from that landing, never expired, and every dbt
+   output is built again from its inputs (`make rebuild`, [rebuild-a-product.md](../runbooks/rebuild-a-product.md);
+   a file product's bronze not yet). Until the retirement the lake's raw table held that role for every
+   venue ([ADR-018](../adr/ADR-018-v3-lake-first-rust-capture.md)).
 2. **One wire format.** Avro with the registry, `int64` at 1e-8, `recv_ts_ns` in the body
-   ([ADR-020](../adr/ADR-020-avro-fixed-point-contracts.md)). Nothing parses JSON downstream of capture.
-3. **Correctness is measured, not asserted.** Sequence and checksum counters at capture and chaos
-   scripts with timed recovery run today. The per-layer audits in the lake, the check of every ingest
-   batch and the OHLCV parity at a pinned snapshot retired with the ingest; the parity and lake-verify
-   gates print a SKIP naming phase 004.
+   ([ADR-020](../adr/ADR-020-avro-fixed-point-contracts.md)). Downstream of capture, a venue's JSON is
+   parsed only from a frame already landed verbatim, by the product that landed it (`kraken-trades`'
+   silver, [chapter 23](23-crypto-as-products.md)).
+3. **Correctness is measured, not asserted.** Sequence and checksum counters at capture, an audit of every
+   bronze batch before it publishes, dbt tests that roll a failed build back, `make product-verify` and
+   `make parity-ohlcv` on the live products, and chaos scripts with timed recovery run today
+   ([chapter 16](16-failure-modes.md)). The nightly per-layer audits of the retired lake went with it, and
+   `make lake-verify` prints a SKIP naming phase 004.
 
 ## The data path
 
-One trade, from the venue's socket to a row in lake gold and a candle in the marts. Steps 1 to 3 and 9
-run today; steps 4 to 8 are the path as it ran until the retirement above, and are kept as its record
-(the stage code is in `legacy/v3-lake-ingest/`). ClickHouse, step 7, is paused while the platform is
-built ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)).
+One Kraken trade, from the venue's socket to a candle a reader can query. Until 2026-11-26 one Spark job
+did steps 4 to 6 for every venue at once, raw to gold, and an hourly dbt DAG built the marts; that path is
+archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/).
 
 1. **The frame arrives.** `k2-capture` holds one WebSocket per venue carrying trades and L2 book
    together, and stamps `recv_ts_ns` as the first statement after the frame leaves the socket, before
@@ -125,30 +133,35 @@ built ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build
 3. **Three records leave capture,** Avro against the registry, keyed by canonical symbol: the frame
    verbatim to `raw.<venue>`, the trade to `trades.<venue>` as fixed-point `int64` at 1e-8, the
    symbol's top-20 book at the next 1 Hz tick to `book.<venue>` ([wire-contracts.md](07-wire-contracts.md)).
-4. **Every 5 minutes the lake read by offset range (retired),** from the offsets in the last ingest
-   snapshot's summary to the broker's latest, appending each record verbatim to the raw table with the
-   consumed offsets in the same commit, so a killed run resumed rather than duplicated. It then checked
-   the batch it committed against the offset range it read, and recorded a mismatch without
-   undoing the commit ([lake-ingest.md](08-lake-ingest.md),
-   [ADR-047](../adr/ADR-047-ingest-batch-audit-after-publish.md)).
-5. **Bronze decoded it per venue** into the venue's own field names with lineage to the raw row;
-   **silver** typed and flagged it (UTC, canonical symbol, `venue_replay` / `seq_gap` /
-   `precision_loss` / `checksum_ok`), keeping every delivery ([lake-layers.md](09-lake-layers.md)).
-6. **Gold made it one trade:** first delivery per `(exchange, canonical_symbol, trade_id)` won;
-   OHLCV buckets were `MERGE`d under the total order `(exchange_ts, recv_ts_ns, trade_seq)`, so a
-   late delivery re-opened its candle ([lake-layers.md](09-lake-layers.md)).
-7. **ClickHouse served it within seconds, until the pause** ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)) (Kafka engine flush every 5 s) ([clickhouse-gold.md](10-clickhouse-gold.md)): the trade
-   reached ClickHouse's own `gold.trades` from the topic as a `ReplacingMergeTree` row, earliest delivery
-   winning, and `ohlcv_live(bucket)` computes the candle on read over `FINAL`. Lake history arrived by
-   `iceberg()`.
-8. **Every hour it reached the marts (retired).** Airflow's hourly dbt DAG ran dbt through Trino as each
-   domain's writer: the market-analytics candles mart recomputed the candle from the lake's gold trades,
-   and every dbt test's result landed in that domain's `dq` namespace, read beside the lake's own checks
-   through the governance quality-results mart ([chapter 19](19-lakehouse-and-domain-warehouses.md)).
-9. **What still runs is measured.** Capture and Airflow metrics feed the Prometheus rules as code in
-   `docker/prometheus/rules/`, every one carrying a runbook annotation, and the chaos scripts in
-   `scripts/chaos/` fire the ones that can be induced on a single host ([observability.md](11-observability.md)).
-   The lake gauges, the lake alerts and the lake chaos scripts retired with the ingest.
+4. **Every 5 minutes `kraken-trades` lands it.** Its `load`, in the Spark container, plans the next offset
+   range per partition of `market.crypto.v3.raw.kraken` from its landing's newest connector snapshot and
+   commits every record of it, byte for byte, with the end offsets in the same commit, made `main` only if
+   `main` is unmoved, so a killed run resumes rather than duplicates
+   ([ADR-063](../adr/ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md)).
+5. **Bronze is staged and audited before anyone reads it.** The same task stages bronze from the landing
+   by offset and keeps the trade frames; `audit` checks accounting, parses and unique keys on an `audit`
+   branch, and `publish` moves `main`. A batch that fails blocks bronze while the landing keeps committing
+   ([kafka-batch-blocked.md](../runbooks/kafka-batch-blocked.md)).
+6. **dbt makes it a trade, then a candle,** each product in its own DAG, through the wrapper in a
+   dbt-runner one-shot as that product's builder
+   ([ADR-062](../adr/ADR-062-dbt-builds-silver-and-gold-per-product-through-one-wrapper.md)): silver types
+   each frame's trades, one row per trade and delivery, and resolves the symbol through the security master's
+   `venue_symbol` valid at the trade's time; `canonical-trades` unions the venue ports, Kraken the only one;
+   `candles` recomputes each touched bucket at 1m, 5m, 1h and 1d. Each build reads its input's tested
+   snapshot, and a build whose tests fail is rolled back.
+7. **ClickHouse is paused** ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)).
+   Until the pause its Kafka engines read the trade and book topics into its own `gold.trades` within
+   seconds, earliest delivery winning, with candles computed on read ([clickhouse-gold.md](10-clickhouse-gold.md));
+   nothing feeds it today.
+8. **A reader gets the tested snapshot.** Trino serves each output through a view over its `audited` tag,
+   by SQL and through k2-api's REST, each request run as its caller under the release's compiled
+   default-deny rules ([chapter 22](22-access-and-identity.md)). No reader holds a grant on a
+   Kraken-derived product until Kraken's terms of reuse are recorded ([chapter 23](23-crypto-as-products.md)).
+9. **What runs is measured.** Capture and Airflow metrics feed the rules as code in
+   `docker/prometheus/rules/` and the three alerts per product DAG each release compiles
+   (`ProductRunFailed`, `ProductStale`, `ProductRunSlow`), every one carrying a runbook annotation; the chaos
+   scripts in `scripts/chaos/` induce the capture faults on the live stack and the product faults, bar a deploy
+   mid-run, on throwaway lakes ([observability.md](11-observability.md), [failure-modes.md](16-failure-modes.md)).
 
 Research read the lake, not the database: the `notebooks/` uv project, where DuckDB queried the
 Parquet under MinIO directly over gold for research and silver for forensics, is archived in
@@ -168,6 +181,8 @@ Parquet under MinIO directly over gold for research and silver for forensics, is
 | [034](../adr/ADR-034-airflow-3-replaces-prefect.md) | Airflow 3 becomes the scheduler | One scheduler for the Spark jobs and the dbt marts; the one before it archived in [`legacy/prefect/`](../../legacy/prefect/README.md) |
 | [035](../adr/ADR-035-trino-and-dbt-for-marts.md) | Trino serves SQL; dbt on Trino builds the marts; Spark keeps every job that writes the lake | Consumer marts need a shared engine outside the ingest's container |
 | [044](../adr/ADR-044-producer-lake-and-domain-mart-warehouses.md) | One producer lake, read-only to Trino; one mart warehouse and writer per domain | The lake can lose data for good, a mart can always be rebuilt, and every product has an owner |
+| [056](../adr/ADR-056-unified-data-product-platform.md) | One data product platform: a product defined once in its contracts, one DAG, connector, landing and namespace each | The v3 ingest ran every venue and layer in one job, so one fault stopped them all and a new source meant new pipeline code |
+| [063](../adr/ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md) | A Kafka product lands its topic verbatim with its offsets, then stages bronze by offset, audited before publish | ADR-022's exactly-once per product, with bronze rebuildable from the landing |
 
 ## Resource footprint
 
@@ -178,12 +193,14 @@ The long-running services, the one-shot init containers and their limits are wha
 
 ## Not built
 
-No HTTP query API (SQL is served by Trino); no replication or failover; no paging, alerts go to one Slack channel; no load test above 1×. Designed
-and deferred: pcap sidecar with kernel timestamps
+No replication or failover; no paging, alerts go to one Slack channel; no load test above 1×. One venue in
+the lake: Binance and Coinbase are captured to Redpanda and read by no product. No reader grant on a
+Kraken-derived product until Kraken's terms of reuse are recorded ([chapter 23](23-crypto-as-products.md)).
+Designed and deferred: pcap sidecar with kernel timestamps
 ([ADR-026](../adr/ADR-026-four-layer-lake-and-gold-served-from-clickhouse.md), `raw.pcap`,
-deferred) and a cross-venue security
-master ([data-strategy.md](12-data-strategy.md)). The cloud mapping in
-[scale-out-path.md](17-scale-out-path.md) is designed, not exercised.
+deferred); the other venues in the security master and `canonical-trades`, every timeframe and the event
+bars ([plan to release, widen crypto](../plans/2026-11-26-unified-product-platform-to-release/001-widen-crypto.md)).
+The cloud mapping in [scale-out-path.md](17-scale-out-path.md) is designed, not exercised.
 
 ## Key points
 
@@ -191,7 +208,7 @@ master ([data-strategy.md](12-data-strategy.md)). The cloud mapping in
   can be dropped and recomputed, and none can quietly become authoritative.
 - A trade is written verbatim before it is understood, then understood in steps, each layer derived
   only from the one above it and rebuildable on demand: the retired ingest did it for every venue in
-  one job, and the target does it per product.
+  one job, and since phase 004 each product does it for itself.
 - Position and data commit in one snapshot, so exactly-once is a property of the storage format, not
   of a checkpoint store somebody has to operate. ClickHouse buys freshness, not truth.
 
@@ -199,6 +216,9 @@ master ([data-strategy.md](12-data-strategy.md)). The cloud mapping in
 
 | Page | What it holds |
 |---|---|
+| [21-releases-and-deploy.md](21-releases-and-deploy.md) | how contracts become a sealed release, deployed by pointer and rolled back |
+| [22-access-and-identity.md](22-access-and-identity.md) | logins, default-deny rules, reader views, storage keys, k2-api and the catalog site |
+| [23-crypto-as-products.md](23-crypto-as-products.md) | the Kraken chain as products: tables, schedules, engines and keys, states, holds |
 | [12-data-strategy.md](12-data-strategy.md) | why four layers, what ClickHouse holds and for how long, retention vs disk |
 | [13-schema-design.md](13-schema-design.md) | every column in every layer and the wire contracts |
 | [14-partitioning-strategy.md](14-partitioning-strategy.md) | partition specs, sort orders, file sizes, ClickHouse keys |

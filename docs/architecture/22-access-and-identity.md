@@ -309,9 +309,15 @@ is HTML-escaped and only an `https:` or site-relative link is written. The **dbt
 docs` without opening a connection, so it shows each model's SQL, tests and lineage but not its
 compiled SQL or the warehouse's column types.
 
-Both are written by deploy's `site` step after each deploy and rollback, and daily by `make
-site-install`'s timer, into the `k2-site` volume: a new tree, then a `current` link renamed onto it, so a
-reader sees the old site or the new one. `k2-api` serves them at `/catalog/` and `/dbt-docs/`, resolving
+Both are written by deploy's `site` step after each deploy and rollback, by `make site`, and daily at
+05:15 UTC by the systemd user timer `make site-install` installs, once per host, into the `k2-site` volume: a new tree, then a `current` link renamed onto it, so a
+reader sees the old site or the new one. Deploy installs no timer, so a host where `make site-install` has not
+run regenerates the site only at a deploy, a rollback or `make site`. The run-time facts are read once, at
+generation. When Trino does not answer then, the site is still written: each page's run-time status is the one line
+`Run-time facts unavailable at <time>: Trino did not answer (...)`, with no state, last run or freshness, and
+every product's tests and newest publish read `unknown`, until the next generation that reaches Trino. Deploy's step runs the generator without `--strict`, so such a site never fails
+or rolls back a deploy; `make site` runs it with `--strict` and exits non-zero
+([`k2site.py`](../../platform/catalog-site/k2site.py), [`scripts/deploy.py`](../../scripts/deploy.py)). `k2-api` serves them at `/catalog/` and `/dbt-docs/`, resolving
 `current` at each request and serving only files inside it, with `no-cache`, `nosniff` and a content
 security policy per site (the catalog's `default-src 'none'; script-src 'self'; style-src
 'unsafe-inline'`); before the first generation the answer is 503. `scripts/verify/catalog-site.sh`

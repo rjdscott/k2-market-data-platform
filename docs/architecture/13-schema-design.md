@@ -4,7 +4,7 @@
 > **Read this if** anyone writing a query or a schema change.
 > **Before this** chapter 07, 09.
 
-**Retired, 2026-11-26.** The v3 lake layers this chapter documents column by column (raw, bronze, silver, gold, audit) and the dbt marts read from them are retired: the ingest that wrote them was archived to [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/) with its DDL and code, and the tables were backed up and dropped ([ADR-056](../adr/ADR-056-unified-data-product-platform.md), phase 000 of the [platform plan](../plans/2026-11-26-unified-product-platform/README.md)). No live crypto data lands in the lake until phase 004, where a table's schema lives in its product's contract ([chapter 20](20-target-data-product-platform.md)). The wire contract is unchanged and still runs; ClickHouse `gold` is paused ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)). The lake sections below are kept as the record of the retired tables.
+**Retired, 2026-11-26.** The v3 lake layers this chapter documents column by column (raw, bronze, silver, gold, audit) and the dbt marts read from them are retired: the ingest that wrote them was archived to [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/) with its DDL and code, and the tables were backed up and dropped ([ADR-056](../adr/ADR-056-unified-data-product-platform.md), phase 000 of the [platform plan](../plans/2026-11-26-unified-product-platform/README.md)). Since phase 004 (2026-11-29) live Kraken data lands in the lake again as products, each table's schema in its product's contract ([chapter 23](23-crypto-as-products.md), [chapter 18](18-data-mesh.md)). The wire contract is unchanged and still runs; ClickHouse `gold` is paused ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)). The lake sections below are kept as the record of the retired tables.
 
 Two contracts live here at once. **v3** is the wire format going forward, three Avro records under `com.k2.market.v3`, described below, and the Iceberg lake they landed in until the v3 lake ingest retired. **v2** (`NormalizedTrade` and the ClickHouse `k2` medallion) was dropped on 2026-08-27; its DDL is archived in [`legacy/v2-clickhouse/`](../../legacy/v2-clickhouse/README.md). Nothing runs against it.
 
@@ -88,7 +88,8 @@ schema evolution is add-nullable-only at every layer, with the raw table frozen.
 **The security master, landed 2026-08-29, retired 2026-11-26.** [`scd2.py`](../../legacy/v3-lake-ingest/lake/scd2.py)
 and `gold.py`'s `load_dims()` (both archived): the dimensions `dim_instrument` and `dim_venue` were
 Kimball type-2 ([ADR-030](../adr/ADR-030-scd2-security-master.md)), one row per validity interval;
-phase 004 builds the security master again as a product, on the same conventions.
+phase 004 built the security master again as the `security-master` product, type-2 on the same
+conventions ([chapter 23](23-crypto-as-products.md)).
 
 | Column group | Columns | Contract |
 |---|---|---|

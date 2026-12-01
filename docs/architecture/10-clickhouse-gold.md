@@ -13,10 +13,12 @@ platform, rebuilt from that platform's lake.
 
 **Retired, 2026-11-26.** The lake gold this chapter reloads from was dropped with the v3 lake ingest,
 retired by [ADR-056](../adr/ADR-056-unified-data-product-platform.md) and archived in
-[`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/) with its rebuild-from-lake runbook. Until the
-target's gold exists ([chapter 20](20-target-data-product-platform.md)), a resume of this tier has only the
-topics, within the 7 days its consumer offsets are kept (ADR-057), and `make parity-ohlcv` prints a SKIP
-naming phase 004. The `gold.*` names below are ClickHouse's own tables, kept in its volume and DDL.
+[`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/) with its rebuild-from-lake runbook. Since phase 004
+the lake holds a crypto gold again, `canonical-trades` and `candles` for Kraken
+([chapter 23](23-crypto-as-products.md)), but nothing reloads this tier from it, so a resume has only the
+topics, within the 7 days its consumer offsets are kept (ADR-057). `make parity-ohlcv` returned in phase 004
+with no ClickHouse leg: it compares the `candles` product with DuckDB's recomputation
+([`mk/parity.mk`](../../mk/parity.mk)). The `gold.*` names below are ClickHouse's own tables, kept in its volume and DDL.
 
 ## Problem
 
@@ -117,9 +119,9 @@ flowchart TB
 |---|---|
 | Schema is a tested contract | `make test-clickhouse` (CI `clickhouse` job): 10 assertions incl. the two-block OHLCV regression |
 | Idempotent ingestion | `ReplacingMergeTree` keys on the logical trade; `FINAL` count == distinct count asserted |
-| Deterministic aggregates | total order in `ohlcv_live`; three-way parity `make parity-ohlcv` at a pinned snapshot, 0 differ until the lake gold it read retired; it now prints a SKIP naming phase 004 |
+| Deterministic aggregates | total order in `ohlcv_live`; three-way parity `make parity-ohlcv` at a pinned snapshot, 0 differ until the lake gold it read retired; since phase 004 the target compares the lake's `candles` with DuckDB alone, no ClickHouse leg |
 | Poison records isolated | `kafka_handle_error_mode='stream'` → `feed_errors`; until the pause, `ClickHouseKafkaMessagesFailed` and chaos `clickhouse-corrupt-record.sh` (4 s), both removed with it (ADR-057) |
-| Least privilege | `quant` readonly profile in `users.xml`; the notebooks and `make parity-ohlcv` used it until they retired with the lake ingest (archived) |
+| Least privilege | `quant` readonly profile in `users.xml`; the notebooks and the three-way `make parity-ohlcv` used it until they retired with the lake ingest (archived) |
 | Memory bounded below the container | `config.xml` server cap 6.5 GiB under an 8 GiB limit |
 | Rebuildable, timed | the rebuild-from-lake runbook, archived in `legacy/v3-lake-ingest/` with the lake gold it read, holds the command and the measured time |
 | Feed liveness alerted | until the pause, which removed both alerts and the script (ADR-057): `ClickHouseGoldFeedStale` (topics moving, tables not); `clickhouse-stop.sh`: `ClickHouseDown` at 160 s under a 150 s stop, healthy 7 s after restart |

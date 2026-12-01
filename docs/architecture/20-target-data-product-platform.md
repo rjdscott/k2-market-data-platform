@@ -2,9 +2,10 @@
 
 > **This chapter is the TARGET, not what runs today.** It describes the platform the owner decided on
 > 2026-11-26 UTC, recorded in ADR-056 ([`ADR-056-unified-data-product-platform.md`](../adr/ADR-056-unified-data-product-platform.md)). Chapters
-> 04 to 19, 21 and 22 describe the system that runs today, and they stay true to it. Each phase of the plan moves
-> one piece from this chapter into those chapters, in the same pull request that makes the piece real.
-> Where this chapter and chapters 04 to 22 disagree, those chapters say what runs and this one says
+> 21 to 26 describe what runs today, product by product, and chapters 04 to 19 the platform under them, each
+> saying in a dated note where it is the record of the retired v3 lake; they stay true to what runs. Each phase
+> of the plan moves one piece from this chapter into those chapters, in the same pull request that makes the
+> piece real. Where this chapter and chapters 04 to 26 disagree, those chapters say what runs and this one says
 > where it is going.
 
 > **You will learn** what the platform is being rebuilt into, the rules it is built by, the twelve
@@ -270,7 +271,8 @@ A product is one directory, `contracts/<domain>/<product>/`: `product.odps.yaml`
 `models/*.sql` with unit tests, `grants.yaml`. `k2gen check` enforces both standards and the platform's rules
 (references resolve, no output policy weaker than an input's, a dropped column is a major version, every column
 described, every policy covered by an expectation) as pure functions of the documents, so the registry runs them
-unchanged. Generated files, committed today ([chapter 18](18-data-mesh.md)), exist only inside a release.
+unchanged. Generated files, committed beside the contracts until 2026-11-27 ([chapter 18](18-data-mesh.md)),
+exist only inside a release.
 
 ### 4.4 What runs for one product
 
@@ -571,7 +573,7 @@ rules and images but never data, and secrets are named by environment variable, 
 backup set, generated from the contracts; other tables are rebuilt from their landings. The first restore drill ends
 the Kraken phase.
 
-### 4.10 Today beside the target
+### 4.10 Before phase 001, beside the target
 
 ```mermaid
 flowchart TB
@@ -580,7 +582,7 @@ flowchart TB
   classDef store fill:#ffffff,stroke:#333333,color:#000
   classDef paused fill:#f4f4f4,stroke:#777777,stroke-dasharray: 5 5,color:#000
   TOP["Redpanda raw topics, one per venue"]:::ext
-  subgraph TODAY["Today, chapters 04 to 19"]
+  subgraph TODAY["Before phase 001, as phase 000 left it"]
     T1["Ingest: the v3 lake ingest, every venue and layer in one job, retired"]:::paused
     T2[("Storage: one raw archive, per-layer namespaces, a mart warehouse per domain")]:::store
     T3["Transform: dbt marts from gold into the domain warehouses, retired"]:::paused
@@ -602,12 +604,13 @@ flowchart TB
   G2 -->|"tested rows"| G4
 ```
 
-**Reading guide, section 4.10.** Two boxes, the same five rows. **Today**, the dashed rows are what the first phase
-stood down: the v3 lake ingest, retired, read every **topic** and wrote every layer into **storage**, the raw archive
+**Reading guide, section 4.10.** Two boxes, the same five rows. **Before phase 001**, the dashed rows are what the
+first phase stood down: the v3 lake ingest, retired, read every **topic** and wrote every layer into **storage**, the raw archive
 first, so one fault stopped every venue ([chapter 08](08-lake-ingest.md)); **dbt marts**, retired with it, read gold and
 wrote the domain warehouses; **ClickHouse**, paused, served from the topics ([chapter 10](10-clickhouse-gold.md)).
-Consumers query **Trino** through domain catalogs where any user can run a table procedure and any user name is
-believed ([chapter 19](19-lakehouse-and-domain-warehouses.md)). In the **target**, each product's **DAG** reads its own topic into **its own namespace**;
+Consumers queried **Trino** through domain catalogs where any user could run a table procedure and any user name was
+believed ([chapter 19](19-lakehouse-and-domain-warehouses.md)). Phases 001 to 007 have built most of the target since;
+section 6.1 says how much. In the **target**, each product's **DAG** reads its own topic into **its own namespace**;
 **dbt-core** builds silver, gold and marts from inputs at their markers, tests them and rolls back a failure;
 consumers start at the **catalog site** and read tested rows through read-only catalogs or REST, logged in by password
 over TLS; **ClickHouse** is paused, so no arrow reaches it. No arrow joins the boxes: the target is built fresh,
@@ -696,9 +699,10 @@ lands like any product. The **catalog site and k2-api** serve the release and th
 Trino, to **people, services and, later, AI agents**, each under its own identity.
 
 Eight kinds of metadata each get a capture point, a format and a home: descriptive, structural, provenance and terms
-(licence, redistribution, attribution), operational, quality, lineage, access and usage, lifecycle. Today's repository
-keeps descriptions, contracts, offsets, test results, audits and the dbt manifest; the rest arrive in the spine,
-Kraken and catalog phases (the architecture copy has the table). Every custom field sits in a standard's extension
+(licence, redistribution, attribution), operational, quality, lineage, access and usage, lifecycle. The repository
+of 2026-11-26 kept descriptions, contracts, offsets, test results, audits and the dbt manifest; the spine, Kraken
+and catalog phases added run records, lineage, usage and lifecycle checks (the architecture copy has the table; what runs is
+[chapter 26](26-metadata-usage-and-lineage.md)). Every custom field sits in a standard's extension
 point.
 
 | Concern | Standard, version | Steward | Where K2 uses it |
@@ -756,39 +760,44 @@ landings are kept (needed by the Kraken phase).
 
 ### 6.1 By layer
 
-| Layer | Today, as chapters 04 to 19, 21 and 22 describe it | Target, in this chapter | Moves in phase |
+Today is the live release `v3.0.0-beta.2`, after phases 000 to 007 of the plan to the demo tag. **Matches** in the
+last column means the row is the target's for what has been built so far.
+
+| Layer | Today, as chapters 04 to 26 describe it | Target, in this chapter | Moves in phase |
 |---|---|---|---|
-| Sources and landing | files over HTTPS only (`https-file`): a connector and a verbatim landing per product ([21](21-releases-and-deploy.md)); no Kafka source since the old ingest retired in the first phase | a connector and a verbatim landing per product, five kinds (4.4) | files in the run spine; Kafka and public API in the Kraken phase; FTP, SFTP, S3 in remaining connector kinds |
-| Layers and storage | bronze by its connector, silver and gold as dbt models, a namespace per product, for the file products ([21](21-releases-and-deploy.md)); no crypto product yet | bronze by its connector, silver and gold as dbt models, only the layers that add a guarantee; a namespace per product (4.1, 4.4) | run spine; Kraken phase; widen crypto |
-| Marts and tested reads | built per product through the dbt wrapper, rolled back on failure, every reader at the marker ([22](22-access-and-identity.md), [ADR-062](../adr/ADR-062-dbt-builds-silver-and-gold-per-product-through-one-wrapper.md)) | merged, tested, rolled back on failure; every reader at the marker (4.4) | run spine |
-| Security master | a hand-kept file, `config/instruments.yaml`, as type-2 dimensions, no asset level ([12](12-data-strategy.md)) | two levels from venue reference APIs, exceptions list, held rows (4.7) | Kraken phase; widen crypto |
-| Catalog | each product's catalog JSON in its release, the catalog site's first version and k2-api's metadata routes, Lakekeeper ([22](22-access-and-identity.md)) | catalog site, k2-api metadata routes, Lakekeeper, governance records (4.1) | first version in serving and teaching; complete in the catalog phase |
-| SQL serving and identity | a read-only reader catalog and a build catalog per domain, passwords over TLS ([22](22-access-and-identity.md)) | read-only reader catalogs, a writer per product, passwords over TLS (4.6) | release and rules spine |
-| REST | k2-api's metadata routes and one data route, the same answer as SQL; no cursor or `as_of` ([22](22-access-and-identity.md)) | k2-api data routes, the same answer as SQL (4.2) | a minimal route in the run spine; complete in the REST API phase |
-| Permissions | compiled default-deny rules, grants per product, named policies, hand-written expectations; a storage key per engine ([22](22-access-and-identity.md)) | grants per product, named policies, hand-written expectations, scoped keys (4.6) | release and rules spine; run spine |
-| Deploy | sealed releases, a pointer per service, automatic rollback ([21](21-releases-and-deploy.md)) | immutable releases, a pointer per service, automatic rollback (4.9) | release and rules spine |
-| Lifecycle | a field in `product.yaml` and `git log` ([18](18-data-mesh.md)) | four states, holds, history from release manifests (4.5) | spine phases; holds in the Kraken phase |
-| Metadata, lineage, usage | run records, each builder's test results unioned by `governance.quality-results`, the dbt docs; no lineage events or usage ([22](22-access-and-identity.md)) | governance products, OpenLineage, usage events (4.12) | catalog phase |
-| Hot tier | ClickHouse gold, fed from the topics ([10](10-clickhouse-gold.md)) | paused behind a profile, volume kept (4.10) | clear the ground |
-| Alerts | rules as code in `docker/prometheus/rules/`, delivered to Slack by Alertmanager ([11](11-observability.md)) | delivered to a Slack channel through an incoming webhook kept as a local secret | controls, alerts and release engineering |
-| Backup | the release's backup set, compiled from the contracts, copied by `make backup` with a read-only key; no restore drill yet | a set generated from the contracts, restore and rebuild, an early drill (4.9); the copy stays on this host until the release gate | run spine; first drill in the Kraken phase |
+| Sources and landing | three connector kinds, each with a verbatim landing per product: `https-file` (ECB rates, currency master), `public-api` (Kraken's listing, World Bank GDP) and `kafka` (Kraken's trades, the two governance topics) ([21](21-releases-and-deploy.md), [23](23-crypto-as-products.md), [26](26-metadata-usage-and-lineage.md)) | a connector and a verbatim landing per product, five kinds (4.4) | files in the run spine, Kafka and public API in the Kraken phase (004): landed; FTP, SFTP, S3 in remaining connector kinds |
+| Layers and storage | bronze by its connector, silver and gold as dbt models, a namespace per product: 15 products in six domains, Kraken the one venue ([18](18-data-mesh.md), [23](23-crypto-as-products.md)) | bronze by its connector, silver and gold as dbt models, only the layers that add a guarantee; a namespace per product (4.1, 4.4) | matches; other venues in widen crypto |
+| Marts and tested reads | built per product through the dbt wrapper, rolled back on failure, every reader at the marker ([22](22-access-and-identity.md), [ADR-062](../adr/ADR-062-dbt-builds-silver-and-gold-per-product-through-one-wrapper.md)) | merged, tested, rolled back on failure; every reader at the marker (4.4) | matches |
+| Security master | the `security-master` product from Kraken's listing and the currency master: `asset`, type-2 `instrument` and `venue_symbol`, held claims ([23](23-crypto-as-products.md)) | two levels from venue reference APIs, exceptions list, held rows (4.7) | Kraken phase (004): landed for one venue; the others in widen crypto |
+| Catalog | each product's catalog JSON in its release; the catalog site with lineage, tests, usage and search; k2-api's metadata routes; Lakekeeper; the governance products ([22](22-access-and-identity.md), [26](26-metadata-usage-and-lineage.md)) | catalog site, k2-api metadata routes, Lakekeeper, governance records (4.1) | matches, since the catalog phase (006) |
+| SQL serving and identity | a read-only reader catalog and a build catalog per domain, passwords over TLS ([22](22-access-and-identity.md)) | read-only reader catalogs, a writer per product, passwords over TLS (4.6) | matches |
+| REST | k2-api's metadata, data and lineage routes, the same answer as SQL, with a keyset cursor and `as_of` over the last seven days ([22](22-access-and-identity.md), [26](26-metadata-usage-and-lineage.md)) | k2-api data routes, the same answer as SQL (4.2) | matches, since the REST API phase (007) |
+| Permissions | compiled default-deny rules, grants per product, named policies, hand-written expectations; a storage key per engine ([22](22-access-and-identity.md)) | grants per product, named policies, hand-written expectations, scoped keys (4.6) | matches |
+| Deploy | sealed releases, a pointer per service, automatic rollback ([21](21-releases-and-deploy.md)) | immutable releases, a pointer per service, automatic rollback (4.9) | matches |
+| Lifecycle | four states, each move checked against the previous release by `k2gen release`; operator holds (`make hold`, `make unhold`); retirement rules ([23](23-crypto-as-products.md), [26](26-metadata-usage-and-lineage.md)) | four states, holds, history from release manifests (4.5) | spine phases; holds in the Kraken phase (004): landed |
+| Metadata, lineage, usage | run records; test results unioned by `governance.quality-results`; lineage compiled per release and OpenLineage events per run (`governance.lineage-events`); Trino's completed queries (`governance.query-usage`); the dbt docs ([26](26-metadata-usage-and-lineage.md)) | governance products, OpenLineage, usage events (4.12) | matches, since the catalog phase (006) |
+| Hot tier | ClickHouse paused behind profile `hot-gold`, volume kept ([10](10-clickhouse-gold.md), [ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)) | paused behind a profile, volume kept (4.10) | matches, since clear the ground (000) |
+| Alerts | the static rules in `docker/prometheus/rules/` and three compiled rules per product DAG, delivered to one Slack channel by Alertmanager through an incoming webhook kept as a local secret ([11](11-observability.md)) | delivered to a Slack channel through an incoming webhook kept as a local secret | delivery matches; the rest in controls, alerts and release engineering |
+| Backup | the release's backup set, compiled from the contracts, copied by `make backup`; `make restore`, `make rebuild` and `make restore-drill`, the drill run live on 2026-11-28 ([lake-backup-and-restore.md](../runbooks/lake-backup-and-restore.md)) | a set generated from the contracts, restore and rebuild, an early drill (4.9); the copy stays on this host until the release gate | matches; the drill again at the release gate |
 | Infrastructure | compose files and hand-run setup | this host declared and checkable: one command shows drift, one converges | infrastructure as code |
 
 **The cost, stated plainly.** The old pipeline was retired in the first phase (`lake_ingest`, its `raw`, `bronze`,
 `silver` and `gold` namespaces and stage code): Spark image rebased and proven, backup taken, namespaces dropped, code
 archived to `legacy/v3-lake-ingest/` with a README, every reader of the old tables moved or retired. Until the Kraken
-phase lands the lake gets no live crypto data and the dashboards are stale. The platform is a lab until the release
-gate (data disposable, backed up first); from the `v3.0.0` tag production rules apply.
+phase landed (004, 2026-11-29) the lake got no live crypto data and the dashboards were stale. The platform is a lab
+until the release gate (data disposable, backed up first); from the `v3.0.0` tag production rules apply.
 
 ### 6.2 The order of the phases
 
 Each phase ends with commands that prove what it built, an audit fixing every critical and high finding, a pre-release
 tag, its runbooks, and the chapters it moves from target to today.
 
+Each plan numbers its phases from 000, as its files do.
+
 | Plan | Phases, in order |
 |---|---|
-| To the demo tag `v3.0.0-beta.1` | 1 clear the ground (ClickHouse paused, Spark rebased, old pipeline retired); 2 the release and rules spine (immutable releases, checks, catalogs, policies, passwords over TLS); 3 the run spine through ECB FX (connector, landing, dbt wrapper, tested-data marker, scoped keys); 4 serving and teaching (REST, catalog site, dbt labs, the owner's guide); 5 Kraken trades, instruments and the security master; 6 the enriched product; 7 catalog, metadata, lineage and usage; 8 the REST API complete, then demo readiness (`make demo`) |
-| To the release `v3.0.0` | 9 remaining connector kinds (SFTP, FTP over TLS, S3); 10 widen crypto (Coinbase, Binance, every timeframe, event bars); 11 controls, alerts and release engineering; 12 infrastructure as code on this host; 13 hardening; 14 the release gate (a fresh clone rebuilt from empty, the restore drill again) |
+| To the demo tag `v3.0.0-beta.1`, all landed by 2026-12-01 | 000 clear the ground (ClickHouse paused, Spark rebased, old pipeline retired); 001 the release and rules spine (immutable releases, checks, catalogs, policies, passwords over TLS); 002 the run spine through ECB FX (connector, landing, dbt wrapper, tested-data marker, scoped keys); 003 serving and teaching (REST, catalog site, dbt labs, the owner's guide); 004 Kraken trades, instruments and the security master; 005 the enriched product; 006 catalog, metadata, lineage and usage; 007 the REST API complete, then demo readiness (`make demo`) |
+| To the release `v3.0.0` | 000 remaining connector kinds (SFTP, FTP over TLS, S3); 001 widen crypto (Coinbase, Binance, every timeframe, event bars); 002 controls, alerts and release engineering; 003 infrastructure as code on this host; 004 hardening; 005 the release gate (a fresh clone rebuilt from empty, the restore drill again) |
 
 The demo tag needs four moments on the real system, with no demo-only code: a new domain's product onboarded live; SQL
 and REST giving the same answer; two roles seeing different rows and columns; bad data stopped beside the enriched
@@ -800,11 +809,11 @@ interface.
 | Document | What it holds |
 |---|---|
 | ADR-056, [`ADR-056-unified-data-product-platform.md`](../adr/ADR-056-unified-data-product-platform.md) | the decision, the options weighed, its consequences |
-| The plan to the demo tag, [`README.md`](../plans/2026-11-26-unified-product-platform/README.md) | phases 1 to 8, each with its exit commands |
-| The plan to the release, [`README.md`](../plans/2026-11-26-unified-product-platform-to-release/README.md) | phases 9 to 14 and the `v3.0.0` gate |
+| The plan to the demo tag, [`README.md`](../plans/2026-11-26-unified-product-platform/README.md) | phases 000 to 007, each with its exit commands |
+| The plan to the release, [`README.md`](../plans/2026-11-26-unified-product-platform-to-release/README.md) | phases 000 to 005, the last the `v3.0.0` gate |
 | The research note, [`2026-11-26-unified-platform-architecture.md`](../research/2026-11-26-unified-platform-architecture.md) | how the architecture was chosen, the reviews, the spikes and their figures |
 | The full architecture, [`ARCHITECTURE-V2.md`](../research/2026-11-26-unified-platform-architecture/ARCHITECTURE-V2.md) | field tables, connector settings, the checks, the worked examples' files |
-| [Chapters 04](04-system-overview.md), [18](18-data-mesh.md), [19](19-lakehouse-and-domain-warehouses.md); [ADR-044](../adr/ADR-044-producer-lake-and-domain-mart-warehouses.md), [ADR-047](../adr/ADR-047-ingest-batch-audit-after-publish.md), [ADR-030](../adr/ADR-030-scd2-security-master.md) | today's system, products and storage; the storage layout being replaced, the landing rule kept, the history convention reused |
+| [Chapters 04](04-system-overview.md), [18](18-data-mesh.md), [19](19-lakehouse-and-domain-warehouses.md), [21](21-releases-and-deploy.md) to [26](26-metadata-usage-and-lineage.md); [ADR-044](../adr/ADR-044-producer-lake-and-domain-mart-warehouses.md), [ADR-047](../adr/ADR-047-ingest-batch-audit-after-publish.md), [ADR-030](../adr/ADR-030-scd2-security-master.md) | today's system, products and storage; the storage layout being replaced, the landing rule kept, the history convention reused |
 
 ## Key points
 
