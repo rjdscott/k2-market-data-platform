@@ -71,3 +71,5 @@ bash scripts/verify/catalog-site.sh          # every product and column in the s
 make check-docs
 make test
 ```
+
+_Phase 006 landed 2026-11-30, tag `v3.0.0-alpha.8`, merges `ac47d9f9` (#261) and `18a954fc` (#262); its phase audit is not done, see the `3.0.0-beta.1` entry of [`CHANGELOG.md`](../../../CHANGELOG.md)._

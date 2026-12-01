@@ -178,3 +178,5 @@ passes when the sent counter rose and the failed counter did not. `make access-v
 the metadata tables `$files`, `$snapshots`, `$manifests`, `$history`, `$partitions`,
 `$properties` and `$refs`, since the spike tested only the first two (F12). When this phase
 lands, its measured pace re-judges the days in the plan's README.
+
+_Phase 001 landed 2026-11-27, tag `v3.0.0-alpha.3`, merge `a66c6ef1` (#250)._

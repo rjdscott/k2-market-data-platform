@@ -77,3 +77,5 @@ make check-docs
 ```
 
 The last `curl` prints `['fx-reference', 'market-analytics', 'reference-data']`.
+
+_Phase 005 landed 2026-11-30, tag `v3.0.0-alpha.7`, merge `ec348b49` (#260)._
