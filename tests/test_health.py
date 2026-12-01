@@ -1,7 +1,7 @@
 """scripts/health.sh step (1)'s check that every long-running service is running,
 step (2)'s per-venue liveness (the capture's healthcheck and the records Redpanda
-acknowledged, ClickHouse stood down under ADR-057), step (3), the lake, stood
-down until phase 004, and step (4)'s order-book switch, the capture's gauge
+acknowledged, ClickHouse stood down under ADR-057), step (3), the lake, each
+product's ProductStale alert, and step (4)'s order-book switch, the capture's gauge
 against the registry. The whole script runs against fakes on PATH: `git` points
 it at a scratch checkout, `docker` answers compose the way Compose v2 does, and
 `docker` and `curl` log every call; `curl` gives Prometheus each venue's
@@ -43,6 +43,7 @@ FAKE_CURL = """#!/usr/bin/env bash
 echo "$*" >> "$CURL_LOG"
 case "$*" in
   *k2_capture_records_delivered_total*) printf '%s\\n' "$DELIVERED" ;;
+  *api/v1/rules*) printf '%s\\n' "$RULES" ;;
   *) echo '{"data": {"result": [{"value": [0, "60"]}]}}' ;;
 esac
 """
@@ -62,14 +63,32 @@ CONFIG = json.dumps({"name": "repo", "services": {
     "redpanda-init": {"restart": "no"}}})
 
 
-# The old lake ingest is retired (ADR-056): one SKIP line naming phase 004, and
-# nothing the script runs asks for a lake commit, an Airflow run or Spark.
-def test_lake_is_skipped_not_queried(tmp_path):
-    line, rc = run_health(tmp_path)
-    assert line.split(": ", 1)[1].startswith("SKIP (commit age and last ingest run"), line
-    assert "phase 004" in line and rc == 0, line
+def rules(*stale, broken=(), products=("fx-reference.ecb-fx-rates", "market-analytics.candles")):
+    """Prometheus's /api/v1/rules answer: each product's ProductStale rule, firing when named in
+    `stale`, erring when in `broken`, beside a rule of another name that fires and never counts."""
+    rule = [{"name": "ProductStale_" + p.split(".")[1].replace("-", "_"), "labels": {"product": p},
+             "state": "firing" if p in stale else "inactive", "health": "err" if p in broken else "ok"} for p in products]
+    other = {"name": "CaptureFeedStale", "labels": {}, "state": "firing", "health": "ok"}
+    return json.dumps({"status": "success", "data": {"groups": [{"name": "products", "rules": [*rule, other]}]}})
+
+
+# Step (3), the lake: each scheduled product's ProductStale alert (emit/alerts.py, through the
+# prometheus pointer), read from Prometheus's rules. A stale product, a rule that does not
+# evaluate, no rule loaded and no answer each FAIL; it asks nothing of Airflow, Spark or the lake.
+@pytest.mark.parametrize("name, answer, verdict", [
+    ("every product fresh", rules(), "PASS (2 scheduled products, each with a successful run within three schedule intervals"),
+    ("every DAG failing for three intervals", rules("fx-reference.ecb-fx-rates", "market-analytics.candles"),
+     "FAIL (no successful run within three schedule intervals, ProductStale firing: fx-reference.ecb-fx-rates market-analytics.candles;"),
+    ("one rule errs", rules(broken=("market-analytics.candles",)), "FAIL (the ProductStale rule of market-analytics.candles does not evaluate"),
+    ("no rule loaded", rules(products=()), "FAIL (Prometheus holds no ProductStale rule"),
+    ("Prometheus did not answer", "", "FAIL (Prometheus did not answer its rules"),
+])
+def test_lake_freshness_is_each_products_stale_alert(tmp_path, name, answer, verdict):
+    line, rc = run_health(tmp_path, RULES=answer)
+    assert line.split(": ", 1)[1].startswith(verdict), (name, line)
+    assert rc == (1 if verdict.startswith("FAIL") else 0), (name, line)
     calls = (tmp_path / "docker.log").read_text() + (tmp_path / "curl.log").read_text()
-    assert "k2_lake" not in calls and "airflow" not in calls and "spark-iceberg" not in calls, calls
+    assert "localhost:9090/api/v1/rules" in calls and "airflow" not in calls and "spark-iceberg" not in calls, calls
 
 
 # Prometheus exited and so absent from `compose ps` (2026-11-25, after the VM
@@ -146,7 +165,7 @@ def run_health(tmp_path, prefix="(3) lake: ", host_registry=None, **env):
              "CURL_LOG": str(tmp_path / "curl.log"), "K2_RELEASES": str(tmp_path / "k2-releases"),
              "K2_HEALTH_WAIT": "0", "RUNNING": "redpanda prometheus", "CONFIG": CONFIG,
              # Every venue live unless a test says otherwise: step (2) fails a stopped one.
-             "CAPTURES": " ".join(VENUES), "DELIVERED": delivered(), **env},
+             "CAPTURES": " ".join(VENUES), "DELIVERED": delivered(), "RULES": rules(), **env},
     )
     (line,) = [ln for ln in out.stdout.splitlines() if ln.startswith(prefix)]
     return line, out.returncode

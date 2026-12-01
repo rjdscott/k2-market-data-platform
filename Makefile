@@ -22,7 +22,7 @@ up:  ## Refused, exit 2: the stack starts from a deployed release (make release,
 dev-up: ## Refused, exit 2, as `make up`: its compose up --build would start the checkout's compose, not the release's
 	@$(REFUSE_UP)
 
-health: ## Is it up: every service healthy, a message on every venue in the last 2 min, the book switch, the backup (the lake checks SKIP until phase 004)
+health: ## Is it up: every service healthy, a message on every venue in the last 2 min, every scheduled product fresh (no ProductStale alert firing), the book switch, the backup
 	bash scripts/health.sh
 
 backup:  ## Dump the catalog and Airflow databases, then copy the live release's backup set (restore tables at their ref, landings, the releases root) in tools with the backup key, to K2_BACKUP_DIR/runs/<UTC>; read-only against the stack
@@ -67,7 +67,7 @@ test: test-python test-rust test-clickhouse test-trino test-dbt test-notebooks t
 # keep their order.
 # The two static gates CI also runs go first: seconds, and no point testing a
 # tree that fails them.
-gates:  ## Every gate before a merge, in order, stopping at the first failure: lint, check-budget, test, lake-verify, parity-ohlcv, parity-bars, check-alerts, check-docs (needs the LIVE stack; the lake gates SKIP until phase 004)
+gates:  ## Every gate before a merge, in order, stopping at the first failure: lint, check-budget, test, lake-verify, parity-ohlcv, parity-bars, check-alerts, check-docs (needs the LIVE stack; parity-ohlcv checks Kraken's candles, lake-verify and parity-bars print SKIP, see each)
 	$(MAKE) lint
 	python3 scripts/check-budget.py
 	$(MAKE) test
@@ -179,13 +179,13 @@ lint:  ## Ruff over docker/lake, the Airflow image tests, the gate scripts and o
 	cd platform/k2gen && uv run --locked -q ruff check . && uv run --locked -q mypy
 
 # Stood down, not deleted: the old lake ingest, the tables these gates read and
-# their scripts are archived in legacy/v3-lake-ingest/ (ADR-056), and no live data
-# lands in the lake until phase 004 brings the gates back on the new tables.
-lake-verify:  ## SKIP until phase 004: the lake exit criteria read the old pipeline's tables, retired
-	@echo "SKIP lake-verify: the old lake ingest and its tables are retired (legacy/v3-lake-ingest/, ADR-056); returns in phase 004"
+# their scripts are archived in legacy/v3-lake-ingest/ (ADR-056). Today's lake is
+# checked per product: make product-verify, parity-silver and parity-ohlcv.
+lake-verify:  ## SKIP: the old lake's exit criteria, its tables retired; make product-verify PRODUCT=<domain/name> checks a product of today's lake
+	@echo "SKIP lake-verify: the old lake ingest and its tables are retired (legacy/v3-lake-ingest/, ADR-056); make product-verify PRODUCT=<domain/name> checks a product of today's lake"
 
-test-notebooks:  ## SKIP until phase 004: notebooks/ is archived with the old lake ingest
-	@echo "SKIP test-notebooks: notebooks/ is archived with the old lake ingest (legacy/v3-lake-ingest/notebooks/); returns in phase 004"
+test-notebooks:  ## SKIP: notebooks/ is archived with the old lake ingest, and no notebook ships today
+	@echo "SKIP test-notebooks: notebooks/ is archived with the old lake ingest (legacy/v3-lake-ingest/notebooks/); no notebook ships today"
 
 # --locked: a pyproject.toml edited without `uv lock` fails here, not in someone else's sync.
 test-k2gen:  ## k2gen: the checks, the emitters against their goldens, the compiler and each check made to fail (no stack needed)
@@ -209,8 +209,8 @@ screenshots:  ## Capture every dashboard and console into docs/images/dashboards
 # Stood down like lake-verify above: the pinned lake tables it compares were
 # dropped with the old ingest, and the script and pins are archived in
 # legacy/v3-lake-ingest/. parity-ohlcv is back, on Kraken's candles (mk/parity.mk).
-parity-bars:  ## SKIP until phase 004: event-bar parity over the old pipeline's tables, retired
-	@echo "SKIP parity-bars: the pinned lake tables were dropped with the old lake ingest (legacy/v3-lake-ingest/); returns in phase 004"
+parity-bars:  ## SKIP until to-release plan 001 re-pins it over three venues: event-bar parity over the old pipeline's tables, retired
+	@echo "SKIP parity-bars: the pinned lake tables were dropped with the old lake ingest (legacy/v3-lake-ingest/); returns in docs/plans/2026-11-26-unified-product-platform-to-release/001-widen-crypto.md"
 
 chaos:  ## Inject each capture failure, wait for its alert, measure recovery (LOCAL ONLY - breaks the running stack; the lake faults run apart, on throwaway lakes)
 	@echo "chaos: breaks the running stack and drops real market data - public feeds do not replay it."
