@@ -190,15 +190,16 @@ docker run -d --name k2-spark-candidate --network k2-market-data-platform_k2-net
   -v "$PWD/config/bars.yaml":/home/iceberg/config/bars.yaml:ro \
   k2-spark-iceberg:3.5.9_1.8.1
 
-# 5. The Kafka jars. Not runnable until phase 004: the probe used on 2026-11-26 was the v3
+# 5. The Kafka jars. The probe used on 2026-11-26 was the v3
 #    lake ingest's own (`ingest.py --probe`, one record per topic, writing nothing), archived
-#    in legacy/v3-lake-ingest/ with that pipeline; phase 004's Kafka connector brings the next.
+#    in legacy/v3-lake-ingest/ with that pipeline; the Kafka connector (docker/lake/kafka.py) has no
+#    probe of its own yet, so run `kraken_trades` once on the candidate (section 4) instead.
 #    On 2026-11-26 it printed one "schema id N, N byte record" line per topic carrying traffic
 #    and exited 0.
 
 # 6. The catalog and S3 jars: one row of an existing table through Lakekeeper and MinIO.
-#    Not runnable until phase 002 puts a table in the lake: on 2026-11-26 the table read was
-#    one of the v3 lake's, since dropped. Name an existing table in place of <namespace>.<table>.
+#    On 2026-11-26 the table read was one of the v3 lake's, since dropped. Name a product's
+#    table in place of <namespace>.<table>.
 docker exec -i k2-spark-candidate python3 - <<'PY'
 import sys; sys.path.insert(0, "/home/iceberg/lake")
 from spark_conf import lake_session
@@ -233,7 +234,7 @@ to 8 took 28 s together, with a scheduled ingest running in `k2-spark-iceberg` b
 
 **Symptom**, a Spark job fails on the new image after it went live.
 
-**Detection**, `AirflowTaskFailed` once phase 002 schedules a job; until then, the job's own
+**Detection**, `AirflowTaskFailed` or `ProductRunFailed_<dag>`, and the job's own
 output (the lake alerts that also caught this retired with the v3 lake).
 
 **Expected behaviour**, the previous image is still on the host under its old tag, as long

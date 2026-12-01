@@ -5,9 +5,9 @@ capacity decision rather than a deletion. It was archived on 2026-11-26 with the
 pipeline it operated, and is kept unchanged at
 [`legacy/v3-lake-ingest/docs/runbooks/lake-disk-usage-high.md`](../../legacy/v3-lake-ingest/docs/runbooks/lake-disk-usage-high.md);
 its alerts were removed and its commands read tables, DAGs and scripts that no longer exist, so do
-not follow it against this stack. The lake metrics and alerts return in [phase
-004](../plans/2026-11-26-unified-product-platform/004-kraken-trades-instruments-security-master.md)
-of the unified platform plan ([ADR-056](../adr/ADR-056-unified-data-product-platform.md)); until
-then `DockerDiskUsageHigh` and `DockerDiskUsageCritical` watch the disk the volumes share, MinIO's
+not follow it against this stack. No lake disk alert replaced them: phase
+004 ([ADR-056](../adr/ADR-056-unified-data-product-platform.md)) brought per-product run alerts
+(`ProductRunFailed_<dag>`, `ProductStale_<dag>`, `ProductRunSlow_<dag>`, [observability.md](../operations/observability.md)),
+none of which reads a disk. Today `DockerDiskUsageHigh` and `DockerDiskUsageCritical` watch the disk the volumes share, MinIO's
 included ([docker-desktop-disk.md](./docker-desktop-disk.md) section 2), and `df -h /` on the host
 is the check for a bloated Docker disk image (the same runbook, section 1).

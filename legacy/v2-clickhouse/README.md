@@ -31,7 +31,7 @@ The OHLCV post-mortem it embodies, that `argMin`/`argMax` resolved per insert bl
 |---|---|
 | `01-k2-schema.sql` (queues, bronze, silver, OHLCV MVs) | [`docker/clickhouse/ddl/10-gold-tables.sql`](../../docker/clickhouse/ddl/10-gold-tables.sql) and [`20-gold-kafka.sql`](../../docker/clickhouse/ddl/20-gold-kafka.sql) |
 | `k2` database | `gold` database, served indefinitely from ClickHouse ([ADR-026](../../docs/adr/ADR-026-four-layer-lake-and-gold-served-from-clickhouse.md)) |
-| per-exchange bronze and `silver_trades` in ClickHouse | lake `bronze.*` and `silver.*` per venue, in [`docker/lake/ddl/lake.sql`](../../docker/lake/ddl/lake.sql) |
+| per-exchange bronze and `silver_trades` in ClickHouse | lake `bronze.*` and `silver.*` per venue, in `lake.sql`, archived as [`legacy/v3-lake-ingest/lake/ddl/lake.sql`](../v3-lake-ingest/lake/ddl/lake.sql) |
 | `schema/` migration trail | none: the live DDL is a single bootstrap; history lives in git and the ADRs |
 | `validation/validate-kraken-integration.sql` | none: the gold DDL has its own assertions under `make test-clickhouse` |
 

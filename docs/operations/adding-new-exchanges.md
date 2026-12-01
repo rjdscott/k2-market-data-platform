@@ -395,12 +395,11 @@ table that used to bridge the two went with the Kotlin handlers.
 
 ## Post-Integration Checklist
 
-- [ ] **The lake needs nothing yet.** The v3 lake's ingest, its per-venue decoders and its
+- [ ] **The lake needs nothing until a product names the venue.** The v3 lake's ingest, its per-venue decoders and its
       freshness alerts retired and are archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/)
       ([ADR-056](../adr/ADR-056-unified-data-product-platform.md)). On the new platform a venue
-      reaches the lake as products whose contracts name its topics: Kraken first, in
-      [phase 004](../plans/2026-11-26-unified-product-platform/004-kraken-trades-instruments-security-master.md)
-      of the unified platform plan, then the other venues in
+      reaches the lake as products whose contracts name its topics: Kraken first (phase 004 of the unified platform plan,
+      [landed](../plans/2026-11-26-unified-product-platform/004-kraken-trades-instruments-security-master.md)), then the other venues in
       [widen crypto](../plans/2026-11-26-unified-product-platform-to-release/001-widen-crypto.md).
       Until then the new venue's topics are kept only for Redpanda's retention (48 h or 2 GiB per
       partition on `raw.*`)

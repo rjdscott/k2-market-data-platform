@@ -25,7 +25,7 @@ tables in the *Iceberg* format (data files plus metadata that make a set of file
 atomic commits), stored in *MinIO* (an S3-compatible object store) and listed by *Lakekeeper*,
 the catalog that names each table; a *warehouse* is one named lake in that catalog, `k2` for the
 lake and one per data domain for its marts ([glossary](../adr/glossary.md#warehouse-catalog-and-schema)).
-No crypto data reaches the lake while the platform is rebuilt (below). *Trino* is the SQL engine over the
+Kraken's trades reach the lake as a product (below). *Trino* is the SQL engine over the
 lake; *dbt* builds *marts*, tables derived from the lake for one use, through Trino
 ([glossary](../adr/glossary.md#mart)). *Airflow* runs jobs as *DAGs*; a *paused* DAG starts no
 new run. A *bind mount* is a file or directory of this checkout mounted into a container, so the
@@ -36,18 +36,16 @@ reach.
 
 ## Read this first: the state of this host
 
-**The lake receives no crypto data** while the platform is rebuilt
-([ADR-056](../adr/ADR-056-unified-data-product-platform.md)). The v3 lake ingest pipeline (its
-Spark jobs, its four Airflow DAGs, its dbt marts, its tables and their alerts) is retired and
-archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/), and its namespaces were
-dropped after a copy. The captures keep writing to Redpanda, which keeps 48 hours or 2 GiB per
-partition of raw frames, so nothing captured before that window will reach the new lake. The
-lake's tables are those of the products the deployed release defines under `contracts/`, one
-Airflow DAG each (`compiled/airflow/dags.json`): `currency_master` and `ecb_fx_rates` fetch a
-published file, land it and build from it; `calendars` builds from a seed a person writes;
-`quality_results` and `access_canary` are the governance products. **This ends** when
-[phase 004](../plans/2026-11-26-unified-product-platform/004-kraken-trades-instruments-security-master.md)
-of the unified platform plan lands `kraken-trades`.
+**Release `v3.0.0-beta.2` is live, with one Airflow DAG per product** of the deployed release
+(`compiled/airflow/dags.json`, 15 products on 2026-12-02), under the unified platform plan
+([ADR-056](../adr/ADR-056-unified-data-product-platform.md)). `kraken-trades` lands Kraken's raw
+topic in the lake every five minutes, `kraken-instruments` fetches the venue's listing, and the
+security master, canonical trades and candles build from them; `candles-eur` and `fx-crosses` join
+them to the ECB's rates; `ecb-fx-rates`, `calendars`, `world-population` and the governance
+products (`access-canary`, `quality-results`, `query-usage`, `lineage-events`) round out the list.
+Kraken is the only venue in the lake: the other two captures stop at Redpanda, which keeps 48
+hours or 2 GiB per partition of raw frames. The v3 lake ingest pipeline that preceded all this is
+retired and archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/).
 
 Two conditions on the *reference host*, the maintainer's machine where the live stack runs and
 where every command on this page was checked, change the commands below as of 2026-11-26. On
@@ -90,9 +88,11 @@ writes the five pairs; [SECURITY.md](../../SECURITY.md)), so the root pair is he
 MinIO, `lake-init`, `make drop` and each warehouse's stored credential. Once the root is
 rotated, `python3 scripts/check-env.py` prints `check-env: PASS`, and `make up` works again. Do not try to escape it with a fresh clone on this host: section 1 says why.
 
-**The host is short of memory.** The Docker VM is set to 50.5 GiB on a host with 62.6 GiB of
-usable RAM, and it grows to that setting within hours, so the desktop and everything else must
-fit in about 12 GiB. On 2026-11-25 they did not and the host killed the VM, every container with
+**The host is short of memory.** The Docker VM reports about 39 GiB
+(`docker info --format '{{.MemTotal}}'` printed `42051203072` on 2026-12-02) on a host with
+62.6 GiB of usable RAM, and it grows to its setting within hours, so the desktop and everything
+else must fit in what is left. The kill of 2026-11-25 happened at a VM setting of 50.5 GiB, which
+left about 12 GiB. On 2026-11-25 they did not and the host killed the VM, every container with
 it. Keep the desktop light, watch `free -h` for swap filling, and do not start a second stack or
 an extra heavy container on this host. The arithmetic for any host is in
 [docker-vm-oom-kill.md](../runbooks/docker-vm-oom-kill.md#2-size-the-vm-so-the-host-keeps-enough-memory).
@@ -284,8 +284,8 @@ $ make health
 (5) backup: SKIP (not set up on this host: make backup-install schedules it, docs/runbooks/lake-backup-and-restore.md)
 ```
 
-Steps (3) and (4) changed with the retirement of the v3 lake: step (3) is a SKIP line naming
-phase 004, and step (4) compares two copies of the order-book switch instead of three. Both are
+Steps (3) and (4) changed with the retirement of the v3 lake: step (3) is a SKIP line (its text still says it returns in phase 004, which has
+landed; the lake's freshness is watched by the `ProductStale_<dag>` alerts instead), and step (4) compares two copies of the order-book switch instead of three. Both are
 tested against a fake `docker` (`tests/test_health.py`) and not yet recorded from the live stack.
 
 Line by line (`scripts/health.sh`):
@@ -296,7 +296,7 @@ Line by line (`scripts/health.sh`):
 | `(1) long-running services` | Every service `docker-compose.yml` defines without `restart: "no"` has a running container. The health line above cannot see an **exited** container, so this is the line that fails when, for example, Prometheus stayed `Exited (255)` after the 2026-11-25 VM restart | `FAIL (not running: <services>; ...)`: start each by name. `FAIL (could not read the services ...)`: `docker compose config` failed, so nothing is known | `docker compose up -d --no-deps <service>`, then section 2 |
 | `(2) clickhouse gold.trades` | Nothing: a SKIP while the hot tier is paused (ADR-057) | | [pause-and-resume-a-serving-product.md](../runbooks/pause-and-resume-a-serving-product.md) |
 | `(2) <venue>` | Two things per venue, both failing: the capture's own healthcheck (every stream within the staleness bound its watchdog and `CaptureFeedStale` share), and the records Redpanda acknowledged from it in the last 2 minutes (`k2_capture_records_delivered_total`, from Prometheus) | `FAIL (capture-<venue> is not running ...)`; `FAIL (capture-<venue> healthcheck: ...)`: a stream is past its bound; `FAIL (Prometheus did not answer ...)` or `FAIL (Prometheus has no k2_capture_records_delivered_total ...)`: delivery is unchecked; `FAIL (0 records delivered to Redpanda in 2 min while the feed is live ...)` | [capture-down.md](../runbooks/capture-down.md); [capture-feed-stale.md](../runbooks/capture-feed-stale.md); Prometheus down: `docker compose up -d --no-deps prometheus` (safe at any time, section 6); [capture-produce-stalled.md](../runbooks/capture-produce-stalled.md) |
-| `(3)` | Nothing: a SKIP naming phase 004, when the lake receives data again. Until the retirement it read the lake's newest commit and the last run of the ingest DAG | | |
+| `(3)` | Nothing: a SKIP (its text still says phase 004, which has landed: product freshness is the `ProductStale_<dag>` alerts, [observability.md](./observability.md)). Until the retirement it read the lake's newest commit and the last run of the ingest DAG | | |
 | `(4) <venue> book_capture` | Each capture's `k2_capture_book_capture` (what it read at start, from its `/metrics`) against `book_capture` in the host's `config/instruments.yaml` ([ADR-050](../adr/ADR-050-order-book-capture-paused-during-platform-build.md)) | `FAIL (... capture-<venue> was not recreated ...)`: the file changed and the process did not; the line names the recreate. `FAIL (... exports no k2_capture_book_capture ...)`: an image older than the switch. `WARN (no metrics ...)`: the capture is down or starting | [Pause or resume one venue's order book](#pause-or-resume-one-venues-order-book), below |
 | `(5) backup` | On a host where `make backup-install` ran, the age of the last successful `make backup`; elsewhere a SKIP | `FAIL` past 26 hours, `WARN` when the last run failed | [section 10](#10-back-up-the-lake) |
 
@@ -335,7 +335,7 @@ Prometheus, which answer 302 (a redirect to their login and query pages), and th
 | Airflow | http://localhost:8090 (`K2_AIRFLOW_PORT`) | One DAG per product of the deployed release: its runs, task logs, trigger, pause and unpause ([airflow-scheduling.md](../runbooks/airflow-scheduling.md)) | user `admin`; password generated by Airflow on first start: `docker exec k2-airflow-api-server cat /opt/airflow/simple_auth_manager_passwords.json.generated` |
 | Redpanda Console | http://localhost:8080 | Topics, consumer groups, live messages, decoded as Avro through the schema registry | none |
 | Trino | https://localhost:8443 (`K2_TRINO_PORT`), since 2026-11-27; not in the 2026-11-26 check above | SQL over the lake (catalog `lake`, read-only), and per data domain a read-only reader catalog and a `_build` catalog; a reader sees a product's table through its reader view, as its grants allow. HTTPS only, under the local CA, and its Web UI is off: query it with the Trino CLI as in [tls-and-passwords.md](../runbooks/tls-and-passwords.md) | a declared principal and its password (`make password PRINCIPAL=<id>`; [ADR-060](../adr/ADR-060-trino-logins-by-password-over-tls-under-a-local-ca.md)) |
-| Lakekeeper | none: no host port and no UI since 2026-11-27 ([ADR-059](../adr/ADR-059-access-rules-compiled-default-deny-over-two-catalogs-per-domain.md) part 7) | The Iceberg catalog: warehouse `k2` for the lake and one warehouse per data domain, empty since the v3 lake's namespaces were dropped. It has no authentication, so its network `k2-catalog` is its fence; ask it from a container on that network, as `scripts/drop.sh` does ([quick reference](./quick-reference.md)) | none (authorization is off) |
+| Lakekeeper | none: no host port and no UI since 2026-11-27 ([ADR-059](../adr/ADR-059-access-rules-compiled-default-deny-over-two-catalogs-per-domain.md) part 7) | The Iceberg catalog: warehouse `k2` for the lake and one warehouse per data domain, holding the release's products. It has no authentication, so its network `k2-catalog` is its fence; ask it from a container on that network, as `scripts/drop.sh` does ([quick reference](./quick-reference.md)) | none (authorization is off) |
 | k2-api | http://127.0.0.1:8095 (`K2_API_PORT`), not in the 2026-11-26 check above | Read-only REST over the release's products (`/v1/products`, `/v1/data/...` with a cursor and `as_of`, `/v1/lineage/<product>`, `/v1/release`; the routes in [`openapi.yaml`](../../services/k2-api/openapi.yaml), served at `/v1/openapi.json`), the catalog site at `/catalog/` (search at `/catalog/search.html`) and the dbt docs at `/dbt-docs/`, regenerated by each deploy and by `make site` ([`services/k2-api/README.md`](../../services/k2-api/README.md); [chapter 26](../architecture/26-metadata-usage-and-lineage.md)) | an API key on the data route only (`make api-key PRINCIPAL=<id>`, revoked by `make api-key-revoke`, [create-or-rotate-a-principal.md](../runbooks/create-or-rotate-a-principal.md)); every other route and both sites need none |
 | MinIO | none: no host port since this release (W1-23) | The lake's objects, bucket `k2-lake`, and the fetched files, bucket `k2-landing`. Reached from containers on `k2-net` and `k2-catalog` only, each engine with its own key; the host reads the lake through Trino and k2-api | none from the host |
 | Prometheus | http://localhost:9090 | Metrics, scrape targets (`/targets`) and alert state (`/alerts`) | none |
@@ -404,10 +404,11 @@ which are the lake, the hot tier, Redpanda, and the catalog's metadata.
 the hot tier and the v3 lake (both since stood down) held different partial sets of trades,
 because Redpanda runs without fsync (`--unsafe-bypass-fsync=true`) and acknowledged records still
 in the VM's memory died with it; Prometheus did not restart by itself. The procedure is
-[docker-vm-oom-kill.md](../runbooks/docker-vm-oom-kill.md). Until phase 004 nothing reads the
-topics, so a long stop costs no more than the market data missed while capture is down: Redpanda
-keeps 48 h or 2 GiB per partition of raw frames either way, and phase 004's first run reads from
-the start of what it keeps.
+[docker-vm-oom-kill.md](../runbooks/docker-vm-oom-kill.md). A long stop costs the market data
+missed while capture is down, and the runs of `kraken_trades`, `query_usage` and `lineage_events`,
+which read Redpanda, fail or wait until it is back. Redpanda keeps 48 h or 2 GiB per partition of
+raw frames, and the next successful `kraken_trades` run reads on from the offsets its last
+landing recorded, so a stop shorter than that window loses nothing the lake had not yet landed.
 
 ---
 
@@ -431,7 +432,7 @@ starting a run during a recreate, pause it first ([airflow-scheduling.md](../run
 | `prometheus`, `grafana`, `redpanda-console`, `cadvisor`, `alertmanager` | any time | a gap of seconds in scrapes or dashboards; alerts re-evaluate after it | `prometheus`, `grafana`, `redpanda-console`: seconds each |
 | `clickhouse` | **paused** (ADR-057): stop and start it only through [pause-and-resume-a-serving-product.md](../runbooks/pause-and-resume-a-serving-product.md). While `hot-gold` runs: any time, with `-t 60`: its Kafka consumers resume from their committed offsets, and duplicates collapse under `FINAL` | hot-tier queries fail while it restarts | `-t 60`, healthy in 8 s |
 | `capture-binance`, `capture-kraken`, `capture-coinbase` | any time for correctness, one venue at a time | **that venue's market data while it is down, for good**; a book resync on reconnect | not restarted |
-| `redpanda` | any time, with `-t 30`: nothing reads its topics until phase 004 while ClickHouse is paused | capture holds its records in its producer queue for the restart | `-t 30`, healthy in 13 s; `k2_capture_produce_errors_total` 0 on all three venues before and after |
+| `redpanda` | any time, with `-t 30`, but the runs of `kraken_trades`, `query_usage` and `lineage_events` that overlap it fail and the next ones land what they missed | capture holds its records in its producer queue for the restart | `-t 30`, healthy in 13 s; `k2_capture_produce_errors_total` 0 on all three venues before and after |
 | `minio`, `lakekeeper`, `spark-iceberg`, `trino`, `prefect-db` | when idle (step 1): a Spark job, a Trino query or a catalog call cut mid-way fails, and `prefect-db` holds Airflow's and Lakekeeper's databases | the work in flight fails and must be run again | `minio`: healthy in 6 s; `trino` with `--force-recreate`: 10 s; `spark-iceberg`: seconds. `lakekeeper` and `prefect-db` not yet recreated on this stack |
 | `airflow-scheduler`, `airflow-api-server`, `airflow-dag-processor` | when idle: tasks run inside the scheduler and report to the api-server | a running task dies with them | not in this rollout; see [airflow-scheduling.md](../runbooks/airflow-scheduling.md) section 1 |
 | `airflow-statsd` | as the row above: after recreating it, restart the three Airflow services, which resolve its address only at start | every Airflow metric stops until they restart | [airflow-scheduling.md](../runbooks/airflow-scheduling.md) section 1 |

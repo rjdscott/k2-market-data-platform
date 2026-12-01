@@ -19,27 +19,35 @@ could not be run are marked inline; nothing here is paraphrased from memory.
 ## Overview
 
 Redpanda is the Kafka-compatible message broker. It runs as a single-broker cluster
-(`k2-redpanda`) carrying nine v3 topics, raw frames, trades and L2 book per exchange.
+(`k2-redpanda`) carrying 11 application topics: nine v3 topics (raw frames, trades and L2 book per
+exchange) and two governance topics.
 
 | Topic | Partitions | Payload | Consumers |
 |-------|-----------:|---------|-----------|
-| `market.crypto.v3.raw.<ex>` | 12 | Avro `RawMessage`, every frame verbatim | none until phase 004 |
+| `market.crypto.v3.raw.<ex>` | 12 | Avro `RawMessage`, every frame verbatim | for `kraken`: the `kraken_trades` product, every five minutes (below); none for `binance` and `coinbase` |
 | `market.crypto.v3.trades.<ex>` | 12 | Avro `Trade` | ClickHouse `gold.q_trades`, group `k2-gold-trades` (paused, ADR-057) |
 | `market.crypto.v3.book.<ex>` | 12 | Avro `BookSnapshotL2`, top-20 at 1 Hz | ClickHouse `gold.q_book`, group `k2-gold-book` (paused, ADR-057) |
+| `k2.governance.query-usage` | 1 | Trino's completed queries | the `query_usage` product |
+| `k2.governance.openlineage` | 1 | the run path's OpenLineage events | the `lineage_events` product |
 
-The v3 lake ingest, which read all nine by offset range, retired on 2026-11-26 with its pipeline
-([`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/),
-[ADR-056](../adr/ADR-056-unified-data-product-platform.md)). Until the Kafka connector of
-[phase 004](../plans/2026-11-26-unified-product-platform/004-kraken-trades-instruments-security-master.md)
-reads them, the topics are the only copy of what the captures record, kept for their retention
-and no longer.
+The v3 lake ingest, which read the nine market topics by offset range, retired on 2026-11-26 with
+its pipeline ([`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/),
+[ADR-056](../adr/ADR-056-unified-data-product-platform.md)). Its replacement, the Kafka connector
+of [phase 004](../plans/2026-11-26-unified-product-platform/004-kraken-trades-instruments-security-master.md)
+(landed 2026-11-29), reads by offset range and keeps its offsets in the Iceberg snapshot, so it
+joins no consumer group (`rpk group list` shows only the two ClickHouse groups). While a raw topic's
+records have not been landed, the topic is the only copy: a `raw.kraken` record deleted by retention
+before `kraken_trades` read it is [accept-data-loss.md](./accept-data-loss.md)'s, and for
+`binance` and `coinbase` raw frames are kept for their retention and no longer. A Redpanda stop
+fails or delays the runs of `kraken_trades`, `query_usage` and `lineage_events`
+([failure-recovery.md](./failure-recovery.md) section 1).
 
-`<ex>` ∈ {`binance`, `kraken`, `coinbase`}, 9 topics, 108 partitions, produced by the
+`<ex>` ∈ {`binance`, `kraken`, `coinbase`}, 9 market topics, 108 partitions, produced by the
 three `k2-capture-*` containers. Keys are plain UTF-8: `trades.*` and `book.*` key on the
 **canonical** symbol (`BTC/USDT`), `raw.*` on the **wire** symbol the venue used
 (`BTCUSDT`), a raw frame carries the venue's own name for the instrument. Frames that
 belong to no instrument (heartbeats, subscribe acks) have no key at all. Retention
-is 48 h + 2 GiB/partition on `raw.*` and 7 d on `trades.*`/`book.*`, set by
+is 48 h + 2 GiB/partition on `raw.*`, 7 d on `trades.*`/`book.*` and 48 h + 1 GiB on the governance topics, set by
 [`docker/redpanda/init.sh`](../../docker/redpanda/init.sh), which is also the authority
 on the topic table above.
 

@@ -49,7 +49,7 @@ Replacing each component with its managed counterpart, for comparison:
 | Warm OLAP | ClickHouse (4 CPU / 8 GB), paused ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)) | ClickHouse Cloud, smallest always-on service | $200–400 |
 | Object storage | MinIO (1 CPU / 1 GB) | S3, ~50 GB compressed | <$5 |
 | Orchestration | Airflow api-server, scheduler, dag-processor and statsd exporter beside the shared database (3.1 CPU / 5.56 GiB of limits, `docker-compose.yml`) | a managed Airflow, not priced here | not priced |
-| Batch compute | Spark, idle until phase 002 schedules a job; the v3 lake it ran about 2 h/day for is retired | EMR Serverless, ~2h/day of actual work | $30–80 |
+| Batch compute | Spark, running each product's load, audit and publish on its schedule (`kraken_trades` every five minutes) | EMR Serverless, ~2h/day of actual work | $30–80 |
 | Observability | Prometheus + Grafana (1.5 CPU / 2.5 GB) | Grafana Cloud free tier | $0–50 |
 | **Total** | | | **≈$500–1,000**, orchestration not included |
 
@@ -62,8 +62,7 @@ about team size, not throughput.
 Scaling levers, in the order they would bite:
 
 1. **Retention, not throughput.** Redpanda keeps 48 h of raw frames and 7 days of trades
-   and books; the lake keeps each product for the retention its contract states, from the
-   first product in phase 002. Storage is the cheapest axis and deliberately so.
+   and books; the lake keeps each product for the retention its contract states. Storage is the cheapest axis and deliberately so.
 2. **More exchanges.** Each one is a `k2-capture` container at 0.25 CPU / 256 MB (512 MB
    for a full-depth venue like Coinbase) plus three more Redpanda topics, near-zero
    marginal cost. See [adding-new-exchanges.md](./adding-new-exchanges.md).

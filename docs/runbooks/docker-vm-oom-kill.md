@@ -67,9 +67,12 @@ failed and does not restart it. Once Docker Desktop is started again:
   recoverable**: the venues' public feeds do not replay, so the window between the kill and
   the capture's reconnect is a permanent hole in Redpanda's topics and in every product later
   read from them;
-- no lake job runs until phase 002, so there is no interrupted run to check; on 2026-11-25 the
-  v3 lake ingest's interrupted run was retried by Airflow and succeeded (that pipeline is retired
-  and archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/));
+- the product DAGs run every few minutes (`kraken_trades` every five), so the kill interrupts
+  runs: a Spark load, audit or publish, a dbt build or a fetch cut mid-way. A run Airflow still
+  shows as `running` after the restart, or ended `failed`, is step 6's to check, with the
+  landing, the bronze audit and the holds. On 2026-11-25 the v3 lake ingest's interrupted run
+  was retried by Airflow and succeeded (that pipeline is retired and archived in
+  [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/));
 - Redpanda runs with `--unsafe-bypass-fsync=true` and `write_caching_default` `true`
   (`--mode dev-container` in `docker-compose.yml`): it acknowledges a record before it is on
   disk. Records still in the VM's memory when the VM died are gone. On 2026-11-25 that left the
@@ -132,11 +135,34 @@ make health
 #   health: PASS
 ```
 
-**6 and 7, retired.** Step 6 checked that the v3 lake ingest's interrupted run was retried, and
-step 7 compared the hot tier with that lake minute by minute. No lake job runs until phase 002
-and both stores are stood down (ClickHouse paused, ADR-057; the v3 lake archived), so there is
-nothing to check or compare. On 2026-11-25 the comparison showed one differing minute, 22:33
-UTC, left as captured by the owner's decision; both steps are in git history.
+**6. The product runs the kill interrupted** (the old step 6 and its ingest retired with the v3
+lake). Once step 5 passes:
+
+```bash
+# Runs that failed or are still running, per DAG; the interrupted ones started before the kill.
+af() { docker exec -e PYTHONWARNINGS=ignore k2-airflow-scheduler airflow "$@" 2>/dev/null | tail -n 1; }
+for d in $(af dags list -o json | jq -r '.[].dag_id'); do
+  af dags list-runs "$d" --state failed -o json | jq -r --arg d "$d" '.[:3][] | "\($d) failed \(.run_id)"'
+  af dags list-runs "$d" --state running -o json | jq -r --arg d "$d" '.[] | "\($d) running \(.run_id)"'
+done
+make release-verify    # every part still reports the live release; the pointers survived the kill
+```
+
+A `running` run whose one-shot is gone (`docker ps` lists no `k2-fetch-<dag>` or
+`k2-dbt-runner-<dag>`) will not finish: mark it failed in the Airflow UI and the next scheduled run
+takes its place. A failed `kraken_trades`, `query_usage` or `lineage_events` run, or an audit that
+failed on a half-landed batch, is [kafka-batch-blocked.md](./kafka-batch-blocked.md)'s; a failed
+fetch is [connector-failure.md](./connector-failure.md)'s; the task's own log says which
+([airflow-scheduling.md](./airflow-scheduling.md) section 2). A hold set before the kill survives
+it (a row, [hold-a-product.md](./hold-a-product.md)), so a DAG that stays paused after the restart
+may be held on purpose: read the holds there before unpausing. `ProductRunFailed_<dag>` and
+`ProductStale_<dag>` will fire for each product the outage touched, and clear on its next
+success. The `af` loop was run read-only on 2026-12-02, not after a kill.
+
+**7, retired.** Step 7 compared the hot tier with the v3 lake minute by minute; both stores are
+stood down (ClickHouse paused, ADR-057; the v3 lake archived), so there is nothing to compare. On
+2026-11-25 the comparison showed one differing minute, 22:33 UTC, left as captured by the owner's
+decision; it is in git history.
 
 **8. Record the outage**: the venue (`stack` when all of them), the window in UTC to the second
 from the kill to capture producing again, the seconds capture was off, the cause, and what was

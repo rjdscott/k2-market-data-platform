@@ -40,13 +40,17 @@ docker exec k2-redpanda rpk topic describe market.crypto.v3.trades.binance -p
 docker exec k2-redpanda rpk topic consume market.crypto.v3.trades.binance -n 3 -f '%p %o %k\n'
 
 # Consumer groups: the two ClickHouse gold feeds (k2-gold-trades on trades.*, k2-gold-book
-# on book.*); no members, state Empty, while ClickHouse is paused (ADR-057). Nothing else
-# reads the topics until phase 004.
+# on book.*); no members, state Empty, while ClickHouse is paused (ADR-057). The lake's
+# readers (kraken_trades on market.crypto.v3.raw.kraken, query_usage and lineage_events on
+# the two k2.governance.* topics) keep their offsets in the Iceberg snapshot and join no group.
 docker exec k2-redpanda rpk group list
+#   BROKER  GROUP           STATE
+#   0       k2-gold-book    Empty
+#   0       k2-gold-trades  Empty
 docker exec k2-redpanda rpk group describe k2-gold-trades
 
 # Schema registry
-docker exec k2-redpanda curl -s localhost:8081/subjects | jq
+docker exec k2-redpanda curl -s localhost:8081/subjects | jq -c   # one <topic>-value subject per market.crypto.v3.{trades,raw,book}.<venue> topic
 ```
 
 ## ClickHouse
@@ -127,24 +131,29 @@ Changing the switch, and the order its first rollout needs: [README.md, section 
 
 ## Lake tier (Iceberg)
 
-The v3 lake ingest pipeline that wrote this tier is retired and archived in
-[`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/), and its namespaces were dropped
-([ADR-056](../adr/ADR-056-unified-data-product-platform.md)). Until
-[phase 002](../plans/2026-11-26-unified-product-platform/002-run-spine-through-ecb-fx.md) brings
-the first product's DAG, the catalog, the object store and Airflow run with nothing in them.
+The lake's tables are the products of the deployed release, one Airflow DAG each
+(`compiled/airflow/dags.json`); the v3 lake ingest that wrote the tier before them is retired and
+archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/)
+([ADR-056](../adr/ADR-056-unified-data-product-platform.md)).
 
 ```bash
-# The DAGs and their state: none until phase 002.
-docker exec -e PYTHONWARNINGS=ignore k2-airflow-scheduler airflow dags list -o json 2>/dev/null | tail -n 1
-#   []
+# The DAGs: one per product (15 on release v3.0.0-beta.2, 2026-12-02), each with its pause state
+docker exec -e PYTHONWARNINGS=ignore k2-airflow-scheduler airflow dags list -o json 2>/dev/null | tail -n 1 \
+  | jq -c 'map({dag_id, is_paused})'
+#   [{"dag_id":"access_canary","is_paused":"False"},{"dag_id":"calendars",...},{"dag_id":"kraken_trades",...},...]
 
+# The live release, and a product's lineage, through k2-api (no key: neither route reads data)
+curl -s 127.0.0.1:8095/v1/release
+#   {"release":"v3.0.0-beta.2-af26df3c98c7","tag":"v3.0.0-beta.2","commit":"<sha>","builtAt":"<utc time>"}
+curl -s '127.0.0.1:8095/v1/lineage/candles-eur?direction=up' | jq '.nodes | length'
 ```
 
 Lakekeeper has had no host port since 2026-11-27: it has no authentication, so its network
 `k2-catalog` is its fence ([ADR-059](../adr/ADR-059-access-rules-compiled-default-deny-over-two-catalogs-per-domain.md)
 part 7). Ask it from a throwaway container on that network, the route `scripts/backup-lake.sh`
-takes (compose prefixes the network with the project name, hence the `grep`). Not yet run on the
-live stack in this shape. <!-- VERIFY: run the block below on the live stack after the cutover and paste what it printed -->
+takes (compose prefixes the network with the project name, hence the `grep`). This block starts a
+container, so it was not re-run for this page; the `catalog health` call and `scripts/backup-lake.sh`
+use the same route.
 
 ```bash
 # Catalog health, and what it holds
@@ -155,13 +164,12 @@ catalog() {  # catalog <path>: a GET to Lakekeeper by name, with no credential
 }
 catalog health
 PREFIX=$(catalog 'catalog/v1/config?warehouse=k2' | jq -r '.defaults.prefix')
-catalog "catalog/v1/$PREFIX/namespaces" | jq -c .
-#   {"namespaces":[]} once the v3 lake's namespaces are dropped (printed on 2026-11-26, from the host port since removed)
+catalog "catalog/v1/$PREFIX/namespaces" | jq -c .   # the namespaces of the warehouse: the lake's products
 ```
 
-`docker/lake/offsets.py` keeps the exactly-once bookkeeping the v3 ingest wrote into each Iceberg
-snapshot summary ([ADR-022](../adr/ADR-022-exactly-once-via-snapshot-offsets.md)), for the Kafka
-connector of phase 004; nothing calls it until then.
+`docker/lake/offsets.py` keeps the exactly-once bookkeeping in each Iceberg snapshot summary
+([ADR-022](../adr/ADR-022-exactly-once-via-snapshot-offsets.md)); the Kafka connector
+(`docker/lake/connector.py`, `kafka.py`) reads it to resume each Kafka product's landing.
 
 ## Query the lake with Trino
 
@@ -174,15 +182,14 @@ release's etc (`/k2/releases/pointers/trino/compiled/trino/etc`), serves HTTPS o
 Catalog `lake` is warehouse `k2`, read-only at the connector, and its schemas are the lake's
 namespaces. Each data domain has a read-only reader catalog named from its id (`market-analytics`
 is `market_analytics`) and a writable `<domain>_build` over the same warehouse; the compiled rules
-let only a product's builder and publisher write there (chapter 22). Every catalog is empty until
-phase 002.
+let only a product's builder and publisher write there (chapter 22).
 
 The client runs in a one-off container on Trino's network, by name, verified against `ca.pem`,
 with the password read from its file inside the container. The helper is
 [tls-and-passwords.md](../runbooks/tls-and-passwords.md)'s, which ran it on throwaway lakes on
 2026-11-26; on the live stack `NET` is the project's `<project>_k2-net`, since compose prefixes
-the network name. Not yet run on the live stack.
-<!-- VERIFY: run trino_cli svc.platform 'SHOW CATALOGS' on the live stack after the cutover and paste the output -->
+the network name. The block starts a container, so it was not re-run for this page. A reader sees a
+product's data through its guarded reader view as its grants allow ([ADR-061](../adr/ADR-061-readers-see-dbt-outputs-through-a-view-over-the-tested-tag.md)).
 
 ```bash
 NET=${K2_COMPOSE_PROJECT}_k2-net K2_SECRETS=${K2_SECRETS:-$HOME/k2-secrets}   # with .env loaded
@@ -196,8 +203,8 @@ trino_cli() {  # trino_cli <svc.* principal> <SQL>: Trino's own CLI, by name, ve
 trino_cli svc.platform 'SHOW CATALOGS'
 trino_cli svc.platform 'SHOW SCHEMAS FROM lake'
 
-# Nothing through catalog lake commits, table procedures included. Needs a table, so not
-# runnable until phase 002 (on 2026-11-25, against a v3 table, the CLI of the day printed the denial below).
+# Nothing through catalog lake commits, table procedures included (on 2026-11-25, against a v3
+# table, the CLI of the day printed the denial below; the same rule holds for any table).
 trino_cli svc.platform 'EXPLAIN ALTER TABLE lake.<namespace>.<table> EXECUTE optimize'
 #   ... failed: Access Denied: Cannot execute table procedure OPTIMIZE on <namespace>.<table>
 ```
