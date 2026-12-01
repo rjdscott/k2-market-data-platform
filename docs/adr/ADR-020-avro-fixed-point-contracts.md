@@ -1,6 +1,6 @@
 # ADR-020: Avro-only contracts: fixed-point int64 @1e-8, recv_ts in body
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-02); built in Phase C and live in the capture tier, see Outcome (2026-12)
 **Date:** 2026-08-26
 **Author:** Rob Scott
 **Category:** Data contracts
@@ -234,3 +234,20 @@ payloads. Fix: producer `message.max.bytes` and `market.crypto.v3.raw.*`
 4,803,578-byte snapshot has landed live (zstd -3 → 383,011 bytes). The size
 ceiling is now an explicit part of the raw contract; a venue frame above 8 MiB
 is a schema-change-sized event, not a config tweak.
+
+## Outcome (2026-12)
+
+**Built in Phase C (tag `v3-phase-c`, 2026-08-26 UTC) and still what the captures write.** Every record on
+the nine `market.crypto.v3.*` topics is Avro under TopicNameStrategy, prices and quantities are `int64`
+at 1e-8 (`schemas/avro/trade.avsc`), and `recv_ts_ns` is in the body (`schemas/avro/raw-message.avsc`);
+`docker/redpanda/init.sh` sets `BACKWARD_TRANSITIVE` globally, and the Rust capture compiles the schema
+files in (`services/capture-rust/src/record.rs`). The one reader in the lake today is the product
+`market-capture/kraken-trades`, which lands `market.crypto.v3.raw.kraken` and decodes the `RawMessage`
+envelope when it stages bronze, so its `bronze_trade.recv_ts_ns` is the body's value
+([ADR-063](ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md)). No product reads the
+fixed-point trade and book topics (`git grep -n 'topic: ' -- contracts`): their reader was ClickHouse's
+hot tier, paused since 2026-11-26 ([ADR-057](ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)),
+whose kept DDL still has the `*_e8` columns. Outside this ADR's scope, the two governance topics of
+[ADR-064](ADR-064-query-usage-from-trinos-own-event-listener.md) and
+[ADR-065](ADR-065-lineage-events-from-the-run-path-posted-after-each-run.md) carry JSON. The status stays
+Proposed: accepting the decision is the owner's act.

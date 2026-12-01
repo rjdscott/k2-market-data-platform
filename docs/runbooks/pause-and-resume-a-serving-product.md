@@ -54,11 +54,12 @@ none fires for a resumed one.
 
 - **Kept:** the volumes `clickhouse-data` and `clickhouse-logs`; the `image:` line and the DDL in
   `docker/clickhouse/ddl/`, which `make test-clickhouse` and CI apply to a throwaway server.
-- **Unaffected:** capture and Redpanda. Nothing else reads the topics until phase 004: the v3
-  lake ingest that did retired in phase 000 ([`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/)).
+- **Unaffected:** capture and Redpanda. The lake's readers (`kraken_trades` on
+  `raw.kraken`, `query_usage` and `lineage_events` on the governance topics) go on as before; the v3
+  lake ingest that read every topic retired in phase 000 ([`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/)).
 - **Stood down with it** (ADR-057, decision 2), each in its own change of phase 000: the parity
   check's ClickHouse leg, a SKIP line naming ADR-057 until the whole check was archived with the
-  v3 lake ingest (`make parity-ohlcv` now prints one SKIP naming phase 004); the six
+  v3 lake ingest (`make parity-ohlcv` is now the new platform's, on the candles product); the six
   rules in `docker/prometheus/rules/clickhouse-alerts.yml` and their tests, and the `clickhouse`
   scrape job; the dashboard `clickhouse-overview.json` and the ClickHouse panels of
   `k2-pipeline-overview.json`; the ClickHouse half of `make health` step (2); the chaos scripts

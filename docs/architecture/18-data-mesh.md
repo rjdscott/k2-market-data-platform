@@ -7,11 +7,13 @@
 **Retired, 2026-11-26.** The thirteen products this chapter was written around, and their
 twenty-six contracts, retired with the v3 lake ingest ([ADR-056](../adr/ADR-056-unified-data-product-platform.md);
 archived in [`legacy/v3-lake-ingest/contracts/`](../../legacy/v3-lake-ingest/contracts/)), and their tables and marts were
-dropped after a backup. The five domains stay declared in `contracts/domains.yaml`. The
-[platform plan](../plans/2026-11-26-unified-product-platform/README.md)'s phases add products in the
-target's format ([chapter 20](20-target-data-product-platform.md)); phase 001 added the first two,
+dropped after a backup. The domains stay declared in `contracts/domains.yaml`, six since `macro-economy`
+joined on 2026-11-30. The [platform plan](../plans/2026-11-26-unified-product-platform/README.md)'s phases add
+products in the target's format ([chapter 20](20-target-data-product-platform.md)); phase 001 added the first two,
 `governance/access-canary`, synthetic rows that prove access control on every release, and the paused
 `market-analytics/hot-gold` ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)).
+`contracts/` holds 16 products today, and the live release `v3.0.0-beta.2` compiles the 15 that are not
+paused ([The products today](#the-products-today)).
 The comparison against the old DDL, `lake.sql`, retired with the ingest, and so did the nightly audit
 of a live table against its contract. Until 2026-11-27 a generator wrote files from the contracts that
 were committed beside them; since then a tag's documents are checked and compiled by `k2gen` into a
@@ -39,8 +41,9 @@ disagree: columns and partitioning in `lake.sql`, retention as one CLI default i
 
 ## Domains and products
 
-Five domains, each owned by one named team ([ADR-033](../adr/ADR-033-data-mesh-four-domains.md);
-the fifth, `governance`, [ADR-046](../adr/ADR-046-governance-domain-and-quality-results.md)),
+Six domains, each owned by one named team ([ADR-033](../adr/ADR-033-data-mesh-four-domains.md);
+the fifth, `governance`, [ADR-046](../adr/ADR-046-governance-domain-and-quality-results.md); the sixth,
+`macro-economy`, with its first product `world-gdp` on 2026-11-30),
 registered in [`contracts/domains.yaml`](../../contracts/domains.yaml) and routed for review
 by `.github/CODEOWNERS`. Every team maps to the repository's one account today, so the
 boundaries are declared and checked, not yet exercised by a second team.
@@ -51,8 +54,60 @@ Contract Standard v3 contract per table beside it (`<table>.odcs.yaml`), its `gr
 its dbt SQL and seeds when it builds with dbt. Until the retirement the old validator reported 13
 products and 26 contracts in the old format (a `product.yaml` descriptor), one for every table in
 `lake.sql`, the audit table included. A product could build only marts, as the retired
-`delayed-candles`, `venue-quality` and `quality-results` did, with `outputs: []`. The thirteen, as
-they stood:
+`delayed-candles`, `venue-quality` and `quality-results` did, with `outputs: []`.
+
+### The products today
+
+The 15 products `v3.0.0-beta.2` compiles, product to product from each `product.odps.yaml`'s input
+ports; a dashed arrow is an input the contract does not require (`required: false`), and what its
+absence does is the port's `whenAbsent` ([chapter 23](23-crypto-as-products.md#state-complete-partial-degraded)). `quality-results` reads every product's test results as platform
+plumbing, not through a port, and `access-canary`, `query-usage` and `lineage-events` take no input
+from another product. `market-analytics/hot-gold` is paused and not compiled.
+
+```mermaid
+flowchart TB
+  subgraph capture ["market-capture"]
+    ki["kraken-instruments"]
+    kt["kraken-trades"]
+  end
+  subgraph reference ["reference-data"]
+    cal["calendars"]
+    cur["currency-master"]
+    sm["security-master"]
+  end
+  subgraph fx ["fx-reference"]
+    ecb["ecb-fx-rates"]
+    fxc["fx-crosses"]
+  end
+  subgraph analytics ["market-analytics"]
+    ct["canonical-trades"]
+    c["candles"]
+    ce["candles-eur"]
+  end
+  subgraph macro ["macro-economy"]
+    gdp["world-gdp"]
+  end
+  subgraph governance ["governance"]
+    qr["quality-results"]
+    qu["query-usage"]
+    le["lineage-events"]
+    ac["access-canary"]
+  end
+  ki --> sm
+  cur --> sm
+  sm --> kt
+  kt -.-> ct
+  ct --> c
+  cal --> ecb
+  ecb --> fxc
+  c -.-> ce
+  sm -.-> ce
+  ecb -.-> ce
+```
+
+### The thirteen, retired
+
+The products of the v3 lake, as they stood until 2026-11-26:
 
 ```mermaid
 flowchart TB
@@ -87,12 +142,12 @@ flowchart TB
 
 Product to product, from each descriptor's `inputs`. The two configuration files a product
 declares as external inputs (`config/instruments.yaml`, `config/bars.yaml`) are left off.
-`fx-reference` was declared with its owner and no product; its first, `ecb-fx-rates`, is phase
+`fx-reference` was declared with its owner and no product; its first, `ecb-fx-rates`, came in phase
 002 of the platform plan. The dotted edge was not a contract input: every domain's dbt runs
 recorded their tests in their own catalog, and `quality-results` read those tables as platform
 plumbing (below). A release carries one catalog document per product and an index (the `catalog`
-emitter, [chapter 21](21-releases-and-deploy.md#the-compiler-and-its-emitters)); the catalog site that
-shows them comes in phase 003.
+emitter, [chapter 21](21-releases-and-deploy.md#the-compiler-and-its-emitters)); the catalog site has
+shown them since phase 003 ([chapter 22](22-access-and-identity.md#the-catalog-site-and-the-dbt-docs)).
 
 ## The governance domain
 
@@ -173,10 +228,11 @@ them and `make test` includes it.
 - **The retired contracts carried no columns.** A product page took its column descriptions
   from `lake.sql`'s `COMMENT` clauses, and a column with none had an empty cell; a contract now
   declares its columns inline, descriptions included.
-- **Consistency, not truth.** An `upstreams` list that is wrong but self-consistent passes. A job
-  that starts reading a table without its contract saying so is invisible until lineage is
-  captured in phase P5.
-- **Five teams that are one person.** CODEOWNERS routes no review while every line names the
+- **Consistency, not truth.** An input list that is wrong but self-consistent passes. A job
+  that starts reading a table without its contract saying so was invisible until phase 006: the
+  release's compiled lineage now adds the `read` edges a model's SQL takes through `k2_input`, and each
+  run's OpenLineage events say what it did ([chapter 26](26-metadata-usage-and-lineage.md#lineage)).
+- **Six teams that are one person.** CODEOWNERS routes no review while every line names the
   same account; the trigger to change that is a second contributor
   ([ADR-033](../adr/ADR-033-data-mesh-four-domains.md), Revisit when).
 - **The live check was nightly, not at the write,** and it retired with the ingest. A table that
@@ -185,7 +241,7 @@ them and `make test` includes it.
 
 ## Key points
 
-- The unit of ownership is the product, not the table or the layer: five domains, one owner each; the 13 products of the v3 lake retired with it.
+- The unit of ownership is the product, not the table or the layer: six domains, one owner each, 15 products in the live release; the 13 products of the v3 lake retired with it.
 - Every contract declares its columns inline; `lake.sql`, the DDL of record for the v3 tables, retired with them.
 - Nothing generated is committed: `k2gen release` checks a tag's documents and compiles them into a sealed release ([chapter 21](21-releases-and-deploy.md)).
 
@@ -195,6 +251,6 @@ them and `make test` includes it.
 - [ADR-033](../adr/ADR-033-data-mesh-four-domains.md), the four domains and their owners;
   [ADR-046](../adr/ADR-046-governance-domain-and-quality-results.md), the fifth, governance
 - [Chapter 21](21-releases-and-deploy.md), the checks, the compiler and the release
-- [Golden path](../development/golden-path.md), adding a product
+- [Golden path](../development/golden-path.md), the index of the file, Kafka and public-API onboarding runbooks
 - [`contracts/schema/README.md`](../../contracts/schema/README.md), where each K2 field sits in an ODCS contract
 - [09-lake-layers.md](09-lake-layers.md), [13-schema-design.md](13-schema-design.md), [14-partitioning-strategy.md](14-partitioning-strategy.md), the tables the retired products were made of

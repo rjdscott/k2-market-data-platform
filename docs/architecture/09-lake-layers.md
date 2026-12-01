@@ -11,4 +11,5 @@ after a backup, and the chapter is archived unchanged at
 [`legacy/v3-lake-ingest/docs/architecture/09-lake-layers.md`](../../legacy/v3-lake-ingest/docs/architecture/09-lake-layers.md),
 beside the code that built them under [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/).
 [Chapter 20](20-target-data-product-platform.md) is the target that replaces it, phase by phase:
-each product keeps only the layers that add a guarantee, in a namespace of its own.
+each product keeps only the layers that add a guarantee, in a namespace of its own. What runs now
+is [chapter 23](23-crypto-as-products.md).

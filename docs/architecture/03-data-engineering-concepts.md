@@ -10,8 +10,9 @@ see it.
 **Retired, 2026-11-26.** The v3 lake ingest is retired ([ADR-056](../adr/ADR-056-unified-data-product-platform.md),
 phase 000 of the [platform plan](../plans/2026-11-26-unified-product-platform/README.md)): its DAGs, its raw,
 bronze, silver, gold and audit tables and its dbt marts were backed up and dropped, and its code, tests and
-chapters 08 and 09 are archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/). No live crypto
-data lands in the lake until phase 004, and ClickHouse is paused
+chapters 08 and 09 are archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/). Since phase 004
+(2026-11-29) live Kraken data lands in the lake again, as products that apply the same ideas one product at a
+time ([chapter 23](23-crypto-as-products.md)), and ClickHouse is paused
 ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)). The concepts stand; each
 **K2.** paragraph below says, in the past tense, how the retired pipeline applied one, and
 [chapter 20](20-target-data-product-platform.md) is the target that applies them next.

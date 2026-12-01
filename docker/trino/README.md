@@ -4,8 +4,9 @@ One Trino node, the `trino` service in `docker-compose.yml`: SQL over the Iceber
 through the Lakekeeper REST catalog, and the engine dbt builds on
 ([ADR-035](../../docs/adr/ADR-035-trino-and-dbt-for-marts.md)). The old pipeline that filled the
 lake, Spark from raw to gold and the dbt marts, is retired to
-[`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/) and its tables dropped: the lake holds
-no crypto table until phase `004`, and dbt builds again from phase `002`. Where Trino may write,
+[`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/) and its tables dropped: live crypto data
+reached the lake again as products ([chapter 23](../../docs/architecture/23-crypto-as-products.md)),
+and dbt builds each product's silver and gold. Where Trino may write,
 and who may, is
 [ADR-044](../../docs/adr/ADR-044-producer-lake-and-domain-mart-warehouses.md):
 
@@ -62,8 +63,8 @@ it in the dbt profile.
 ([ADR-060](../../docs/adr/ADR-060-trino-logins-by-password-over-tls-under-a-local-ca.md); `make tls`,
 `make password PRINCIPAL=<id>`, secrets under `${K2_SECRETS}`, never the repository). Until
 2026-11-27 the user was the unchecked `X-Trino-User` header. Lakekeeper is still unauthenticated
-and is fenced by network instead (ADR-059 part 7). Trino's S3 keys are `K2_TRINO_S3_*`, MinIO's
-root pair until phase 002 gives it a scoped key.
+and is fenced by network instead (ADR-059 part 7). Trino's S3 keys are `K2_TRINO_S3_*`, its own pair
+(`make engine-keys`), not MinIO's root pair.
 
 **The startup log and the S3 keys.** Trino logs every catalog property at start, one INFO
 line each under `io.trino.bootstrap.catalog.<catalog>`, and masks only what the connector

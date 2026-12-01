@@ -1,6 +1,6 @@
 # ADR-031: A governed, self-serve platform layer over the lake
 
-**Status:** Proposed; its remaining phases, P4 to P7, **superseded by [ADR-056](ADR-056-unified-data-product-platform.md)** (2026-11-26); P0 to P3 stand
+**Status:** Accepted (2026-12-02); its remaining phases, P4 to P7, **superseded by [ADR-056](ADR-056-unified-data-product-platform.md)** (2026-11-26); P0 to P3 stand, built and released as `v3.0.0-alpha.1`, see Outcome (2026-12)
 **Date:** 2026-11-24
 **Author:** Rob Scott
 **Category:** Architecture (umbrella)
@@ -148,3 +148,31 @@ second read path needs entitlements, which means catalog-level auth and a new de
 *2026-11-25: the 20 CPU / 36 GiB ceiling this ADR committed to is superseded by
 [ADR-045](ADR-045-ceiling-25-cpu-48-gib.md) (25 CPU / 48 GiB); the revisit trigger on the
 default bootstrap total fired that day, when Trino took the peak to 21.30 CPU / 36.812 GiB.*
+
+---
+
+## Outcome (2026-12)
+
+**P0 to P3 were built and released as `v3.0.0-alpha.1` on 2026-11-26** (CHANGELOG), with these
+decisions Accepted: product contracts checked by
+`k2gen` ([ADR-032](ADR-032-odcs-contracts-and-k2gen.md)), four domains
+([ADR-033](ADR-033-data-mesh-four-domains.md)), Airflow 3 ([ADR-034](ADR-034-airflow-3-replaces-prefect.md)),
+Trino and dbt ([ADR-035](ADR-035-trino-and-dbt-for-marts.md)), and, outside the reserved block, a
+warehouse per domain ([ADR-044](ADR-044-producer-lake-and-domain-mart-warehouses.md)), the 25 CPU / 48 GiB
+ceiling ([ADR-045](ADR-045-ceiling-25-cpu-48-gib.md)), the governance domain
+([ADR-046](ADR-046-governance-domain-and-quality-results.md)) and the batch audit
+([ADR-047](ADR-047-ingest-batch-audit-after-publish.md)). ADR-036 was decided later, revised, with
+ADR-056.
+
+**P4 to P7 were superseded by ADR-056 the same day**, and phase 000 of its plan retired much of what P1
+to P3 had built on the old pipeline: the lake DAGs, the dbt marts and the old-format product contracts,
+archived in `legacy/v3-lake-ingest/`. Airflow, Trino, the domains and the governance domain stand.
+Numbers 037 to 042 were never written. What they reserved arrived under ADR-056 by other routes, or not
+yet: foreign-exchange reference data as products ([ADR-028](ADR-028-non-goals-and-honest-limits.md)'s
+Outcome of 2026-12); lineage as OpenLineage events
+([ADR-065](ADR-065-lineage-events-from-the-run-path-posted-after-each-run.md)), with a catalog site
+generated per release in place of OpenMetadata; entitlements on Trino
+([ADR-059](ADR-059-access-rules-compiled-default-deny-over-two-catalogs-per-domain.md) to
+[ADR-061](ADR-061-readers-see-dbt-outputs-through-a-view-over-the-tested-tag.md)); releases with a
+changelog ([ADR-058](ADR-058-deploy-sealed-releases-by-pointer-swap.md), `CHANGELOG.md`). No controls
+catalogue and no SLOs are built. The status stays Proposed: accepting the built part is the owner's act.

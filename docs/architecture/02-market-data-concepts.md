@@ -10,8 +10,9 @@ and where to see it. Read straight through, or jump from a link in a later chapt
 **Retired, 2026-11-26.** The v3 lake ingest is retired ([ADR-056](../adr/ADR-056-unified-data-product-platform.md),
 phase 000 of the [platform plan](../plans/2026-11-26-unified-product-platform/README.md)): its raw, bronze,
 silver, gold and audit tables were backed up and dropped, and its code and chapters 08 and 09 are archived in
-[`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/). No live crypto data lands in the lake until phase 004,
-and ClickHouse is paused ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)). The
+[`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/). Since phase 004 (2026-11-29) live Kraken data lands in
+the lake again, as products ([chapter 23](23-crypto-as-products.md)), and ClickHouse is paused
+([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)). The
 concepts stand, and so do the capture-side choices; where a **K2.** paragraph says what a lake layer did, it is
 the record of that retired pipeline, and [chapter 20](20-target-data-product-platform.md) is the target that
 replaces it.
@@ -109,7 +110,8 @@ repeats the mapping). Carry both, mapped from one registry.
 capture keys topics by the canonical symbol. In the retired lake, silver carried both columns
 and gold used `canonical_symbol`, as ClickHouse does; the lifecycle lived in the retired SCD2
 dimension `dim_instrument`, read as of the trade's timestamp ([ADR-030](../adr/ADR-030-scd2-security-master.md)),
-which phase 004's security master replaces.
+replaced since phase 004 by the `security-master` product, whose type-2 `venue_symbol` resolves each
+Kraken trade's symbol as of its time ([chapter 23](23-crypto-as-products.md)).
 See [09](09-lake-layers.md), [12](12-data-strategy.md).
 
 ## Trades and replays
@@ -143,7 +145,9 @@ touches.
 materialised `ohlcv_{1m,5m,1h,1d}` by recomputing every bucket a batch touched, with the total
 order `(exchange_ts, recv_ts_ns, trade_seq)`. Three engines (lake, ClickHouse, DuckDB) were
 compared at a pinned snapshot by `make parity-ohlcv`, which printed the number of differing
-buckets; the gate now prints a SKIP naming phase 004, where it is re-pinned. See [10](10-clickhouse-gold.md), [08](08-lake-ingest.md).
+buckets. Since phase 004 the `candles` product recomputes each touched bucket the same way, and
+`make parity-ohlcv` compares it with DuckDB's recomputation from `canonical-trades` at the snapshot one
+build read ([23](23-crypto-as-products.md)). See [10](10-clickhouse-gold.md), [08](08-lake-ingest.md).
 
 ## BBO and book features
 

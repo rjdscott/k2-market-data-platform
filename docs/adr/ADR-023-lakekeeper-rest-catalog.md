@@ -1,6 +1,6 @@
 # ADR-023: Lakekeeper REST catalog on MinIO
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-02); built in Phase D and the lake's catalog since, see Outcome (2026-12)
 **Date:** 2026-08-26
 **Author:** Rob Scott
 **Category:** Storage
@@ -202,3 +202,25 @@ property stops being insurance and starts being load-bearing.
 ## Outcome
 
 _To be appended after the Phase D burn-in._
+
+## Outcome (2026-12)
+
+**Built in Phase D and the catalog of every lake table since.** Lakekeeper replaced the Hadoop catalog
+with Phase D (tag `v3-phase-d`, 2026-08-27, image `v0.13.3`) and runs `v0.13.9` today
+(`docker-compose.yml`), holding the producer lake `k2` and a warehouse per data domain
+([ADR-044](ADR-044-producer-lake-and-domain-mart-warehouses.md),
+[ADR-059](ADR-059-access-rules-compiled-default-deny-over-two-catalogs-per-domain.md)). Three things
+changed around it:
+
+- **It has no login, so it is fenced by network.** Since 2026-11-27 it sits alone on network
+  `k2-catalog` with no host port, checked by `make catalog-fence` (ADR-059 part 7 and its Outcomes).
+- **It signs nothing.** Remote signing and STS are off on every warehouse, so MinIO checks each engine's
+  own storage key ([ADR-054](ADR-054-a-storage-key-per-engine-with-catalog-signing-off.md), from
+  `v3.0.0-alpha.4`).
+- **Its memory follows the snapshot history it serves.** On 2026-11-29 the run-record table's
+  unexpired snapshots, which it loaded whole on every load and commit, got it killed at its 256M limit 8
+  times between 00:37 and 03:20 UTC, failing five runs; the run records are now expired every hour and
+  its limit is 512M ([ADR-010](ADR-010-resource-budget.md)'s Outcome addendum of 2026-11-29; CHANGELOG
+  `3.0.0-alpha.7`, Fixed).
+
+The status stays Proposed: accepting the decision is the owner's act.

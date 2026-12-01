@@ -14,10 +14,11 @@ shape until 2026-11-26 ([ADR-026](../adr/ADR-026-four-layer-lake-and-gold-served
 decides were the v3 strategy. The ingest that built the layers is retired and its tables and marts
 were dropped after a backup ([ADR-056](../adr/ADR-056-unified-data-product-platform.md); code archived
 in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/)), ClickHouse is paused
-([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)), and no live crypto data
-lands in the lake until phase 004 of the [platform plan](../plans/2026-11-26-unified-product-platform/README.md).
-The strategy below is kept as the record of that decision; the target's layout, a namespace per product
-with only the layers that add a guarantee, is [chapter 20](20-target-data-product-platform.md).
+([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)). Since phase 004 (2026-11-29)
+of the [platform plan](../plans/2026-11-26-unified-product-platform/README.md) live Kraken data lands in the lake
+again, in the target's layout, a namespace per product with only the layers that add a guarantee
+([chapter 23](23-crypto-as-products.md), [chapter 20](20-target-data-product-platform.md)). The strategy below
+is kept as the record of that decision.
 
 **Frame.** This repository is a single-host, production-quality *demonstration* of the
 design. Every mechanism is real and measured; the host is not. The same layers map onto a
@@ -137,8 +138,10 @@ exporter ([capacity-model.md](15-capacity-model.md)).
 
 **Revisit when** either gauge crosses 80 %, or the measured ClickHouse gold growth exceeds
 1 GB/day for a week, then either the box grows or the hot window gets a TTL again, and the
-ADR records which. Neither gauge runs while the lake is empty and ClickHouse is paused; the
-trigger returns with the lake metrics in phase 004.
+ADR records which. Neither gauge runs: ClickHouse is paused, and the lake gauge retired with the
+`lake-metrics` exporter and did not return with the products in phase 004, so the products' bytes on disk
+are not exported. The disk the Docker volumes share is watched by `DockerDiskUsageHigh`, read from
+Redpanda's own disk gauges ([failure-modes.md](16-failure-modes.md)).
 
 ## Raw pcap: the phase after E
 
@@ -161,7 +164,8 @@ regulatory replay need; latency is measured and reported, never optimised for
 ## The security master
 
 > **Retired, 2026-11-26.** The two dimensions below were dropped with the lake ingest; phase 004
-> of the plan builds the security master again as the `reference-data/security-master` product.
+> of the plan built the security master again as the `reference-data/security-master` product
+> (2026-11-29, [chapter 23](23-crypto-as-products.md)).
 >
 > **Two of the four rows below landed on 2026-08-29 — [ADR-030](../adr/ADR-030-scd2-security-master.md).**
 > The lake's `dim_instrument` and `dim_venue` (since retired) were Kimball type-2 dimensions: a stable

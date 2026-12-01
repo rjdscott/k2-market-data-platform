@@ -146,7 +146,7 @@ lands, because the landing is the record of what arrived.
 | Message | What it means |
 |---------|---------------|
 | `fetch failed: https://<host>: <the lookup error>`, Python's own text, such as `[Errno -3] Temporary failure in name resolution` | the host's name did not resolve from network `k2-egress` |
-| `fetch failed: https://<host>: <OSError type>: <message>` | the connection or the read failed: `ConnectionRefusedError`, `TimeoutError` (30 s per read, 10 s per connect), `SSLCertVerificationError` (the certificate chain or name did not verify; TLS verification cannot be turned off) |
+| `fetch failed: https://<host>: <OSError type>: <message>` | the connection or the read failed: `ConnectionRefusedError`, `TimeoutError` (10 s per connect, 30 s per read of the handshake and the body; the response's head may take what is left of the 300 s deadline, since a publisher building its answer is not a stalled transfer), `SSLCertVerificationError` (the certificate chain or name did not verify; TLS verification cannot be turned off) |
 | `fetch failed: https://<host>: HTTP <status>` | the publisher answered other than 200 or a redirect |
 | `fetch failed: https://<host>: past the 300 s deadline` | the whole download, redirects included, took over 300 s |
 | `fetch failed: https://<host>: the body ended <n> bytes short of its Content-Length` | the connection closed before the body the publisher announced had arrived |

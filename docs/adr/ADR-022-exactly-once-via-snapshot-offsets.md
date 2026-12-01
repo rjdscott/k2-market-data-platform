@@ -1,6 +1,6 @@
 # ADR-022: Exactly-once ingest via Kafka offsets in the Iceberg snapshot summary
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-02); built in Phase D, and kept by [ADR-063](ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md) for each Kafka product, live from `v3.0.0-alpha.6`; see Outcome (2026-12)
 **Date:** 2026-08-26
 **Author:** Rob Scott
 **Category:** Ingestion
@@ -281,3 +281,23 @@ may read, and why nothing is cached", and in the Phase D deployment gate.
 reports a non-abutting range once compaction and expiry have run against a table
 built by a bounded, many-run cold start. The "Revisit when" trigger above is
 unchanged.
+
+## Outcome (2026-12)
+
+**Built in Phase D (tag `v3-phase-d`, 2026-08-27), retired with the old ingest, and kept by the Kafka
+connector that replaced it.** Stage 1 of the old ingest committed each batch with its end offsets in the
+snapshot summary until the pipeline retired on 2026-11-26
+([ADR-056](ADR-056-unified-data-product-platform.md)). [ADR-063](ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md),
+Accepted 2026-11-28, keeps this decision for each Kafka product: `docker/lake/kafka.py` plans the next
+range from the end offsets (`k2.kafka-offsets`) of the landing's newest connector snapshot, and lands the
+records and those offsets in one commit that requires `main` unmoved, so of two loads at once only one
+lands; a loss accepted by hand is recorded in `k2.kafka-gaps`, cumulative
+([glossary](glossary.md#kafka-landing-through-offset-and-accepted-loss)). It runs live for
+`market-capture/kraken-trades` from the `v3.0.0-alpha.6` release candidates (2026-11-28), and
+`make product-verify`, run on the live stack against `rc.1`, found every landing commit's offset ranges
+whole and abutting (CHANGELOG `3.0.0-alpha.6`).
+
+The burn-in question above, offset continuity after compaction and expiry over a many-run cold start,
+was never closed on the old tables, which were dropped; each Kafka product's daily maintenance now
+checks whole-table offset continuity (CHANGELOG `3.0.0-alpha.6`, Added). The status stays Proposed:
+accepting the decision is the owner's act, though the Accepted ADR-063 already rests on it.

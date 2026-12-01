@@ -7,8 +7,9 @@
 **Retired, 2026-11-26.** The Iceberg tables whose layout this chapter sets out (raw, bronze, silver,
 gold, audit, and the dbt marts) were dropped after a backup when the v3 lake ingest retired
 ([ADR-056](../adr/ADR-056-unified-data-product-platform.md); DDL and code archived in
-[`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/)), and no live crypto data lands in the lake until phase 004 of the
-[platform plan](../plans/2026-11-26-unified-product-platform/README.md). ClickHouse is paused
+[`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/)). Since phase 004 (2026-11-29) of the
+[platform plan](../plans/2026-11-26-unified-product-platform/README.md) live Kraken data lands in the lake again
+as products, each table's partitioning and sort in its contract ([chapter 23](23-crypto-as-products.md)). ClickHouse is paused
 ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)). The Redpanda section
 describes what runs; the Iceberg and ClickHouse sections are kept as the record of the layout and its
 arithmetic, which the target's products take their own layouts from
@@ -373,8 +374,9 @@ docker exec k2-redpanda rpk topic describe -p market.crypto.v3.raw.binance
 
 The Iceberg checks this section held read the retired tables' file metadata (`<table>.files`
 in Spark, `"<table>$files"` in Trino): files, sizes and rows per partition, and per-file
-symbol bounds to see whether sort-order pruning worked. They have no table to read until phase
-004's first product lands; the queries are in this page's history
+symbol bounds to see whether sort-order pruning worked. The products of phase 004 have tables to
+read again, with the layouts their contracts declare, but the checks have not been re-run on them;
+the queries are in this page's history
 (`git log -p -- docs/architecture/14-partitioning-strategy.md`).
 
 Rules of thumb used here, and what each one means if it trips:

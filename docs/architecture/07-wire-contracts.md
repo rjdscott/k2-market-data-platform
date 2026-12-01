@@ -1,16 +1,18 @@
 # 07. Redpanda and the wire contracts
 
-> **You will learn** the nine topics, the three Avro records, keying, retention and registry compatibility.
+> **You will learn** the nine market topics, the three Avro records, keying, retention and registry compatibility, and the two governance topics beside them.
 > **Read this if** you produce to or consume from the topics, or you are changing a schema.
 > **Before this** chapters 04 and 05.
 
-**Retired, 2026-11-26.** Both readers this chapter names are stood down: the v3 lake ingest is retired
-([ADR-056](../adr/ADR-056-unified-data-product-platform.md); its code and chapters 08 and 09 are archived in
-[`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/)) and ClickHouse is paused
+**Readers, since phase 004.** Both readers this chapter was written around are stood down: the v3 lake ingest
+retired on 2026-11-26 ([ADR-056](../adr/ADR-056-unified-data-product-platform.md); its code and chapters 08 and
+09 are archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/)) and ClickHouse is paused
 ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)). The captures still produce
-to every topic and the contract is unchanged; nothing consumes the topics until the target's Kafka connector
-in phase 004 of the [platform plan](../plans/2026-11-26-unified-product-platform/README.md)
-([chapter 20](20-target-data-product-platform.md)).
+to every topic and the contract is unchanged. Since phase 004 (2026-11-29) one product reads one market topic:
+`kraken-trades`' Kafka connector reads `market.crypto.v3.raw.kraken` by offset range
+([chapter 23](23-crypto-as-products.md)); the other eight have no reader. Since phase 006 two governance
+topics carry the platform's records about itself, each landed by its own product
+([chapter 26](26-metadata-usage-and-lineage.md)).
 
 ## Problem
 
@@ -52,9 +54,11 @@ level, with prices and quantities as `int64` scaled by 1e-8 and `recv_ts_ns` in 
 header, because three runtimes have to decode the same bytes to the same value without negotiating, and an
 integer is the only numeric type all three agree on exactly.**
 
-A single Redpanda broker with the registry built in carries nine topics and three Avro records. It is a
+A single Redpanda broker with the registry built in carries nine market topics and three Avro records, and
+since phase 006 two governance topics, `k2.governance.query-usage` and `k2.governance.openlineage`, of JSON
+events at one partition and 48 h each ([`docker/redpanda/init.sh`](../../docker/redpanda/init.sh)). It is a
 buffer with retention, not storage: a lake consumer reads it by offset range and keeps the record (the
-retired v3 ingest did; the target's Kafka connector will), and ClickHouse read it for freshness until its pause. The cost: a topic is no longer readable by eye, and the registry now gates every produce.
+retired v3 ingest did; since phase 004 each Kafka product's landing does), and ClickHouse read it for freshness until its pause. The cost: a topic is no longer readable by eye, and the registry now gates every produce.
 
 ## How it works
 
@@ -69,8 +73,7 @@ flowchart TB
   end
   CAP -->|"key = canonical symbol · 12 partitions"| RAW & TRD & BK
   CAP -.->|"schema id at start"| REG
-  RAW -.-> LK["lake ingest (offset range), retired"]
-  TRD & BK -.-> LK
+  RAW -->|"raw.kraken only"| KT["kraken-trades connector<br/>Spark, by offset range"]
   TRD & BK -.-> CH["ClickHouse Kafka engines, paused"]
 ```
 
@@ -115,7 +118,7 @@ and are compiled into the capture binary (`include_str!`), so the producer canno
 | One wire format, tested | `tests/test_wire_format.py` decodes fixtures against the `.avsc` files; CI `python` job |
 | Producer-side durability | `enable.idempotence`, `acks=all` in `sink.rs`; drops are counted, never silent |
 | Retention budgeted, then measured | `init.sh`: 20 GB slice arithmetic plus the 2026-08-26 measurement; `15-capacity-model.md` scores it |
-| Broker health alerted from the producer side | `CaptureProduceErrors`; the consumer-side alerts (lake ingest lag, ClickHouse feed staleness) were removed with their consumers, and a consumer's alerts return in phase 004 |
+| Broker health alerted from the producer side | `CaptureProduceErrors`; the consumer-side alerts (lake ingest lag, ClickHouse feed staleness) were removed with their consumers. Since phase 004 a Kafka product's reader is watched through its DAG: `ProductRunFailed_kraken_trades` and `ProductStale_kraken_trades`, compiled into each release ([11](11-observability.md)) |
 
 ## Trade-offs
 
@@ -124,15 +127,16 @@ and are compiled into the capture binary (`include_str!`), so the producer canno
 - **`--smp 1`.** One core holds 108 partitions at the measured ~900 frames/s
   ([benchmarks](../benchmarks/2026-08-27.md#ingestion--capture-tier)); CPU-bound, not throughput.
 - **Retention as deadline.** An ingest outage past 48 h loses raw frames; the retired lake recorded the hole
-  rather than pretending ([lake-ingest.md](08-lake-ingest.md)). With no consumer until phase 004, the first
-  connector starts at the log start, and nothing older is recovered.
+  rather than pretending ([lake-ingest.md](08-lake-ingest.md)). A Kafka product whose committed offset falls
+  below the log start fails every run until an operator's accept-data-loss run records the lost range
+  ([accept-data-loss.md](../runbooks/accept-data-loss.md)); the venues do not replay it.
 - **A field is forever.** `BACKWARD_TRANSITIVE` means no field is ever removed or renamed.
 
 ## Key points
 
-- Nine topics, three records, one format, registry on the only path: a schema mistake fails the capture at
+- Nine market topics, three records, one format, registry on the only path: a schema mistake fails the capture at
   boot (`warm_up` resolves every subject before the first frame); `redpanda-init` only warns.
 - `int64` at 1e-8 is the numeric contract; >8 decimal places is rejected and counted at capture.
 - The canonical-symbol key makes ordering a property, not a coincidence; it also makes partitions uneven.
 - Redpanda is a 48 h / 7 d buffer, not the archive. The lake's raw table was the archive until the v3
-  ingest retired; in the target, each product's landing is.
+  ingest retired; since phase 004, each Kafka product's landing is, for the topic it reads.

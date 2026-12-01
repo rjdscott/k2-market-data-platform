@@ -4,23 +4,28 @@
 > **Read this if** you read nothing else; everyone, first.
 > **Before this** nothing.
 
-**Retired, 2026-11-26.** The v3 lake ingest is retired ([ADR-056](../adr/ADR-056-unified-data-product-platform.md),
-phase 000 of the [platform plan](../plans/2026-11-26-unified-product-platform/README.md)): its DAGs, its raw,
-bronze, silver, gold and audit tables and the dbt marts read from them were backed up and dropped, and its code,
-tests and chapters 08 and 09 are archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/). No live
-crypto data lands in the lake until phase 004; the captures still publish to Redpanda, and ClickHouse is paused
+**What runs.** The live release is `v3.0.0-beta.2`, the demo point of the
+[platform plan](../plans/2026-11-26-unified-product-platform/README.md) ([ADR-056](../adr/ADR-056-unified-data-product-platform.md)):
+15 data products in six domains, one Airflow DAG each. Since phase 004 (2026-11-29) live crypto data reaches the
+lake again as products: Kraken's trades land from Redpanda every five minutes, its listing from the venue's public
+API, and a security master, canonical trades and candles build from them ([chapter 23](23-crypto-as-products.md)).
+Readers query by SQL through Trino and by REST through k2-api, and find products on the catalog site
+([chapter 22](22-access-and-identity.md)). ClickHouse is paused
 ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)). [Chapter 20](20-target-data-product-platform.md)
-is the target that replaces it, phase by phase. This chapter's purpose, non-goals and principles stand; where it
-says what the lake holds, it now says what the retired pipeline held.
+is the target. History: the v3 lake ingest, which built a raw, bronze, silver and gold lake for every venue in one
+job, retired on 2026-11-26 and is archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/); where this
+chapter says what that pipeline held, it says so.
 
 ## What it is
 
-K2 is a market data platform for quantitative research. It takes live trades from three
-crypto exchanges over public WebSocket feeds and publishes every frame, verbatim and decoded,
-to Redpanda, with Trino for SQL over an Iceberg lake and Airflow 3 as the scheduler. Until
-the retirement above, a Spark batch ingest archived every frame verbatim to the lake and
-derived typed and canonical layers from that archive, and ClickHouse served the canonical
-layer for dashboards and fast queries. It runs on one host inside a declared ceiling of
+K2 is a market data platform for quantitative research, being rebuilt into a data product
+platform. It takes live trades from three crypto exchanges over public WebSocket feeds and
+publishes every frame, verbatim and decoded, to Redpanda. Products land from there and from
+public files and APIs into an Iceberg lake, are built into silver and gold by dbt through
+Trino, and are read by SQL and REST; Airflow 3 schedules them. Kraken is the only venue in the
+lake so far. Until the retirement above, a Spark batch ingest archived every frame of every
+venue to the lake and derived typed and canonical layers from that archive, and ClickHouse
+served the canonical layer for dashboards and fast queries. It runs on one host inside a declared ceiling of
 25 CPU / 48 GiB at the bootstrap peak ([ADR-045](../adr/ADR-045-ceiling-25-cpu-48-gib.md));
 the services and their limits are what `scripts/check-budget.py` prints, per service in
 [docker-resources.md](../operations/docker-resources.md). While the platform is built, the
@@ -32,11 +37,13 @@ Three properties define it, and the rest of the book is their consequences:
 1. **The lake is the record.** In the retired ingest the raw table held every byte
    received and was never expired; bronze, silver, gold and ClickHouse were functions of it
    and could be rebuilt ([09](09-lake-layers.md), [ADR-018](../adr/ADR-018-v3-lake-first-rust-capture.md)).
-   The target keeps the rule per product: a verbatim landing first ([20](20-target-data-product-platform.md)).
-2. **Correctness is proven, not asserted.** Sequence and checksum checks at capture and
-   chaos scripts with measured recovery run today; the nightly per-layer audits retired
-   with the ingest, and the candle parity and lake-verify gates print a SKIP naming phase
-   004 ([11](11-observability.md)).
+   The products keep the rule: a Kafka product's landing holds every record it read, byte for
+   byte, and is never expired, and `make rebuild` builds the product again from it ([23](23-crypto-as-products.md)).
+2. **Correctness is proven, not asserted.** Sequence and checksum checks at capture, an audit
+   of every bronze batch before it publishes, dbt tests that roll a failed build back,
+   `make product-verify` and `make parity-ohlcv` on the live products, and chaos scripts with
+   measured recovery run today; the nightly per-layer audits retired with the ingest, and
+   `make lake-verify` prints a SKIP naming phase 004 ([11](11-observability.md), [16](16-failure-modes.md)).
 3. **Every number has a provenance.** Anything quoted in these pages cites the benchmark
    file and the command that produced it ([benchmarks](../benchmarks/README.md)).
 
@@ -55,8 +62,9 @@ is [ADR-028](../adr/ADR-028-non-goals-and-honest-limits.md).
   ([16](16-failure-modes.md)); nothing survives a dead disk.
 - **Not full depth, not L3, not multi-asset.** Trades, and top-20 L2 at 1 Hz when book
   capture resumes, crypto only; no equities or futures path is designed.
-- **Not a query service.** Reads are SQL through Trino over the lake. There is no API and no
-  load test above 1x.
+- **Not a query service.** Reads are SQL through Trino and REST through k2-api, both read-only
+  over each product's tested snapshot, each request run on Trino as its caller
+  ([22](22-access-and-identity.md)). There is no load test above 1x.
 
 ## Where it sits
 
@@ -64,17 +72,21 @@ is [ADR-028](../adr/ADR-028-non-goals-and-honest-limits.md).
 |---|---|---|---|
 | Capture (Rust, one process per venue) | receiving, stamping, publishing | live | the venue only |
 | Redpanda | 48 h raw buffer, 7 d derived | live | the venue only |
-| Iceberg lake | no live data until phase 004; the v3 layers are retired | n/a | each product's landing (target) |
+| Iceberg lake | 15 products: each connector's landing and bronze, dbt's silver and gold ([23](23-crypto-as-products.md)) | Kraken trades and candles every 5 min; listings, security master and governance hourly; file and API products daily or weekly | a Kafka product's bronze from its landing, every dbt output from its inputs (`make rebuild`); a landing from its source only |
+| Trino and k2-api | SQL and REST over each output's tested snapshot ([22](22-access-and-identity.md)) | the newest tested build | n/a, they hold no data |
 | ClickHouse `gold` | paused ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)) | n/a | n/a while paused |
 | Notebooks (DuckDB) | archived in `legacy/v3-lake-ingest/notebooks/` | n/a | n/a |
 
-Until the retirement, two consumers read the same topics: ClickHouse for the head, the lake
-for the record, and the lake won any disagreement ([10](10-clickhouse-gold.md)). Today
-neither reads them; the lake's next consumer is phase 004's first product.
+Until the retirement, two consumers read every topic: ClickHouse for the head, the lake
+for the record, and the lake won any disagreement ([10](10-clickhouse-gold.md)). Today one
+product reads one market topic: `kraken-trades` reads `market.crypto.v3.raw.kraken`, and the
+other eight market topics have no reader until the plan widens crypto. No reader holds a
+grant on a Kraken-derived product until Kraken's terms of reuse are recorded ([23](23-crypto-as-products.md)).
 
 ## Fits and does not fit
 
-**Fits**, once the lake holds live data again. Intraday and historical research over every trade and a 1 Hz top-20 book,
+**Fits**, today for Kraken's trades and candles, and for every venue and the 1 Hz top-20 book
+as the plan widens crypto. Intraday and historical research over every trade and a 1 Hz top-20 book,
 cross-venue comparison on one `canonical_symbol`, live dashboards on candles computed on
 read, and learning a lakehouse end to end: exactly-once ingest, medallion layers, table
 maintenance, audits, all small enough to read.
@@ -89,13 +101,15 @@ Each rule names where it is enforced; a rule with no enforcement is a slogan.
 1. **The budget is a constraint, not a goal.** Every service declares CPU and memory
    limits; CI fails if one is missing. Enforced by `.github/workflows/ci.yml` (compose job)
    and [ADR-010](../adr/ADR-010-resource-budget.md).
-2. **Idempotency over coordination.** Retries, replays and reloads must be free. Enforced,
-   while they ran, by offsets committed inside the Iceberg snapshot ([08](08-lake-ingest.md),
-   retired; `docker/lake/offsets.py` is kept for the new connectors) and
-   `ReplacingMergeTree` keys in ClickHouse ([10](10-clickhouse-gold.md), paused).
+2. **Idempotency over coordination.** Retries, replays and reloads must be free. Enforced by
+   offsets committed inside the Iceberg snapshot: since phase 004 a Kafka product's landing
+   commits its end offsets with its records ([23](23-crypto-as-products.md)), as the retired
+   ingest did ([08](08-lake-ingest.md)); and by `ReplacingMergeTree` keys in ClickHouse
+   ([10](10-clickhouse-gold.md), paused).
 3. **Raw survives normalisation.** Nothing decodes before it is archived. Enforced by
-   `RawMessage` produced first for every frame ([05](05-capture.md)); the lake's raw table,
-   with no expiry, retired with the ingest ([09](09-lake-layers.md)).
+   `RawMessage` produced first for every frame ([05](05-capture.md)) and, since phase 004, by a
+   Kafka product's landing, every record byte for byte and never expired ([23](23-crypto-as-products.md));
+   the lake's raw table, with no expiry, retired with the ingest ([09](09-lake-layers.md)).
 4. **Isolate at the blast radius.** One capture process per venue; a venue outage takes one
    container. Enforced by the compose topology and `scripts/chaos/capture-kill.sh`
    (`CaptureDown` fired at 119 s under a 150 s kill, `scripts/chaos/results/2026-08-26.tsv`).
@@ -105,7 +119,8 @@ Each rule names where it is enforced; a rule with no enforcement is a slogan.
    [ADR-008](../adr/ADR-008-eliminate-prefect-orchestration.md), whose `## Outcome`
    records the reversal on the record.
 6. **Instrument it, then say what is not instrumented.** Alert rules as code in
-   `docker/prometheus/rules/`, chaos results as files, and a stated list of gaps: alerts
+   `docker/prometheus/rules/` and three alerts per product DAG compiled into each release,
+   chaos results as files, and a stated list of gaps: alerts
    reach one Slack channel and page nobody, every rule carries a runbook annotation (gate (d2) of `scripts/check-docs.sh`),
    and not every rule has a unit test ([11](11-observability.md)).
 
@@ -118,9 +133,9 @@ runbook in the same PR.
 
 - A research platform on public feeds: complete, provable, reproducible; not fast enough
   to trade on and not built to stay up through hardware loss.
-- The lake is the record; ClickHouse, the products and the notebooks are disposable. While
-  the platform is rebuilt the lake holds no live data, ClickHouse is paused and the
-  notebooks are archived.
+- The lake is the record; ClickHouse, the products' derived tables and the notebooks are
+  disposable. While the platform is rebuilt the lake holds Kraken alone of the three venues,
+  ClickHouse is paused and the notebooks are archived.
 - 25 CPU and 48 GiB at the bootstrap peak are a stated constraint, and CI enforces the
   declaration.
 - Every principle names the file, test or alert that holds it; every number names its

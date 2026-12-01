@@ -12,13 +12,18 @@ docker/
 ├── clickhouse/           # ClickHouse gold hot tier, paused behind profile hot-gold (ADR-057)
 │   ├── config.xml        # Server config (Kafka Engine, compression, Prometheus exporter)
 │   └── ddl/              # gold tables (10-gold-tables.sql, tested by make test-clickhouse) + Kafka feeds (20-gold-kafka.sql)
-├── lake/                 # v3 Iceberg lake on Lakekeeper + MinIO (ADR-018); the old ingest is in legacy/v3-lake-ingest/
+├── lake/                 # v3 Iceberg lake on Lakekeeper + MinIO (ADR-018) and the Spark run path: see lake/README.md; the old ingest is in legacy/v3-lake-ingest/
 │   ├── init-lake.sh      # One-shot bootstrap: bucket, catalog, warehouse k2, the warehouses of the release's storage plan
+│   ├── connector.py, kafka.py, expire.py, maintain.py  # the Spark tasks of a product's DAG: land, audit, publish, expire, maintain
 │   ├── offsets.py        # Consumed offsets in the Iceberg snapshot summary (ADR-022)
 │   ├── wire.py           # Confluent framing + schema-registry lookup
-│   ├── bars.py, books.py # Event bars and the book replay, kept for the new connectors
+│   ├── minio/policies/   # The scoped MinIO policy of each engine key
 │   └── spark_conf.py     # lake_session(), the only `lake` catalog config; --smoke self-check
-├── airflow/              # Airflow 3 image and its tests (ADR-034); no DAG until phase 002
+├── airflow/              # Airflow 3 image, statsd mapping, tests, and dags/factory.py: one DAG per product of the deployed release (ADR-034)
+├── dbt-runner/           # The dbt one-shot of each run and its wrapper k2_dbt.py (builds a product's silver and gold)
+├── fetch/                # The fetch one-shot: a file or public-API product's bytes, on network k2-egress alone
+├── tools/                # The tools image: deploy, backup, restore and verify tasks run in a one-shot (k2tools.py)
+├── alertmanager/         # alertmanager.yml: the route to Slack
 ├── redpanda/             # Topic + Avro subject bootstrap (init.sh, run by redpanda-init)
 ├── spark/                # Spark image (Iceberg 1.8.1, Kafka + Avro jars, pinned by sha256)
 ├── trino/                # Notes on Trino 484; its etc and rules are compiled into each release by k2gen (ADR-058, ADR-059)
@@ -27,7 +32,7 @@ docker/
 │   └── dashboards/       # Dashboard JSON, 4: pipeline overview, k2-l2-capture, k2-airflow, k2-resources
 ├── prometheus/
 │   ├── prometheus.yml    # Scrape configs
-│   └── rules/            # Alerting rules (capture, Airflow)
+│   └── rules/            # The static alerting rules (capture, Airflow, platform, Alertmanager); the per-product ones come from the release
 └── postgres/
     └── ddl/              # Lakekeeper catalog DB, created on the shared PostgreSQL (Airflow's: airflow/init-db.sh)
 ```
@@ -40,11 +45,13 @@ docker/
 | `clickhouse` | profile `hot-gold`, paused | Gold hot tier: Kafka engine feeds into `gold`; not started by `docker compose up` while the platform is built ([ADR-057](../docs/adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)) |
 | `minio` | long-running | S3 object storage, holds the v3 `k2-lake` bucket |
 | `lakekeeper` | long-running | **v3** Iceberg REST catalog ([ADR-018](../docs/adr/ADR-018-v3-lake-first-rust-capture.md)); on network `k2-catalog` only, no host port: it has no authentication, so the network is its fence ([ADR-059](../docs/adr/ADR-059-access-rules-compiled-default-deny-over-two-catalogs-per-domain.md) part 7) |
-| `spark-iceberg` | long-running | Batch engine for the lake; no job runs while the old ingest is retired ([`legacy/v3-lake-ingest/`](../legacy/v3-lake-ingest/)) |
+| `spark-iceberg` | long-running | Batch engine for the lake: the load, audit, publish, expire and maintain tasks of every product's DAG, one driver at a time (pool `lake_spark`) |
 | `prefect-db` | long-running | PostgreSQL for the Airflow and Lakekeeper metadata; the name is historical, kept from before ADR-034 |
 | `trino` | long-running | SQL over the lake: catalog `lake` (warehouse `k2`, read-only at the connector) and one writable catalog and warehouse per data domain ([ADR-035](../docs/adr/ADR-035-trino-and-dbt-for-marts.md), [ADR-044](../docs/adr/ADR-044-producer-lake-and-domain-mart-warehouses.md), [trino/README.md](trino/README.md)); its etc read through the release pointer `/k2/releases/pointers/trino/compiled/trino/etc` ([ADR-058](../docs/adr/ADR-058-deploy-sealed-releases-by-pointer-swap.md)); HTTPS only with password logins on `127.0.0.1:8443` (`K2_TRINO_PORT`, [ADR-060](../docs/adr/ADR-060-trino-logins-by-password-over-tls-under-a-local-ca.md)) |
-| `airflow-api-server`, `airflow-scheduler`, `airflow-dag-processor`, `airflow-statsd` | long-running | Airflow 3 ([ADR-034](../docs/adr/ADR-034-airflow-3-replaces-prefect.md)); no DAG until phase 002; UI on `127.0.0.1:8090` |
-| `prometheus`, `grafana`, `cadvisor` | long-running | Observability |
+| `airflow-api-server`, `airflow-scheduler`, `airflow-dag-processor`, `airflow-statsd` | long-running | Airflow 3 ([ADR-034](../docs/adr/ADR-034-airflow-3-replaces-prefect.md)); one DAG per product of the deployed release; UI on `127.0.0.1:8090` |
+| `prometheus`, `grafana`, `cadvisor`, `alertmanager` | long-running | Observability; Alertmanager routes to Slack |
+| `k2-api` | long-running | Read-only REST over the release's products, the catalog site and the dbt docs, on `127.0.0.1:8095` (`K2_API_PORT`) |
+| `fetch`, `dbt-runner`, `tools` | one-shots | Started by a DAG's tasks (`fetch`, `dbt-runner`) or by `make` targets (`tools`); not part of `docker compose up` |
 | `capture-{binance,kraken,coinbase}` | long-running | **v3** Rust WebSocket capture (trades + L2 book); metrics on `:8082/metrics` ([ADR-019](../docs/adr/ADR-019-rust-capture-tier.md)) |
 | `redpanda-init` | one-shot | Topics + Avro subjects (`redpanda/init.sh`) |
 | `lakekeeper-migrate` | one-shot | v3 catalog DB schema (`lakekeeper migrate`) |
@@ -75,13 +82,16 @@ docker exec k2-prefect-db psql -U "$PREFECT_DB_USER" -d postgres -c 'CREATE DATA
 
 ## Lake pipeline
 
-Retired. The old ingest, its three Airflow DAGs, its DDL one-shot, its metrics exporter and the
-dbt marts are archived in [`legacy/v3-lake-ingest/`](../legacy/v3-lake-ingest/), and their
-tables were dropped after a verified copy (`make drop`). The captures keep writing to Redpanda;
-no live crypto data lands in the lake until phase `004` of the
-[plan](../docs/plans/2026-11-26-unified-product-platform/README.md). The offsets in the snapshot
-summary ([ADR-022](../docs/adr/ADR-022-exactly-once-via-snapshot-offsets.md)) live on in
-`lake/offsets.py`, for the new connectors.
+One Airflow DAG per product of the deployed release (`docker/airflow/dags/factory.py`): `fetch` in a
+one-shot on `k2-egress` alone, bronze landed, audited and published in order by Spark
+(`lake/connector.py`, `lake/kafka.py`), silver and gold built by the dbt wrapper (`dbt-runner/k2_dbt.py`),
+then expire, maintain and a run record. The old ingest, its three Airflow DAGs, its DDL one-shot,
+its metrics exporter and the dbt marts are archived in [`legacy/v3-lake-ingest/`](../legacy/v3-lake-ingest/),
+and their tables were dropped after a verified copy (`make drop`). `kraken-trades` lands Kraken's raw
+topic every five minutes ([plan 004](../docs/plans/2026-11-26-unified-product-platform/README.md)); the other
+two venues stop at Redpanda. The offsets in the snapshot summary
+([ADR-022](../docs/adr/ADR-022-exactly-once-via-snapshot-offsets.md)) are `lake/offsets.py`'s, read by the
+Kafka connector.
 
 ## Usage
 
@@ -91,7 +101,7 @@ make down                  # stop and remove the containers (volumes kept)
 make logs                  # tail all service logs
 make ps                    # show service status
 
-# The DAGs: none until phase 002
+# The DAGs: one per product of the deployed release
 docker exec k2-airflow-scheduler airflow dags list
 ```
 

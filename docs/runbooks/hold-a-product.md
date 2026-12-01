@@ -11,8 +11,9 @@ of 2026-11-28.
 > **Deployed in the release candidate `v3.0.0-alpha.6-rc.1` on 2026-11-28.** The holds table, `make
 > hold` and `make unhold`, `resolve`'s refusal and deploy's respect for a hold are in that release and
 > unit-tested (`tests/test_hold.py`, `tests/test_deploy.py`, `docker/airflow/tests/test_factory.py`).
-> **`make hold` and `make unhold` have not run on the live stack yet** (plan 004's drill of them comes
-> after the soak); no output is shown where none was read. Every message quoted is the code's own text.
+> **`make hold` and `make unhold` were run on the live stack** (rc.4 to rc.6, 2026-11-28 UTC), per
+> [the CHANGELOG entry for 3.0.0-alpha.6](../../CHANGELOG.md#300-alpha6---2026-11-29); that output is not
+> recorded in this runbook, and no output is shown where none was read. Every message quoted is the code's own text.
 
 **Run every command from the repo root of the live checkout with `set -a && . ./.env && set +a`
 loaded.**

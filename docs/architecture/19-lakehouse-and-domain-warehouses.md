@@ -9,10 +9,10 @@ warehouse `k2` and one warehouse per domain, Trino's read-only `lake` catalog an
 per domain fenced by `rules.json`. What retired is what filled it: the v3 lake ingest and its
 namespaces in `k2`, the dbt marts and their DAG, and the notebooks
 ([ADR-056](../adr/ADR-056-unified-data-product-platform.md); archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/)),
-dropped or archived after a backup. No live crypto data lands in any warehouse until phase 004 of the
-[platform plan](../plans/2026-11-26-unified-product-platform/README.md), and the target's layout is a
-namespace per product ([chapter 20](20-target-data-product-platform.md)). Examples below that name a
-lake table or a mart ran on the dates given, against tables since dropped.
+dropped or archived after a backup. Since phase 004 (2026-11-29) of the
+[platform plan](../plans/2026-11-26-unified-product-platform/README.md) live Kraken data fills it again, as
+products in the target's layout, a namespace per product ([chapter 23](23-crypto-as-products.md)). Examples
+below that name a lake table or a mart ran on the dates given, against tables since dropped.
 
 **Since the cutover to releases on 2026-11-27** the stack runs a compiled release
 ([chapter 21](21-releases-and-deploy.md)). Trino reads its catalogs and rules through the release
@@ -28,48 +28,56 @@ until then. The producer lake, a warehouse per domain and their names stand.
 
 ## The picture
 
-K2 keeps its data as files in one bucket, `k2-lake`. Six parts work on it:
+K2 keeps its data as files in two buckets: `k2-lake` holds the warehouses, and `k2-landing` the
+files the file and API products land, verbatim. Six parts work on them:
 
 - **MinIO** is object storage: a flat store of files addressed by key, with the same API as
-  Amazon S3. It holds the bucket.
+  Amazon S3. It holds the buckets.
 - **Lakekeeper** is the catalog service. It records which files make up each table.
 - **Warehouses** are separate areas inside the catalog, each with its own tables. There are
-  six: `k2`, the producer lake, and one per data domain for that domain's marts. A data domain
-  is a team's area of data. A mart is a table built for consumers out of lake tables.
-- **Spark** runs the batch jobs that write the lake. **Airflow**, the scheduler, starts them. The
-  jobs that ran retired with the v3 ingest; none runs until the plan adds one.
+  seven: `k2`, the producer lake, and one for each of the six data domains, for its products'
+  silver and gold. A data domain is a team's area of data. A mart is a table built for consumers
+  out of lake tables.
+- **Spark** runs the tasks that write the producer lake, each product connector's `load`, `audit`
+  and `publish`, and each product's maintenance. **Airflow**, the scheduler, starts them, one DAG per
+  product ([chapter 23](23-crypto-as-products.md)). The jobs of the v3 ingest retired with it.
 - **Trino** is a SQL server. It reads every warehouse and writes only the domain warehouses.
-- **DuckDB** was a library inside the notebooks, archived with the ingest. It read the lake.
+- **DuckDB** was a library inside the notebooks, archived with the ingest. Since phase 004 it runs in
+  the `tools` image for the parity checks, which read the lake's files directly.
 
 Spark, Trino and DuckDB are engines: the programs that run queries. dbt, a tool that turns SQL
-`SELECT` files into tables, builds marts through Trino, the v3 ones now retired ([`dbt/`](../../dbt/),
-[phase P3](../plans/2026-11-24-governed-self-serve-platform/003-trino-dbt-marts.md)).
+`SELECT` files into tables, builds each product's silver and gold through Trino, in a dbt-runner
+one-shot ([`dbt/`](../../dbt/), [ADR-062](../adr/ADR-062-dbt-builds-silver-and-gold-per-product-through-one-wrapper.md));
+the v3 marts it built through [phase P3](../plans/2026-11-24-governed-self-serve-platform/003-trino-dbt-marts.md)
+retired.
 
 ```mermaid
 flowchart TB
-  AF["Airflow: the v3 lake DAGs retired, none yet"]
-  SP["Spark jobs, docker/lake/"]
-  DBT["dbt, dbt/"]
+  AF["Airflow: one DAG per product"]
+  SP["Spark tasks, docker/lake/"]
+  DBT["dbt, in a dbt-runner one-shot"]
   TR["Trino, one node"]
-  DK["DuckDB, in notebooks, archived"]
+  DK["DuckDB, in the tools image"]
   subgraph LK ["Lakekeeper, the catalog service: network k2-catalog only, no host port"]
-    WK["warehouse k2: its v3 namespaces retired"]
-    WD["warehouses fx_reference, governance,<br/>market_analytics, market_capture, reference_data"]
+    WK["warehouse k2: landings and bronze"]
+    WD["six domain warehouses, one per<br/>entry of contracts/domains.yaml"]
   end
   S3[("MinIO bucket k2-lake<br/>warehouse/k2/ and warehouse/&lt;domain&gt;/")]
   AF -.-> SP
+  AF -.-> DBT
   SP -->|"writes"| WK
   DBT -->|"sends SQL"| TR
   TR -->|"reads, as catalog lake"| WK
   TR -->|"writes, through catalog &lt;domain&gt;_build"| WD
-  DK -.->|"read, ATTACH 'k2'"| WK
+  DK -.->|"reads, parity checks"| WK & WD
   WK & WD -.->|"point at files in"| S3
 ```
 
 The catalog never holds data. An engine asks it where a table's files are, then reads or writes
-those files in MinIO itself, with the MinIO keys from `.env`
-([`spark_conf.py`](../../docker/lake/spark_conf.py); for Trino the root pair as `K2_TRINO_S3_*`, named
-in its catalogs by [`trino_etc.py`](../../platform/k2gen/k2gen/emit/trino_etc.py), until phase 002's scoped keys).
+those files in MinIO itself, each with its own MinIO key from `.env`, written by `make engine-keys`
+([ADR-054](../adr/ADR-054-a-storage-key-per-engine-with-catalog-signing-off.md),
+[chapter 22](22-access-and-identity.md#storage-keys)): Spark's in [`spark_conf.py`](../../docker/lake/spark_conf.py),
+Trino's as `K2_TRINO_S3_*`, named in its catalogs by [`trino_etc.py`](../../platform/k2gen/k2gen/emit/trino_etc.py).
 
 ## First principles
 
@@ -123,18 +131,18 @@ by the name `lake`.
 **Time travel reads an older snapshot.** Old snapshots stay until they are expired, so a query can
 read the table as it was: `FOR VERSION AS OF <snapshot id>` or `FOR TIMESTAMP AS OF <time>`.
 The nightly Spark job `maintenance.py`, retired with the ingest, expired snapshots older than
-seven days, keeping at least ten. K2's parity checks, which compare engines' answers and are stood
-down until phase 004, pinned a snapshot id
-([chapter 03](03-data-engineering-concepts.md#iceberg-snapshots)).
+seven days, keeping at least ten. K2's parity checks, which compare engines' answers, pinned a snapshot
+id ([chapter 03](03-data-engineering-concepts.md#iceberg-snapshots)); since phase 004 `make parity-silver`
+and `make parity-ohlcv` pin the snapshots one build read, from its run records.
 
 ## Two zones, and why the fence sits between them
 
 | | Producer lake | Domain warehouses |
 |---|---|---|
 | Warehouse | `k2` | one per domain, for example `market_analytics` |
-| Holds | the layers `raw` to `gold`, and `audit`, until they retired ([chapter 09](09-lake-layers.md)) | marts, one schema per data product |
+| Holds | each connector product's bronze (since phase 002), and a Kafka product's landing table (since phase 004), a namespace per product; until they retired, the layers `raw` to `gold`, and `audit` ([chapter 09](09-lake-layers.md)) | each product's silver, gold and marts, one namespace per product |
 | Written by | Spark jobs only | through Trino's `<domain>_build` catalog, which only builders, publishers, `svc.runs` and `svc.platform` reach ([chapter 22](22-access-and-identity.md)); until the cutover, that domain's writer `dbt_<domain>` |
-| Rebuildable | bronze to gold from the raw table; the raw table itself, no | always, from the lake |
+| Rebuildable | a Kafka product's bronze from its landing, never expired (`make rebuild`); a landing itself, no. Until the retirement, bronze to gold from the raw table | always, from the lake |
 | Fence | Trino's `lake` catalog is read-only at the connector | the release's compiled rules, default deny; until the cutover, `rules.json`, one writer per domain |
 
 A fence is a boundary software enforces, not one people promise to respect. `rules.json` is
@@ -159,10 +167,12 @@ target gives each product its own namespace instead.
 
 A data domain is a body of data that one team owns and answers for
 ([ADR-033](../adr/ADR-033-data-mesh-four-domains.md)). A data product is one owned unit inside it,
-such as `candles`. [`contracts/domains.yaml`](../../contracts/domains.yaml) lists five domains:
-`market-capture`, `reference-data`, `fx-reference`, `market-analytics` and `governance`. The lake's tables
-belonged to the first four as owners and lived in `k2` until they retired ([chapter 18](18-data-mesh.md)). Every
-domain warehouse is empty until its first mart. Until the retirement `market_analytics` had three, each in its
+such as `candles`. [`contracts/domains.yaml`](../../contracts/domains.yaml) lists six domains:
+`market-capture`, `reference-data`, `fx-reference`, `macro-economy`, `market-analytics` and `governance`. The
+v3 lake's tables belonged to four of them as owners and lived in `k2` until they retired
+([chapter 18](18-data-mesh.md)). Since its first product each domain warehouse holds its products' silver and
+gold, a namespace per product (`market_analytics` holds `canonical_trades`, `candles` and `candles_eur`, each
+beside its `__base`). Until the retirement `market_analytics` had three marts, each in its
 product's schema: `candles.ohlcv_1m`, the 1-minute candles; `delayed_candles.ohlcv_delayed_20m`,
 a view of the lake's own candles without the newest 20 minutes; and `venue_quality.venue_quality_scorecard`, per
 venue and day, how complete the lake is ([the dbt README, archived](../../legacy/v3-lake-ingest/dbt/README.md)). `governance` had one,
@@ -353,7 +363,8 @@ table, or a scheduled table if one is ever declared.
    could rewrite the lake without going through Trino. Every port is on `127.0.0.1` now and
    the log is silent ([SECURITY.md](../../SECURITY.md)); loopback keeps other machines out,
    not other users of the host. The scoped keys, and the root rotation that must come with
-   them, come in phase 002.
+   them, came in phase 002 (2026-11-27): each engine holds its own key since
+   ([chapter 22](22-access-and-identity.md#storage-keys)).
 
 ## On a cloud
 
@@ -480,7 +491,7 @@ tables since retired; the errors are the same for any table.
 | Connector, table procedure | the Trino plugin a catalog uses; maintenance run as `ALTER TABLE ... EXECUTE` |
 | View, definer view | a stored query; one whose base tables Trino checks against the view's owner |
 | dbt, model | a tool that builds tables from SQL; one `SELECT` in a file, which becomes one table |
-| Airflow | the scheduler; its jobs are DAGs, and the four that ran here, `lake_ingest`, `lake_maintenance`, `lake_rebuild` and `dbt_marts`, retired with the v3 ingest |
+| Airflow | the scheduler; its jobs are DAGs, one per product of the deployed release; the four of the v3 lake, `lake_ingest`, `lake_maintenance`, `lake_rebuild` and `dbt_marts`, retired with it |
 | Purge drop | a `DROP TABLE` that deletes the files too, as Trino's do |
 | Entitlements phase | phase P5 of the platform plan, which brings a storage key per identity |
 
@@ -494,4 +505,4 @@ tables since retired; the errors are the same for any table.
   into each release, because a mart has an owner and can always be rebuilt from the lake.
 - Three limits, recorded in ADR-044: identity was an unchecked header until passwords over TLS on
   2026-11-27, table procedures are open between domain catalogs at or above the retention floors,
-  and every engine holds the root storage keys until phase 002.
+  and every engine held the root storage keys until phase 002 gave each its own.

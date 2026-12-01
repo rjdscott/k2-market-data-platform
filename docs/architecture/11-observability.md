@@ -4,8 +4,11 @@
 > **Read this if** operators, anyone adding an alert.
 > **Before this** chapter 04.
 
-Prometheus scrapes every running tier, the rules in `docker/prometheus/rules/` carry runbooks
-and most of them (10 of 16) carry `promtool` cases, the Grafana dashboards in `docker/grafana/dashboards/` ship from
+Prometheus scrapes capture, Redpanda, Airflow (through its statsd exporter), cAdvisor, Grafana and
+Alertmanager; it does not scrape Trino, k2-api, Lakekeeper, MinIO or Spark, which show only through
+their containers (cAdvisor) and through the product runs that use them. The 18 static rules in
+`docker/prometheus/rules/` carry runbooks and 12 of them carry `promtool` cases; each release adds three
+compiled alerts per product DAG beside them. The Grafana dashboards in `docker/grafana/dashboards/` ship from
 the repo, and the failure modes those rules watch are induced on purpose with timed recovery.
 Alertmanager routes every firing alert to one Slack channel, so each runbook can follow its alert
 to where it arrives ([where-an-alert-goes.md](../runbooks/where-an-alert-goes.md)). Operator detail:
@@ -18,9 +21,8 @@ to where it arrives ([where-an-alert-goes.md](../runbooks/where-an-alert-goes.md
 and their tests, the Airflow rules that watched the old DAGs, the lake dashboard and the four lake chaos
 scripts. The ClickHouse signals went with its pause
 ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)). What remains watches
-capture, Redpanda, Airflow and the containers; a lake product's signals arrive with the first product in
-phase 004 of the [platform plan](../plans/2026-11-26-unified-product-platform/README.md). Where this
-chapter describes a lake or ClickHouse signal, it is the record of what ran.
+capture, Redpanda, Airflow and the containers, and since phase 004 each product through its DAG
+(**Products**, below). Where this chapter describes a lake or ClickHouse signal, it is the record of what ran.
 
 ## Problem
 
@@ -69,7 +71,7 @@ flowchart TB
   R["Redpanda · :9644"]
   S["airflow-statsd · :9102<br/>scheduler and task metrics"]
   A["cAdvisor · :8080<br/>CPU, memory, cgroup limits per container"]
-  P["Prometheus v3.2<br/>rules/*.yml"]
+  P["Prometheus v3.2<br/>rules/*.yml + the release's product-alerts.yml"]
   G["Grafana 11.5<br/>dashboards from the repo"]
   M["Alertmanager v0.35<br/>to one Slack channel"]
   X["scripts/chaos/*.sh<br/>induce · time · record"]
@@ -95,6 +97,18 @@ flowchart TB
 - **ClickHouse** shipped its own `/metrics`, and two gold-feed rules watched
   `ClickHouseProfileEvents_KafkaMessagesFailed` and topic movement versus table growth, until
   the pause removed the scrape job, the rules and the dashboard (ADR-057).
+- **Products** are watched through their DAGs, from the Airflow metrics the statsd exporter serves.
+  `k2gen` compiles three rules per product DAG into each release's `compiled/prometheus/product-alerts.yml`,
+  which Prometheus reads through its release pointer: `ProductRunFailed_<dag>` (a run ended failed in
+  the last 15 minutes), `ProductStale_<dag>` (no successful run within a window the release derives from
+  the schedule, 15 minutes for `kraken_trades`, and no `maintain` or `compact` running), both critical for
+  a product with a gold or mart table and warning for one that only feeds others, and
+  `ProductRunSlow_<dag>` (warning, successful runs averaging over 80 % of the DAG's timeout).
+  Each names [airflow-scheduling.md](../runbooks/airflow-scheduling.md) as its runbook; v3.0.0-beta.2
+  compiles 45 for its 15 DAGs. They are golden-tested in `make test-k2gen`, and
+  `platform/k2gen/tests/promtool/product-alerts_test.yml` is their `promtool` case, run by hand with the
+  command in its header. A product's state (`complete`, `partial`, `degraded`) is on its catalog page
+  only; no series carries it ([chapter 23](23-crypto-as-products.md)).
 - **Rules** are one file per running tier, capture and Airflow, plus `platform-alerts.yml` for the
   disk the Docker volumes share (Redpanda's own disk gauges) and `alertmanager-alerts.yml` for the
   path to Slack itself, each rule with a severity and, bar `AirflowTaskFailed` and
@@ -107,11 +121,15 @@ flowchart TB
   its cgroup, so the K2 Resources dashboard plots use against limit with no limit typed twice.
 - **Dashboards** are JSON in `docker/grafana/dashboards/`: pipeline overview, capture, Airflow,
   resources; the lake and ClickHouse dashboards went with their tiers. All query Prometheus; no
-  ClickHouse datasource is provisioned. The archived notebooks and `make parity-ohlcv` used
-  ClickHouse's read-only `quant` user.
+  ClickHouse datasource is provisioned. The archived notebooks and the retired three-way
+  `make parity-ohlcv` used ClickHouse's read-only `quant` user.
 - **Chaos** scripts in `scripts/chaos/` stop or corrupt one thing, watch the alert that should
-  fire, time recovery, and append a row to `scripts/chaos/results/`; today they cover capture and
-  Redpanda. The lake scripts, archived with the ingest, measured lake ingest killed 42 s, MinIO
+  fire, time recovery, and append a row to `scripts/chaos/results/`; on the live stack they cover
+  capture and Redpanda. Since phases 002 and 004 the product faults (a corrupt file, a failing test,
+  Trino stopped mid-build, a killed Kafka load, a topic trimmed past the resume point, an unknown
+  symbol, a paused input) run on throwaway lakes of a compiled release, each printing one PASS or FAIL
+  line per claim, and a deploy mid-run on the live stack ([`scripts/chaos/README.md`](../../scripts/chaos/README.md),
+  [chapter 16](16-failure-modes.md#product-tier-since-phase-004)). The lake scripts, archived with the ingest, measured lake ingest killed 42 s, MinIO
   stopped 38 s, Lakekeeper stopped 37 s
   ([benchmarks § MTTR](../benchmarks/2026-08-27.md#mttr)); the ClickHouse scripts, removed with
   the pause, measured ClickHouse stopped for 150 s, `ClickHouseDown` at 160 s and healthy 7 s
@@ -123,13 +141,13 @@ flowchart TB
 | Practice | Where it is enforced |
 |---|---|
 | Alerts carry their runbook | Every rule, as a `runbook` annotation. Two gates, because one was not enough: `check-docs.sh` (d) checks the paths present resolve, (d2) checks every `- alert:` has one at all. Until 2026-09-03 only (d) existed and the 6 ClickHouse rules carried no annotation, passing a gate by having nothing to check, while this row claimed 22 of 28 were covered |
-| Alert thresholds unit-tested | the alert names asserted in `tests/*.test.yml` and `rules/tests/*_test.yml`, run by `promtool` in `check-docs.sh` and CI `docs`; not every rule has one |
+| Alert thresholds unit-tested | the alert names asserted in `tests/*.test.yml` and `rules/tests/*_test.yml`, run by `promtool` in `check-docs.sh` and CI `docs`, 12 of the 18 static rules; the compiled product rules against their goldens in `make test-k2gen`, their `promtool` case by hand |
 | Staleness as timestamp, not rate | `k2_capture_last_message_ts_seconds`; `CaptureFeedStale` (the lake's `LakeCommitAgeHigh` on `k2_lake_last_commit_ts_seconds` retired with the ingest) |
 | Counters carry the reason | `reconnects_total{reason}`, `produce_errors_total{reason}` |
 | Build provenance exported | `k2_capture_build_info{git_sha}` |
 | Alerts proven against the fault they name | `make chaos`; each `16-failure-modes.md` row cites the script and the measured time |
 | Dashboards versioned | provisioned from JSON in the repo, not hand-edited in the UI |
-| Least-privilege reads | the archived notebooks and `make parity-ohlcv` used ClickHouse's `quant` readonly profile; Trino's lake catalog is read-only at the connector ([19](19-lakehouse-and-domain-warehouses.md)) |
+| Least-privilege reads | the archived notebooks and the retired three-way `make parity-ohlcv` used ClickHouse's `quant` readonly profile; today's parity checks read the lake with the tools key alone ([`mk/parity.mk`](../../mk/parity.mk)); Trino's lake catalog is read-only at the connector ([19](19-lakehouse-and-domain-warehouses.md)) |
 
 ## Trade-offs
 

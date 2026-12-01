@@ -8,7 +8,7 @@
 > **Before this** chapter 21 (how a release reaches the stack) and chapter 22 (who may see what).
 
 The decisions are [ADR-063](../adr/ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md)
-(Proposed: the Kafka landing and bronze), [ADR-036](../adr/ADR-036-connectors-land-verbatim-then-publish-bronze-after-audit.md)
+(the Kafka landing and bronze), [ADR-036](../adr/ADR-036-connectors-land-verbatim-then-publish-bronze-after-audit.md)
 (the fetch kinds), [ADR-062](../adr/ADR-062-dbt-builds-silver-and-gold-per-product-through-one-wrapper.md)
 (dbt through the wrapper) and [ADR-030](../adr/ADR-030-scd2-security-master.md) (type-2 history), with the
 2026-11-28 Outcomes of ADR-058, 059, 061 and 062. The plan is
@@ -131,10 +131,17 @@ deploy: the operator unpauses the five above in their input order after `make re
 
 ## Known limits
 
-- The chain has run on throwaway lakes in parts: the Kafka path on a fixture product
-  (`scripts/verify/kafka-path.sh`), the five products built in order on empty bronze (`make test-dbt
-  SELECTOR=candles`). It has not run with rows end to end, through Airflow, or for 48 hours; its run
-  times and the landing's growth on disk are unmeasured.
+- The chain runs end to end through Airflow on the live stack, the five DAGs since 2026-11-28
+  (`v3.0.0-alpha.6-rc.1`), `kraken_trades` every five minutes. The 48-hour soak did not complete: the
+  host went down twice on 2026-12-01, and the owner chose to observe the running beta instead of a soak
+  gate (`CHANGELOG.md`, `3.0.0-beta.1`). No dated benchmark holds the chain's run times or the landing's
+  growth on disk, so neither is quoted here.
 - Kraken is the only venue; `canonical-trades` gains a port per venue.
-- `make product-verify`, `make rebuild`, `make restore` and the parity checks on the new tables are not
-  built yet.
+- The commands that check and repair the chain exist and ran on the live stack on 2026-11-28
+  ([the phase 004 audit](../audits/2026-11-29-phase-004-kraken-chain.md)): `make product-verify`
+  accounts for every offset of a Kafka product ([verify-a-kafka-product.md](../runbooks/verify-a-kafka-product.md));
+  `make parity-silver` and `make parity-ohlcv` recompute `silver_trade` and the candles in DuckDB and compare
+  them with what a build published ([`mk/parity.mk`](../../mk/parity.mk)); `make rebuild` builds a product
+  again from its inputs ([rebuild-a-product.md](../runbooks/rebuild-a-product.md)); `make restore` and
+  `make restore-drill` put the lake back from a backup ([lake-backup-and-restore.md](../runbooks/lake-backup-and-restore.md)).
+  A restore after the loss of the host is unproven.

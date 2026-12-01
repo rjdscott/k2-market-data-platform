@@ -1,6 +1,6 @@
 # ADR-061: Readers see dbt outputs only through a view over the tested tag
 
-**Status:** Accepted
+**Status:** Accepted, Implemented: live from the first release deployed, `v3.0.0-alpha.3-rc.1` on 2026-11-27, and every release since; still flagged to the owner for confirmation; see Outcome (2026-12)
 **Date:** 2026-11-26
 **Author:** Platform
 **Category:** Access / Storage
@@ -366,3 +366,30 @@ runs.
 **Revisit when** `INVALID_VIEW` appears in a reader's poll again with the wait in place: the cause
 above is then wrong or incomplete, and a reader's query slower than the wait between its two reads is
 the first thing to measure.
+
+## Outcome (2026-12, how it held on the live stack)
+
+**The decision stands, live since 00:31 UTC on 2026-11-27**, the first deploy of a release
+([ADR-058](ADR-058-deploy-sealed-releases-by-pointer-swap.md)'s Outcome of 2026-12). Since then readers
+reach a dbt output only through its generated
+[view over the `audited` tag](glossary.md#tested-data-view-base-namespace-and-publisher): by SQL, and from
+`v3.0.0-alpha.5` by REST, where `k2-api` queries the same view as the caller.
+[ADR-066](ADR-066-past-days-through-eight-daily-slots-each-its-own-view.md) added eight day-slot views
+per output from `v3.0.0-alpha.8-rc.2` (2026-11-30), with this ADR's text standing. The two changes of
+the 2026-11-28 Outcomes, compaction inside the wrapper after the tests and the wait after narrowing a
+view, went live with the `v3.0.0-alpha.6` release candidates (CHANGELOG `3.0.0-alpha.6`; `compact` and
+`VIEW_SETTLE_S` are in `docker/dbt-runner/k2_dbt.py` at that tag).
+
+**A failed build kept readers on tested data, as designed, and blocked its product for two hours.** On
+2026-12-01 a Trino error inside `kraken_trades`' MERGE at 04:36 UTC left dbt's temporary view
+`silver_trade__dbt_tmp`, which the build's rollback did not drop. The drift check then refused the next
+25 builds, 04:40 to 06:40 UTC, until the view was dropped by hand. No build passed in that window, so
+the tag did not move and readers kept the rows of the last build that had; the landing, audit and
+publish of bronze passed throughout, and the 06:45 build published. The wrapper now drops each output's
+`__dbt_tmp` and `__dbt_backup` relations after a rollback and before every drift check
+(`clear_transient()` in `docker/dbt-runner/k2_dbt.py`, from `v3.0.0-beta.1`; CHANGELOG `3.0.0-beta.1`,
+Fixed). The same kind of leftover had already failed a deploy's verify on 2026-11-27, fixed in
+`v3.0.0-alpha.5.1`.
+
+**Still flagged to the owner for confirmation.** No confirmation is recorded in this directory, in
+`docs/research/2026-11-26-decisions-addendum.md` or in `CHANGELOG.md` as of 2026-12-02.
