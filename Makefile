@@ -14,7 +14,8 @@ help:  ## Show available targets
 # its etc and rules only from a deployed release, and deploy runs the release's own compose file
 # with every image pinned. Both targets refuse rather than start a stack the release does not describe.
 REFUSE_UP = { echo "make $@: refused: a bare docker compose up does not bring the stack up; Trino reads its etc and rules only from a deployed release (ADR-058)"; \
-	echo "  a fresh clone: docs/runbooks/first-cutover-to-releases.md; then make release TAG=<annotated tag> and make deploy RELEASE=<id> (docs/runbooks/deploy-a-release.md)"; } >&2; exit 2
+	echo "  a fresh clone: docs/runbooks/fresh-install.md (make release TAG=<annotated tag>, then make deploy RELEASE=<id>)"; \
+	echo "  a deployed stack whose containers are gone (make down): make start, the good release on its pinned images"; } >&2; exit 2
 
 up:  ## Refused, exit 2: the stack starts from a deployed release (make release, make deploy); prints the runbooks to follow
 	@$(REFUSE_UP)
@@ -51,7 +52,7 @@ hostmem-install:  ## Sample host memory every minute into ~/k2-logs/host-mem.log
 check-docs: ## Doc gates (links, forbidden words, promtool, runbook paths, capacity-model gate, no em-dash on added lines, synthetic fixtures)
 	bash scripts/check-docs.sh
 
-down:  ## Stop the stack (volumes kept)
+down:  ## Stop the stack and remove its containers (volumes kept); make start brings it back on the good release's pinned images
 	docker compose down
 
 logs:  ## Tail all service logs

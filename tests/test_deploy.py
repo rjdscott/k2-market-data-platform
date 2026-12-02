@@ -223,12 +223,16 @@ if rest[0] == "run":
         print(json.dumps(S["tables"].get(".".join(argv[-3:])))); sys.exit(0)
     log("tools", *argv); sys.exit(0)
 if rest[0] == "up":
-    svc = rest[-1]
-    S["containers"] = [c for c in S["containers"] if c["service"] != svc]
-    oneshot = svc in S.get("oneshots", [])
-    S["containers"].append({"id": uuid.uuid4().hex, "service": svc, "created": f"{time.time_ns()}",
-                            "image": S["images"][pinned[svc]["image"]], "status": "exited" if oneshot else "running"})
-    save(); log("up", svc, pinned[svc]["image"], E.get("K2_LAKE_INIT_RELEASE", ""), E.get("K2_LAKE_INIT_SCOPE", "")); sys.exit(0)
+    for svc in [a for a in rest[1:] if a in pinned]:  # each service named; --no-recreate keeps a container that exists
+        oneshot = svc in S.get("oneshots", [])
+        kept = [c for c in S["containers"] if c["service"] == svc] if "--no-recreate" in rest else []
+        S["containers"] = [c for c in S["containers"] if c["service"] != svc] + [
+            {**c, "status": "exited" if oneshot else "running"} for c in kept]
+        if not kept:
+            S["containers"].append({"id": uuid.uuid4().hex, "service": svc, "created": f"{time.time_ns()}",
+                                    "image": S["images"][pinned[svc]["image"]], "status": "exited" if oneshot else "running"})
+        log("up", svc, pinned[svc]["image"], E.get("K2_LAKE_INIT_RELEASE", ""), E.get("K2_LAKE_INIT_SCOPE", ""))
+    save(); sys.exit(0)
 sys.exit(f"fake docker: no answer for {A}")
 '''
 
@@ -967,6 +971,33 @@ sys.exit(f"fake docker: no answer for {A}")
         for airflow in ("airflow-api-server", "airflow-scheduler", "airflow-dag-processor"):
             assert order.index("airflow-statsd") < order.index(airflow), order
         assert order.index("prometheus") < order.index("grafana") and order[0] == "trino", order
+
+    def test_start_brings_the_good_release_back_on_its_pins_and_never_touches_what_runs(world: World) -> None:
+        # After make down, nothing documented brought the stack back on pinned images: a bare compose up started
+        # the checkout's tags, which release-verify then failed on (fresh install, 2026-12-02).
+        with pytest.raises(deploy.Refused, match="no good release"):
+            deploy.start(world.ctx)
+        r1 = world.release()
+        world.live(r1)
+        world.write(world.read() | {"containers": [],
+                                    "rendered": world.read()["rendered"] | {"networks": {"k2-egress": {"driver": "bridge"}}}})
+        assert deploy.start(world.ctx) == 0
+        default = sorted(s for s, spec in deploy.services(r1).items() if not spec.get("profiles"))
+        ups = [e[1:3] for e in world.timeline() if e[0] == "up"]
+        assert sorted(s for s, _ in ups) == default and all(img == r1.manifest.images[s] for s, img in ups)
+        (cmd,) = [e[1:] for e in world.timeline() if e[0] == "compose" and e[1] == "up"]
+        assert cmd[:6] == ["up", "-d", "--no-build", "--pull", "never", "--no-recreate"]
+        assert "k2_k2-egress" in world.read()["networks"]  # made as deploy makes it: no service compose starts uses it
+        world.log.unlink()
+        s = world.read()
+        s["containers"] = [c for c in s["containers"] if c["service"] != "standin"]  # one container gone, the rest run
+        world.write(s)
+        assert deploy.start(world.ctx) == 0 and world.ups() == ["standin"]  # lake-init exited 0: not run again
+        world.log.unlink(missing_ok=True)
+        assert deploy.start(world.ctx) == 0 and world.ups() == []  # everything runs or has run
+        deploy.record(world.ctx, r1, r1.id, "ddl", "ok", set())  # an unfinished attempt since the good release
+        with pytest.raises(deploy.Refused, match="did not finish"):
+            deploy.start(world.ctx)
 
     def test_a_first_deploy_skips_the_dump_of_a_database_its_migration_creates(world: World) -> None:
         # An empty Postgres holds `lakekeeper` (docker/postgres/ddl) and no `airflow`, which airflow-migrate's
