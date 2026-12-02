@@ -11,7 +11,7 @@
 # python 3.12.16 is the newest 3.12 patch on 2026-11-27; uv 0.13.10 is the one the Airflow image
 # pins. git is Debian bookworm's own build: a security update that replaces it fails this build
 # loudly at the pin, and the pin is moved in the same change.
-FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f /uv /usr/local/bin/uv
 
