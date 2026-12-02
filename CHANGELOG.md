@@ -11,6 +11,53 @@ layouts and commands, without notice. `3.0.0` is reserved for the release gate t
 `3.0.0-beta.1` marks the demo point of
 [the unified product platform plan](docs/plans/2026-11-26-unified-product-platform/README.md).
 
+## [Unreleased]
+
+Since `3.0.0-beta.4` (`41756015`): the fresh install proven as documented on that tag, `make start`'s first run
+on the live stack, and what the rerun found (#294).
+
+### Proved
+
+- The fresh-install sequence ran as written on 2026-12-02 at `v3.0.0-beta.4`, from an empty host state, with zero
+  workarounds: the first healthy stack 66 s after `git clone`, the first deploy verified on its first try at
+  9 min 04 s (its SKIP line for the `airflow` database, `airflow-statsd` recreated before the Airflow services), all
+  15 products with a passing first run at 18 min 10 s, `make health` PASS at 19 min 13 s with no Airflow restart,
+  `make release-verify` exit 0, and `make demo` PASS 4 of 4 under a compose project not named `k2-*`. The live stack
+  was down for it 26 min 21 s.
+- `make start`, first run on the live stack: after `make down`, 23 services back on the release's pinned images in
+  54 s, then `make release-verify` exit 0, `make health` PASS and `make demo` PASS 4 of 4.
+
+### Fixed
+
+- Deploy forces each planned recreate (`--force-recreate`, `--no-deps` kept) and fails the step when compose keeps
+  the old container. The `v3.0.0-beta.4` deploy had printed `recreated, healthy in 0.1 s` for the three Airflow
+  services while compose, which hashes no `depends_on`, left them as they were.
+- Deploy's network line names the services that use a network it creates; `make start` had said "no service
+  compose starts uses it yet" of `k2-net` and `k2-catalog`.
+
+### Changed
+
+- `docs/runbooks/fresh-install.md` is proven as documented, with the rerun's times, the literal command for the
+  four paths, `airflow dags list-runs` beside the unpause line, and a minute's wait before rerunning `make health`
+  after the last product's first success.
+- The operator guide's stop waits for no DAG run queued or running before it pauses every DAG, then for no task
+  queued or running, and records `make start` as it ran live. The walkthrough (`docs/operations/demo.md`) is at
+  `v3.0.0-beta.4`.
+
+### Known and open
+
+Changes to `3.0.0-beta.4`'s list:
+
+- Closed: the fresh-install sequence is rerun from empty (above); `make start` has run on a real stack, though its
+  refusals are still tested on fakes only.
+- New: a pause mid-run loses that run's record. A run frozen by the pause ends `failed` after the restart with
+  `record` skipped, and `ProductRunFailed` fires for 15 minutes (seen on 2026-12-02). The guide's stop now avoids
+  it; that procedure has not been run as a whole on the live stack.
+- New: `make health` step (3) can still name the last product for up to about a minute after its first success,
+  until Prometheus has scraped it and evaluated the rule.
+- Still unproven: a cold image cache, `make site-install`, the second-machine probe, and a fresh install on a host
+  with no K2 state at all.
+
 ## [3.0.0-beta.4] - 2026-12-02
 
 Since `3.0.0-beta.3` (`72f2cf05`): the first fresh install from an empty host, the three defects it found and their
