@@ -35,7 +35,7 @@ from playwright.sync_api import sync_playwright
 WIDTH = 1600
 TIMEOUT_MS = 30_000
 GRAFANA_PARAMS = "?orgId=1&kiosk&theme=dark&from=now-6h&to=now"
-SECRETS = ("GRAFANA_PASSWORD",)
+SECRETS = ("GRAFANA_PASSWORD", "AIRFLOW_PASSWORD")
 # Visible busy indicators: Grafana's panel loading bar, Chakra UI's spinner.
 BUSY = "[aria-label='Panel loading bar'], .chakra-spinner"
 # Numbered markers: an outline round the target and a numbered disc at (bx, by).
@@ -70,6 +70,11 @@ def env(name):
 def login(ctx, app):
     if app == "grafana":
         r = ctx.request.post("http://localhost:3000/login", data={"user": "admin", "password": env("GRAFANA_PASSWORD")})
+    elif app == "airflow":  # Airflow 3's simple auth manager: a token, then the cookie its UI reads
+        port = os.environ.get("K2_AIRFLOW_PORT", "8090")
+        r = ctx.request.post(f"http://localhost:{port}/auth/token", data={"username": "admin", "password": env("AIRFLOW_PASSWORD")})
+        if r.ok:
+            ctx.add_cookies([{"name": "_token", "value": r.json()["access_token"], "url": f"http://localhost:{port}"}])
     if not r.ok:
         raise RuntimeError(f"{app} login answered HTTP {r.status}")
 
@@ -113,7 +118,10 @@ def capture(page, shot, out, secrets):
         page.wait_for_selector(shot["ready"], timeout=TIMEOUT_MS)
     except PlaywrightTimeout:
         raise RuntimeError(f"{shot['ready']!r} never appeared") from None
-    wait_quiet(page)
+    if shot.get("quiet", True):
+        wait_quiet(page)
+    else:
+        time.sleep(3)
     if shot["app"] == "grafana":
         empty = [t for t in page.evaluate(GRAFANA_EMPTY_JS) if t not in shot.get("no_data", [])]
         if empty:

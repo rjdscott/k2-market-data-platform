@@ -17,6 +17,7 @@ gallery read them too. Fields:
             selector, or an (x, y) point; "left" puts the marker on the
             target's left, for a thin target whose right side is busy.
   no_data   Grafana panel titles allowed to read "No data"
+  quiet     False skips the wait for busy indicators, for a page whose spinner never leaves
   mask      selectors painted over before the screenshot
   read      what an operator reads from the page
   leads_to  the runbook (or doc) the page sends you to, from the repo root
@@ -64,17 +65,18 @@ SHOTS = [
         read="Per venue: is the process up, seconds since its last frame, and any reconnects, sequence "
              "gaps, checksum failures or resyncs in the last hour. Below, frames and bytes per second, "
              "and records produced against records the broker acknowledged: a gap between those two "
-             "lines is records that never reached Redpanda.",
+             "lines is records that never reached Redpanda. \"Checksum Failures\" reads \"No data\" "
+             "because order-book capture is paused, so no checksum is computed.",
         leads_to="docs/runbooks/capture-feed-stale.md",
     ),
     dict(
         file="03-redpanda-topics.png", section="Bus", title="Redpanda Console: topics",
         url="http://localhost:8080/topics", app=None, height=1000,
         ready="text=market.crypto.v3.raw.binance",
-        read="Every v3 topic, raw, trades and book for each venue, with its partitions and the bytes it "
-             "holds. Nothing consumes them while the old lake ingest is retired and ClickHouse is "
-             "paused; phase 004's connector reads raw again. Console has no dark theme, so this one "
-             "is light.",
+        read="Every topic, raw, trades and book for each venue plus the two governance topics "
+             "(query usage and OpenLineage events), with its partitions and the bytes it holds. The "
+             "Kraken trades topic is read by that product's connector; the governance topics by their "
+             "own products. Console has no dark theme, so this one is light.",
         leads_to="docs/runbooks/redpanda.md",
     ),
     # 04 (the K2 Lake dashboard) and 06 (Lakekeeper's gold namespace) retired with
@@ -84,9 +86,9 @@ SHOTS = [
         url="http://localhost:18080", app=None, height=700,
         ready="text=Event log directory",
         read="The Spark container's finished jobs, newest first, each a local-mode driver started in "
-             "it by `docker exec`. Open one for its stages, which is where a failed one is read after "
-             "the fact. Its event-log cleaner keeps two days. No job runs while the old lake ingest is "
-             "retired. Spark's UI has no dark theme.",
+             "it by Airflow: the load, audit and publish steps of the product DAGs, named for their "
+             "product. Open one for its stages, which is where a failed one is read after the fact. "
+             "Its event-log cleaner keeps two days. Spark's UI has no dark theme.",
         leads_to="docs/runbooks/upgrade-a-pinned-component.md",
     ),
     # 07, MinIO's console, retired with its host port (W1-23): it logged in with the root pair from
@@ -99,21 +101,19 @@ SHOTS = [
         file="13-airflow-dashboard.png", section="Scheduling", title="K2 Airflow",
         url="http://localhost:3000/d/k2-airflow", app="grafana", height=1050,
         ready=panel("DAG run duration"),
-        # No DAG runs until phase 002, so every per-DAG panel is empty.
-        no_data=["DAG run duration", "Run lateness", "Task failures", "Skips"],
         read="Run duration and lateness per DAG, task failures and skips, scheduler heartbeat and DAG "
-             "parse time, from Airflow's statsd metrics. The two Airflow alerts read these series. "
-             "Until phase 002 adds the first product DAG only the heartbeat and the parse loop move; "
-             "the other panels read \"No data\".",
+             "parse time, from Airflow's statsd metrics, one line per product DAG. The two Airflow alerts "
+             "read these series.",
         leads_to="docs/runbooks/airflow-scheduling.md",
     ),
+    # 14, the Prometheus alert list, retired from the gallery: a rule list says little a viewer needs
+    # and a firing warning would need explaining. Its number is not reused.
     dict(
-        file="14-prometheus-alerts.png", section="Alerting", title="Prometheus: alerts",
-        url="http://localhost:9090/alerts", app=None, height=1000,
-        ready="text=capture-alerts.yml",
-        read="Every alert rule, grouped by file, with its state. A firing alert also goes to Slack through "
-             "Alertmanager; each rule's annotations name its runbook.",
-        leads_to="docs/runbooks/README.md",
+        file="21-airflow-dags.png", section="Scheduling", title="Airflow: DAG list",
+        url="http://localhost:8090/dags", app="airflow", height=880, quiet=False,
+        ready="a[href*='/dags/']",
+        read="One DAG per product of the deployed release, each with its last run.",
+        leads_to="docs/runbooks/airflow-scheduling.md",
     ),
     dict(
         file="15-prometheus-targets.png", section="Alerting", title="Prometheus: targets",
@@ -138,6 +138,28 @@ SHOTS = [
              "`python3 scripts/check-budget.py` gates.",
         leads_to="docs/operations/docker-resources.md",
     ),
+    dict(
+        file="17-catalog-home.png", section="Catalog", title="Catalog site: all products",
+        url="http://127.0.0.1:8095/catalog/", app=None, height=900,
+        ready="text=kraken-trades",
+        read="Every product of the deployed release by domain, from the catalog site k2-api serves.",
+        leads_to="docs/architecture/README.md",
+    ),
+    dict(
+        file="18-catalog-product.png", section="Catalog", title="Catalog site: one product, kraken-trades",
+        url="http://127.0.0.1:8095/catalog/market-capture/kraken-trades/index.html", app=None, height=1400,
+        ready="text=Release tag",
+        read="One product's page: owner, version, release tag, purpose, how to use it and its run-time facts.",
+        leads_to="docs/architecture/README.md",
+    ),
+    dict(
+        file="19-catalog-search.png", section="Catalog", title="Catalog site: search",
+        url="http://127.0.0.1:8095/catalog/search.html", app=None, height=700,
+        ready="input",
+        read="The catalog's search page, over every product's name, purpose and columns.",
+        leads_to="docs/architecture/README.md",
+    ),
+    # 20, the dbt docs overview, not kept: boilerplate; the lineage graph needs a model page and clicks.
 ]
 
 # A paragraph under a section heading, for what the images alone would mislead on.
@@ -163,7 +185,7 @@ def render_gallery(manifest):
         "<!-- Generated by `make screenshots` from scripts/screenshots/shots.py. Edit there. -->",
         "",
         "What each screen of a running K2 stack shows, in the order the data moves: capture, the bus,",
-        "the lake, scheduling, alerting, resources. Every image is a picture of a live",
+        "the lake, scheduling, alerting, resources and the catalog. Every image is a picture of a live",
         "run at the date in its caption; the figures in it are venue-derived, true at that moment, and",
         "for illustration only ([data terms](../../README.md#what-this-is-and-data-terms)). Numbered",
         "markers are named under each image.",
