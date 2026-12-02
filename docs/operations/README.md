@@ -152,9 +152,9 @@ else it runs ([sizing](../runbooks/docker-vm-oom-kill.md#2-size-the-vm-so-the-ho
 CPUs; the reference host prints `53149335552 28` (49.5 GiB).
 
 Clone, fill `.env`, bring the stack up and deploy a release in the order the one bring-up
-sequence gives: [fresh-install.md](../runbooks/fresh-install.md). It ran end to end from an empty host
-on 2026-12-02 at `v3.0.0-beta.3`, `health: PASS` in 32 min 03 s on a warm image cache; that page says
-what was and was not proven. Trino starts only from a deployed release's etc, over HTTPS, so `make up`
+sequence gives: [fresh-install.md](../runbooks/fresh-install.md). It is proven as documented: it ran as
+written from an empty host state at `v3.0.0-beta.4` on 2026-12-02, zero workarounds, `health: PASS` in
+19 min 13 s on a warm image cache; that page says what was and was not proven. Trino starts only from a deployed release's etc, over HTTPS, so `make up`
 does not bring the stack up: it refuses (exit 2) and names the runbook to follow.
 
 These `.env` values are host-specific, not secrets:
@@ -221,11 +221,31 @@ ones the release pins. On 2026-12-02 four of them differed from what `v3.0.0-bet
 (`k2-airflow:3.3.2`, `k2-spark-iceberg:3.5.9_1.8.1`, `k2-api:local` and the compose file's MinIO digest),
 so `make release-verify` would have failed and Airflow, Spark and k2-api would have run images no release
 names. `make start` (`scripts/deploy.py start`) refuses without a good release, during an unfinished
-deploy, or when a pointer names another release; it makes `k2-egress` if missing, as deploy does, and
-never starts the paused ClickHouse (profile `hot-gold`). The restore of 2026-12-02 ran the same
-invocation by hand, the release's compose with its manifest's pins: every container started in 26 s and
-`make release-verify` passed. `make start` itself is held by `tests/test_deploy.py` and not yet run on
-this stack.
+deploy, or when a pointer names another release; it makes any network of the release that is missing,
+as deploy does, and never starts the paused ClickHouse (profile `hot-gold`).
+
+Run on the live stack on 2026-12-02 at 08:13:59 UTC, after `make down`, on `v3.0.0-beta.4-2107329a4f0d`:
+exit 0 in 54 s, 23 services started, the captures 17 s after the command. What it printed (trimmed):
+
+```text
+  network k2-market-data-platform_k2-catalog created: no service compose starts uses it yet
+  network k2-market-data-platform_k2-net created: no service compose starts uses it yet
+  airflow-api-server healthy in 10.1 s
+  airflow-dag-processor healthy in 10.2 s
+  airflow-migrate exited 0 in 0.2 s
+  ...
+  trino healthy in 0.3 s
+start: v3.0.0-beta.4-2107329a4f0d: 23 service(s) started on its pinned images; next, make health and make release-verify
+deploy: exit 0: done
+```
+
+`make down` removes `k2-net` and `k2-catalog` and keeps `k2-egress`, so the start made the first two.
+Their lines said no service uses them, which is wrong for those two; since #294 the line names the
+services that use each network. Every container ran the image the manifest pins. After it, as the next
+paragraphs say: the DAGs paused before the stop unpaused, the next `access_canary` run (it passed
+1 min 30 s after the unpause), then `make release-verify` exit 0 (access-verify LIVE=1 115 PASS, 0 FAIL,
+141 SKIP) and `make health` PASS. The restore after the first fresh install, earlier the same day, ran the
+same invocation by hand, before `make start` existed.
 
 **Then, either way:** run `make health` (section 3), and if capture was down, record the window
 as step 8 of [docker-vm-oom-kill.md](../runbooks/docker-vm-oom-kill.md) says. A DAG paused before
@@ -379,15 +399,63 @@ The one loss no procedure prevents: **while capture is stopped, the venues' mark
 recorded, and the venues' public feeds do not replay it.** Everything already captured is kept.
 
 ```bash
-# 1. Nothing in flight: section 6 step 1 (wait_idle).
+# 1. No run in flight, every DAG paused, nothing executing:
+#    a. wait for a moment when no DAG has a run queued or running (runs_idle, below), then at once
+#       pause every DAG, in the release's order:
+until runs_idle; do sleep 10; done
+for d in $(python3 scripts/dbt_order.py "$(readlink -f "${K2_RELEASES:-$HOME/k2-releases}/pointers/airflow")"); do
+  docker exec k2-airflow-scheduler airflow dags pause "$d" -y; done
+#    b. runs_idle again: a run that started between the check and its DAG's pause is frozen by the
+#       pause. For each DAG it names: unpause it, wait until that run has ended (dags list-runs), pause it again.
+runs_idle
+#    c. then section 6 step 1 (wait_idle): no task queued or running.
 
 # 2. Stop every container and keep it, with its logs. -t 60 gives each one 60 s to shut
 #    down cleanly before Docker kills it (the default is 10 s).
 docker compose stop -t 60
 ```
 
-**Step 2 has not been run as a whole-stack stop on this stack**; step 1 was run read-only on
-2026-11-26. <!-- VERIFY: whole-stack stop -->
+```bash
+runs_idle() {   # 0 only when every DAG answered and none has a run queued or running
+  local dags dag state n
+  dags=$(docker exec -e PYTHONWARNINGS=ignore k2-airflow-scheduler airflow dags list -o json 2>/dev/null \
+    | tail -n 1 | python3 -c 'import json,sys; print("\n".join(d["dag_id"] for d in json.load(sys.stdin)))' 2>/dev/null) \
+    || { echo "runs_idle: the Airflow CLI did not answer" >&2; return 1; }
+  while read -r dag; do
+    [ -n "$dag" ] || continue
+    for state in queued running; do
+      n=$(docker exec -e PYTHONWARNINGS=ignore k2-airflow-scheduler airflow dags list-runs "$dag" --state "$state" -o json 2>/dev/null \
+        | tail -n 1 | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null) \
+        || { echo "runs_idle: the Airflow CLI did not answer for $dag" >&2; return 1; }
+      [ "$n" = 0 ] || { echo "runs_idle: $dag has $n $state run(s)" >&2; return 1; }
+    done
+  done <<< "$dags"
+}
+```
+
+**Why step 1 checks runs before the pause, and tasks after it.** A pause stops Airflow scheduling any
+further task of the DAG's runs, so a run in flight when its DAG is paused is frozen where it stands.
+After the start, once its DAG is unpaused, it ends `failed` past its timeout with its teardowns
+(`expire`, `maintain`, `record`) skipped: that build gets no run record, and `ProductRunFailed_<dag>`
+fires for 15 minutes. Seen on 2026-12-02: `canonical_trades`' run of 07:47 UTC had finished `resolve` and
+`build` when every DAG was paused at 07:47:17, and ended `failed` at the unpause after the restore, its
+tasks `[('resolve', 'success'), ('build', 'success'), ('expire', 'skipped'), ('maintain', 'skipped'),
+('record', 'skipped')]`. Waiting for no run in flight before the pause avoids that; the task-level check
+after it still guards anything started by hand. If a run was frozen anyway, the check after the start
+names it, and its build's data stays published (the next run's record covers its outputs):
+
+```bash
+docker exec k2-airflow-scheduler airflow dags list-runs <dag> --state failed -o json      # failed runs, newest first
+docker exec k2-airflow-scheduler airflow tasks states-for-dag-run <dag> <run id> -o json  # record skipped?
+```
+
+What ran, and how: `runs_idle` read-only against the live stack on 2026-12-02 (15 DAGs, 37 to 59 s a
+poll while the deploy rehearsal ran beside it): it returned 0 at 08:43:00 and 08:44:42 UTC and printed
+`runs_idle: lineage_events has 1 running run(s)` at 08:43:43 between them. The pause loop ran on the live
+stack twice that day (15 DAGs paused in 22 to 24 s), each followed by step 1c and step 2; the two
+commands that find a frozen run read the `canonical_trades` run above. Step 1a's waiting before the
+pause and step 1b's unpause-and-repause have not been run as a whole on the live stack. Step 2 ran as a
+whole-stack stop on 2026-12-02, twice, before `make down`: 2 s each.
 
 Start again with `docker compose start` (section 2), or after `make down` with `make start`.
 

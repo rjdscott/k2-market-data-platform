@@ -19,8 +19,9 @@ The bring-up from a fresh clone is one sequence, in
 [fresh-install.md](../runbooks/fresh-install.md): `.env`, the engine keys, the local CA, the services
 a deploy never starts, a release, its secret files, the first deploy. `make up` and `make dev-up`
 refuse (exit 2) and print where to go instead: Trino reads its etc and rules only from a deployed
-release ([ADR-058](../adr/ADR-058-deploy-sealed-releases-by-pointer-swap.md)). That sequence has not
-yet been run end to end from an empty host; the page says what has been proven.
+release ([ADR-058](../adr/ADR-058-deploy-sealed-releases-by-pointer-swap.md)). That sequence is proven
+as documented: it ran as written from an empty host state at `v3.0.0-beta.4` on 2026-12-02, with zero
+workarounds; the page says what was and was not proven.
 
 Two values in `.env` are host-specific, not secrets:
 

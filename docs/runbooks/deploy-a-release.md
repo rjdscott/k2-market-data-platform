@@ -195,7 +195,8 @@ is stopped and removed (`remove-<service>`, `<service> stopped and removed: behi
 serves (section 8); a failure there never fails or rolls back the deploy. Views lose dropped columns before the rules move (in the target's shape when the old rules admit
 it, else the old one; a view the release being moved from does not declare is skipped, since the old rules
 cannot read it and its publisher has not created it: it is left to widen once the target's rules are loaded) and take the target's shape and new columns once its rules are loaded. Only the services in the plan are recreated, one at a
-time, each waited healthy; a rules-only release recreates none. The last line is the exit code and what it
+time, each forced (`--force-recreate`), checked to be a new container and waited healthy; a rules-only release
+recreates none. The last line is the exit code and what it
 means. `make deploy RELEASE=<tag>` compiles the tag first when no release of that id exists.
 Before a one-shot that migrates a database (`airflow-migrate`, `lakekeeper-migrate`), `backup` dumps that
 database to `${K2_BACKUP_DIR:-~/k2-backup}/deploy/<id>/`, outside the releases root every service mounts, (`scripts/backup-lake.sh --dump`) and records its path and sha256;

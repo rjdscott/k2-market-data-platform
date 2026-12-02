@@ -60,7 +60,8 @@ first failure:
                  written into trino/password.db in place under the file's lock
  7 swap          every pointer moved to the release from inside the tools container (spike c);
                  Prometheus, when it mounts the root, told to reread its rules (SIGHUP)
- 8 recreate      only the services the plan names, one at a time with --no-deps, each waited healthy
+ 8 recreate      only the services the plan names, one at a time with --no-deps and --force-recreate (compose
+                 hashes no depends_on change), each checked to be a new container, then waited healthy
  9 rules-loaded  the release's canary runs SELECT 1 and the previous one is refused: its rules are
                  Trino's; then one more refresh period, for the groups' own timer
    ddl-late      the queued tables whose engine had to start or load the rules first (Trino's always)
@@ -1703,7 +1704,8 @@ def ensure_networks(ctx: Ctx, rel: Release) -> list[str]:
     out = []
     version = next((v for v in run("docker", "network", "ls", "--filter", f"label=com.docker.compose.project={ctx.project}",
                                    "--format", '{{.Label "com.docker.compose.version"}}').stdout.split() if v), "")
-    for key, spec in sorted((rendered(ctx, rel).get("networks") or {}).items()):
+    doc = rendered(ctx, rel)
+    for key, spec in sorted((doc.get("networks") or {}).items()):
         name = spec.get("name") or f"{ctx.project}_{key}"
         if spec.get("external") or run("docker", "network", "inspect", "--format", "{{.Name}}", name, check=False).returncode == 0:
             continue
@@ -1713,7 +1715,9 @@ def ensure_networks(ctx: Ctx, rel: Release) -> list[str]:
         run("docker", "network", "create", "--driver", spec.get("driver") or "bridge",
             "--label", f"com.docker.compose.project={ctx.project}", "--label", f"com.docker.compose.network={key}",
             *(["--label", f"com.docker.compose.version={version}"] if version else []), name)
-        out.append(f"network {name} created: no service compose starts uses it yet")
+        # after `make down` the default set's own networks are missing too: say who uses each (make start, 2026-12-02)
+        users = sorted(s for s, sv in (doc.get("services") or {}).items() if key in (sv.get("networks") or {}))
+        out.append(f"network {name} created" + (f" for {', '.join(users)}" if users else ": no service compose starts uses it yet"))
     return out
 
 
@@ -2051,8 +2055,15 @@ def converge(ctx: Ctx, p: Plan, frm: str | None, prefix: str = "", trino_down: b
     def recreate() -> list[str]:
         out = ensure_networks(ctx, t)  # before verify: the fence's fetch rows dial from k2-egress
         for s in p.recreate:
-            run(*compose(ctx, t, "up", "-d", "--no-deps", "--no-build", "--pull", "never",
-                         *(["--force-recreate"] if s == "trino" else []), s), env=compose_env(ctx))
+            # Forced: compose recreates only what its config hash sees change, and it hashes no depends_on, so on the
+            # beta.4 deploy (2026-12-02) the three Airflow services were planned, printed "recreated" and left as they
+            # were. The plan named them; a new container each is the check that compose did it.
+            was = (container(ctx, s) or {}).get("Id")
+            run(*compose(ctx, t, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--force-recreate", s),
+                env=compose_env(ctx))
+            now_ = (container(ctx, s) or {}).get("Id")
+            if not now_ or now_ == was:
+                raise Failed(f"{s}: compose left its container {str(was)[:12]} in place, and the plan recreates it")
             out.append(f"{s} recreated, healthy in {wait_service(ctx, s, False):.1f} s")
         return out or ["nothing to recreate"]
 
