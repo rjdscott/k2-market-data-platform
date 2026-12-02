@@ -60,7 +60,8 @@ first failure:
                  written into trino/password.db in place under the file's lock
  7 swap          every pointer moved to the release from inside the tools container (spike c);
                  Prometheus, when it mounts the root, told to reread its rules (SIGHUP)
- 8 recreate      only the services the plan names, one at a time with --no-deps, each waited healthy
+ 8 recreate      only the services the plan names, one at a time with --no-deps and --force-recreate (compose
+                 hashes no depends_on change), each checked to be a new container, then waited healthy
  9 rules-loaded  the release's canary runs SELECT 1 and the previous one is refused: its rules are
                  Trino's; then one more refresh period, for the groups' own timer
    ddl-late      the queued tables whose engine had to start or load the rules first (Trino's always)
@@ -2054,8 +2055,15 @@ def converge(ctx: Ctx, p: Plan, frm: str | None, prefix: str = "", trino_down: b
     def recreate() -> list[str]:
         out = ensure_networks(ctx, t)  # before verify: the fence's fetch rows dial from k2-egress
         for s in p.recreate:
-            run(*compose(ctx, t, "up", "-d", "--no-deps", "--no-build", "--pull", "never",
-                         *(["--force-recreate"] if s == "trino" else []), s), env=compose_env(ctx))
+            # Forced: compose recreates only what its config hash sees change, and it hashes no depends_on, so on the
+            # beta.4 deploy (2026-12-02) the three Airflow services were planned, printed "recreated" and left as they
+            # were. The plan named them; a new container each is the check that compose did it.
+            was = (container(ctx, s) or {}).get("Id")
+            run(*compose(ctx, t, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--force-recreate", s),
+                env=compose_env(ctx))
+            now_ = (container(ctx, s) or {}).get("Id")
+            if not now_ or now_ == was:
+                raise Failed(f"{s}: compose left its container {str(was)[:12]} in place, and the plan recreates it")
             out.append(f"{s} recreated, healthy in {wait_service(ctx, s, False):.1f} s")
         return out or ["nothing to recreate"]
 

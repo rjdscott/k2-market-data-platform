@@ -225,7 +225,10 @@ if rest[0] == "run":
 if rest[0] == "up":
     for svc in [a for a in rest[1:] if a in pinned]:  # each service named; --no-recreate keeps a container that exists
         oneshot = svc in S.get("oneshots", [])
-        kept = [c for c in S["containers"] if c["service"] == svc] if "--no-recreate" in rest else []
+        # sticky: a change compose does not hash (depends_on), kept unless forced; stuck: kept whatever it is told
+        keep = ("--no-recreate" in rest or svc in S.get("stuck", [])
+                or (svc in S.get("sticky", []) and "--force-recreate" not in rest))
+        kept = [c for c in S["containers"] if c["service"] == svc] if keep else []
         S["containers"] = [c for c in S["containers"] if c["service"] != svc] + [
             {**c, "status": "exited" if oneshot else "running"} for c in kept]
         if not kept:
@@ -1184,12 +1187,29 @@ sys.exit(f"fake docker: no answer for {A}")
     def composed(world: World) -> list[list[str]]:
         return [e[1:] for e in world.timeline() if e[0] == "compose"]
 
+    def test_recreate_forces_each_planned_service_and_fails_when_compose_keeps_its_container(world: World) -> None:
+        # The beta.4 deploy (2026-12-02) planned a depends_on-only change to the three Airflow services and printed
+        # "recreated, healthy in 0.1 s" for each, while compose, which hashes no depends_on, left them as they were.
+        r1 = world.release()
+        world.live(r1)
+        r2 = world.release(images={"standin": B})
+        world.write(world.read() | {"sticky": ["standin"]})  # compose keeps it unless told --force-recreate
+        assert world.deploy(r2) == 0
+        assert ["up", "-d", "--no-deps", "--no-build", "--pull", "never", "--force-recreate", "standin"] in composed(world)
+        assert next(c["id"] for c in world.read()["containers"] if c["service"] == "standin") != "c-standin"
+        r3 = world.release(images={"standin": A})
+        world.write(world.read() | {"stuck": ["standin"]})  # compose keeps it whatever it is told: deploy must not say otherwise
+        assert world.deploy(r3) == deploy.EXIT_ROLLBACK_FAILED  # the rollback recreates it too, and it is still kept
+        failed = [r for r in records(world) if r["step"] in ("recreate", "rollback-recreate") and r["outcome"] == "failed"]
+        assert [r["step"] for r in failed] == ["recreate", "rollback-recreate"]
+        assert all("standin: compose left its container" in r["reason"] for r in failed)
+
     def test_k2_api_starts_on_the_way_in_and_is_removed_on_a_rollback_to_its_stub(world: World) -> None:
         r_old, r_new = real_pair(world)
         p = deploy.make_plan(world.ctx, r_new, [r_old])
         assert "k2-api" in p.recreate and p.remove == [] and not {"fetch", "dbt-runner"} & {*p.recreate, *p.oneshots}
         assert world.deploy(r_new) == 0
-        assert ["up", "-d", "--no-deps", "--no-build", "--pull", "never", "k2-api"] in composed(world)
+        assert ["up", "-d", "--no-deps", "--no-build", "--pull", "never", "--force-recreate", "k2-api"] in composed(world)
         assert world.image_of("k2-api") == "sha256:" + "1" * 12 + "0" * 52
         back = deploy.make_plan(world.ctx, r_old, [r_new])
         assert back.remove == ["k2-api"] and "k2-api" not in {*back.recreate, *back.oneshots}, back
