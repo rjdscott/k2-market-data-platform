@@ -32,7 +32,11 @@ section 3's first table.
 `svc.catalog` (the run records) and as `p.canary-full` (moment b), k2-api on `127.0.0.1:${K2_API_PORT:-8095}`
 with `p.canary-full`'s key file. It refuses (exit 2) when there is no live release or one of these is
 missing under `${K2_SECRETS}`: `principals/svc.catalog.password`, `principals/p.canary-full.password`,
-`api-keys/p.canary-full.key`, `tls/ca.pem`. It prints no row of any product but the access canary.
+`api-keys/p.canary-full.key`, `tls/ca.pem`. Moment (c) also needs `api-keys/p.canary-delayed.key`: the
+live suite skips a REST row whose principal has no key file, and (c) fails unless the delayed reader's
+row passes (`make api-key PRINCIPAL=p.canary-delayed TO_FILE=1`; `p.canary-scoped`'s key for the
+suite's own row, as [fresh-install.md](./fresh-install.md) step 6 makes all three). It prints no row of
+any product but the access canary.
 
 **Recovery**
 
@@ -240,13 +244,22 @@ bash scripts/chaos/dbt-failing-test.sh "$(readlink -f "${K2_RELEASES:-$HOME/k2-r
 curl -s '127.0.0.1:8095/v1/lineage/candles-eur?direction=up'   # (d)'s lineage: nodes in three domains
 ```
 
-**Measured**, not yet seen.
+**Measured**, 2026-12-02 on the fresh install (`v3.0.0-beta.3`, a stack whose compose project was not
+`k2-*`): (c) failed with `the delayed and full readers' rows did not both pass`, since only
+`p.canary-full` had a key file; after `make api-key PRINCIPAL=p.canary-delayed TO_FILE=1` (and
+`p.canary-scoped`) the next `make demo` printed `(c) PASS 65 canary rows of the live access suite, 0 FAIL,
+1 SKIP` in under 8 s. (d) printed `another container job is running (k2fresh-k2-api-1): not starting`
+for both chaos scripts (the next entry).
 
 ---
 
 ## Failure modes / incidents
 
-- None yet.
+- **2026-12-02**, fresh install at `v3.0.0-beta.3`: moment (d) refused on a stack whose compose project
+  was not `k2-*`. The chaos scripts' one-container-job guard counts every running container not named
+  `k2-*` as another job, and k2-api was the one service compose named after the project
+  (`<project>-k2-api-1`). Fixed in [#290](https://github.com/rjdscott/k2-market-data-platform/pull/290):
+  `container_name: k2-api`. Moment (c)'s missing key file is section 1's prerequisite.
 
 ---
 
@@ -254,4 +267,6 @@ curl -s '127.0.0.1:8095/v1/lineage/candles-eur?direction=up'   # (d)'s lineage: 
 `make demo-reset`, `make demo` twice, all passing); 2026-12-02, sections 2 and 3 also on the
 rehearsal project (`make deploy-rehearsal FAST=1`, every 7d check PASS); section 2 not run live; section 3's checkout table
 and failure table and section 4's commands written from `scripts/demo.py` and `scripts/deploy.py`, not run
-as a recovery.
+as a recovery; 2026-12-02, section 1 on the fresh install of `v3.0.0-beta.3` (moments a to c PASS once the
+three canary keys existed, d refused by the guard #290 fixes) and on the live stack after its restore
+(`demo: PASS 4 of 4 moments in 302 s`).

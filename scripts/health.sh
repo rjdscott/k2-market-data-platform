@@ -76,7 +76,7 @@ print(" ".join(sorted(n for n, d in svc.items() if d.get("restart", "no") != "no
   if [ "$missing" = "?" ]; then
     bad "(1) long-running services" "FAIL (could not read the services from docker compose config)"
   elif [ -n "$missing" ]; then
-    bad "(1) long-running services" "FAIL (not running: $missing; start each with docker compose up -d --no-deps <service>)"
+    bad "(1) long-running services" "FAIL (not running: $missing; make start brings each back on the good release's pinned images)"
   else
     result "(1) long-running services" "PASS (every one is running)"
   fi

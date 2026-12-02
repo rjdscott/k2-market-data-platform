@@ -126,7 +126,9 @@ the live project (`docker compose config` prints `name: k2-market-data-platform`
 `.env`, recreates the containers that read a credential with new ones while the volumes keep the old ones (each
 Lakekeeper warehouse stores its own copy of the storage credential), and the lake stops writing.
 A clone in a directory of any other name is a second project whose containers collide with the
-live ones' names. Check first; this must print nothing:
+live ones' names, and whose releases root, secrets and backup default to the live ones' under
+`$HOME` unless its `.env` sets the five paths ([fresh-install.md](../runbooks/fresh-install.md#prerequisites)).
+Check first; this must print nothing:
 
 ```bash
 docker ps -a --filter name=k2- --format '{{.Names}}'
@@ -149,10 +151,10 @@ else it runs ([sizing](../runbooks/docker-vm-oom-kill.md#2-size-the-vm-so-the-ho
 CPUs; the reference host prints `53149335552 28` (49.5 GiB).
 
 Clone, fill `.env`, bring the stack up and deploy a release in the order the one bring-up
-sequence gives: [fresh-install.md](../runbooks/fresh-install.md). That runbook is marked unproven from an
-empty host: nobody has run it end to end from one since the cutover to releases on 2026-11-27.
-Trino starts only from a deployed release's etc, over HTTPS, so `make up` does not bring the stack up: it
-refuses (exit 2) and names the runbooks to follow.
+sequence gives: [fresh-install.md](../runbooks/fresh-install.md). It ran end to end from an empty host
+on 2026-12-02 at `v3.0.0-beta.3`, `health: PASS` in 32 min 03 s on a warm image cache; that page says
+what was and was not proven. Trino starts only from a deployed release's etc, over HTTPS, so `make up`
+does not bring the stack up: it refuses (exit 2) and names the runbook to follow.
 
 These `.env` values are host-specific, not secrets:
 
@@ -172,7 +174,7 @@ These `.env` values are host-specific, not secrets:
 All data lives in named Docker volumes (Redpanda, ClickHouse, MinIO for the lake, PostgreSQL
 for the Airflow and Lakekeeper metadata, Prometheus, Grafana, `k2-spool` for each fetched file
 and its parse until the Spark connector lands it, `k2-site` for the catalog site and dbt docs
-k2-api serves), which survive stopping, `make down` and a host reboot. `docker compose up -d` may run the one-shots again; each is written to
+k2-api serves), which survive stopping, `make down` and a host reboot. `make start` may run the one-shots again; each is written to
 be re-run (every step is create-if-missing or converge, per the header of `docker/redpanda/init.sh`
 and `docker/lake/init-lake.sh`), so a re-run changes nothing.
 
@@ -187,8 +189,10 @@ comm -23 <(docker compose config --services | grep -v -x -E 'airflow-migrate|lak
          <(docker compose ps --services --status running | sort)
 ```
 
-`make health` step (1) makes the same check. Start each service it names with
-`docker compose up -d --no-deps <service>`. On 2026-11-25,
+`make health` step (1) makes the same check. Start what it names with `make start`, which starts
+each default service that does not run on the good release's pinned images and leaves every running
+container as it is; `docker compose up -d --no-deps <service>` would start the image the checkout's
+compose names instead, which `make release-verify` then fails on. On 2026-11-25,
 after the host killed the VM, it would have named `prometheus`, which stayed `Exited (255)`
 despite its restart policy ([docker-vm-oom-kill.md](../runbooks/docker-vm-oom-kill.md)).
 
@@ -203,24 +207,39 @@ exited one-shots again, which is safe: each is written to be re-run). Not `up -d
 recreates any service whose definition changed since the stop, which is a roll-out, not a
 restart. **Not yet run on this stack.** <!-- VERIFY: docker compose start of the whole stack -->
 
-**After `make down`**, the containers are gone and must be created again:
+**After `make down`**, the containers are gone and must be created again, on the images the good
+release pins:
 
 ```bash
-docker compose up -d     # the checkout's compose; make up refuses since the cutover to releases (ADR-058)
+make start               # the good release's default set, deploy's own compose with every image pinned
+make release-verify      # every container's image digest, pointer and health against the release
 ```
 
-That bare `docker compose up -d` is the one sanctioned use of it on this host, and only to bring
-back a stack that already ran with this `.env`: it skips `check-env.py`, which is the guard a
-new stack needs. It starts the images the checkout's compose names, not the digests the live
-release pins (deploy adds an override for those), so run `make release-verify` after it: it compares
-each container's image digest with the release's. It does not start the paused ClickHouse (profile `hot-gold`). **Not yet run on this stack since the loopback change of 2026-11-26.**
-<!-- VERIFY: docker compose up -d after make down -->
+Never a bare `docker compose up -d` here: it starts the images the checkout's compose names, not the
+ones the release pins. On 2026-12-02 four of them differed from what `v3.0.0-beta.3` pins
+(`k2-airflow:3.3.2`, `k2-spark-iceberg:3.5.9_1.8.1`, `k2-api:local` and the compose file's MinIO digest),
+so `make release-verify` would have failed and Airflow, Spark and k2-api would have run images no release
+names. `make start` (`scripts/deploy.py start`) refuses without a good release, during an unfinished
+deploy, or when a pointer names another release; it makes `k2-egress` if missing, as deploy does, and
+never starts the paused ClickHouse (profile `hot-gold`). The restore of 2026-12-02 ran the same
+invocation by hand, the release's compose with its manifest's pins: every container started in 26 s and
+`make release-verify` passed. `make start` itself is held by `tests/test_deploy.py` and not yet run on
+this stack.
 
 **Then, either way:** run `make health` (section 3), and if capture was down, record the window
 as step 8 of [docker-vm-oom-kill.md](../runbooks/docker-vm-oom-kill.md) says. A DAG paused before
-the stop stays paused (Airflow keeps a pause in its database). Each DAG has catchup off
-(`docker/airflow/dags/factory.py`), so the slots missed while the stack was stopped are not run;
-the next scheduled one is.
+the stop stays paused (Airflow keeps a pause in its database); unpause the ones you paused. Each DAG
+has catchup off (`docker/airflow/dags/factory.py`), so the slots missed while the stack was stopped
+are not run, only the newest: on 2026-12-02 each DAG unpaused after a 35-minute stop ran its newest
+missed slot at once. A run frozen by a pause resumes on unpause, or ends `failed` past its timeout
+(section 6).
+
+**After a stop longer than 20 minutes, wait for the next `access_canary` run before
+`make release-verify`.** The delayed canary reader must not see the canary's newest rows, and every
+`access_canary` run (every 10 minutes) rewrites them; once the stop has aged them past the reader's
+20-minute delay, the live access suite fails `p.canary-delayed ... sql FAIL: 2 row(s) match
+mustNotAppear` until that run. Seen on 2026-12-02 after a 35-minute stop: `make release-verify` failed
+once, then passed after the canary's next run.
 
 ---
 
@@ -274,7 +293,7 @@ Line by line (`scripts/health.sh`):
 | Line | What it checks | A FAIL or WARN means | Open |
 |---|---|---|---|
 | `(1) health` | Every running container of this compose project reports `healthy`, or has no healthcheck (`spark-iceberg`). Waits up to 5 min (`K2_HEALTH_WAIT`) | `FAIL (no containers in project '<name>')`: you are not in the live checkout (a git worktree is another compose project), or the stack is down. `FAIL (still unhealthy after 5 min)` lists the containers: read that one's `docker logs --tail 100 k2-<service>` | capture: [capture-down.md](../runbooks/capture-down.md); `redpanda`: [redpanda.md](../runbooks/redpanda.md); `clickhouse` (only while `hot-gold` runs): [failure-recovery.md](../runbooks/failure-recovery.md) section 2; `minio`: [failure-recovery.md](../runbooks/failure-recovery.md) section 5; `airflow-*`: [airflow-scheduling.md](../runbooks/airflow-scheduling.md) section 1; `lakekeeper`, `trino`: the container's log, and [`docker/trino/README.md`](../../docker/trino/README.md) for Trino |
-| `(1) long-running services` | Every service `docker-compose.yml` defines without `restart: "no"` has a running container. The health line above cannot see an **exited** container, so this is the line that fails when, for example, Prometheus stayed `Exited (255)` after the 2026-11-25 VM restart | `FAIL (not running: <services>; ...)`: start each by name. `FAIL (could not read the services ...)`: `docker compose config` failed, so nothing is known | `docker compose up -d --no-deps <service>`, then section 2 |
+| `(1) long-running services` | Every service `docker-compose.yml` defines without `restart: "no"` has a running container. The health line above cannot see an **exited** container, so this is the line that fails when, for example, Prometheus stayed `Exited (255)` after the 2026-11-25 VM restart | `FAIL (not running: <services>; ...)`: start them. `FAIL (could not read the services ...)`: `docker compose config` failed, so nothing is known | `make start`, then section 2 |
 | `(2) clickhouse gold.trades` | Nothing: a SKIP while the hot tier is paused (ADR-057) | | [pause-and-resume-a-serving-product.md](../runbooks/pause-and-resume-a-serving-product.md) |
 | `(2) <venue>` | Two things per venue, both failing: the capture's own healthcheck (every stream within the staleness bound its watchdog and `CaptureFeedStale` share), and the records Redpanda acknowledged from it in the last 2 minutes (`k2_capture_records_delivered_total`, from Prometheus) | `FAIL (capture-<venue> is not running ...)`; `FAIL (capture-<venue> healthcheck: ...)`: a stream is past its bound; `FAIL (Prometheus did not answer ...)` or `FAIL (Prometheus has no k2_capture_records_delivered_total ...)`: delivery is unchecked; `FAIL (0 records delivered to Redpanda in 2 min while the feed is live ...)` | [capture-down.md](../runbooks/capture-down.md); [capture-feed-stale.md](../runbooks/capture-feed-stale.md); Prometheus down: `docker compose up -d --no-deps prometheus` (safe at any time, section 6); [capture-produce-stalled.md](../runbooks/capture-produce-stalled.md) |
 | `(3) lake` | Every scheduled product of the live release is fresh: no `ProductStale_<dag>` alert firing, read from Prometheus's rules (`localhost:9090/api/v1/rules`). The alerts are the authority, so the line judges nothing again ([observability.md](./observability.md)) | `FAIL (no successful run within three schedule intervals, ProductStale firing: <products>; ...)`: those products' DAGs are paused, held, failing or not scheduled. `FAIL (the ProductStale rule of <product> does not evaluate ...)`, `FAIL (Prometheus holds no ProductStale rule ...)` or `FAIL (Prometheus did not answer its rules ...)`: freshness is unchecked | [airflow-scheduling.md](../runbooks/airflow-scheduling.md); the rules: `http://localhost:9090/rules`; Prometheus down: `docker compose up -d --no-deps prometheus` |
@@ -369,7 +388,7 @@ docker compose stop -t 60
 **Step 2 has not been run as a whole-stack stop on this stack**; step 1 was run read-only on
 2026-11-26. <!-- VERIFY: whole-stack stop -->
 
-Start again with `docker compose start` (section 2).
+Start again with `docker compose start` (section 2), or after `make down` with `make start`.
 
 `make down` (`docker compose down`) also stops everything and keeps the volumes, but it
 **removes the containers**, and with them three things that live only in a container: every
