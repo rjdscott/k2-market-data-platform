@@ -159,3 +159,33 @@ landed: banners, counts and resource numbers (P-02 to P-04 and most of the mediu
 it: the fresh-clone path is unproven (P-01), the catalog site shows run-time facts as unavailable (P-12), and
 `make health` skips the lake (P-09), so the first check a viewer runs says nothing about whether data lands.
 The re-run of this audit is the gate: zero HIGH.
+
+## Resolved
+
+Each row below was checked on `origin/main` at `6d509d0e` by reading the cited file: the stale text is gone or the code now does what the row asked. Dated 2026-12-02, after the audit.
+
+- Resolved in #276 (`d73ec7cf`): P-08, P-10, P-11, P-13, P-31, P-33, P-34, P-35, P-37, P-40, P-41, P-44, P-45, P-49.
+- Resolved in #277 (`62a86889`): P-01, P-02, P-14, P-15, P-17, P-18, P-19, P-47, P-50, P-51, P-52, P-77.
+- Resolved in #278 (`5e79b8ed`): P-06, P-28, P-57.
+- Resolved in #279 (`1b203831`): P-03, P-04, P-05, P-21, P-22, P-24, P-25, P-46.
+- Resolved in #280 (`bb831a06`): P-07, P-36.
+- Resolved in #281 (`93bfd992`): P-09, P-12, P-38, P-39, P-42, P-43.
+- Resolved in #282 (`6d509d0e`): P-48.
+
+P-12 is fixed in the code (the page names which group of facts a stopped query left unknown, and the run records are compacted before the site reads them); that the live pages now show real facts is checked after the `v3.0.0-beta.3` deploy. #273 (`58e34dc8`, the fetch head waiting to the download deadline) is a fix found in running the platform, not an audit row.
+
+## Open after 2026-12-02 fixes
+
+P-16, P-20, P-23, P-26, P-27, P-29, P-30, P-32, P-53, P-54, P-55, P-56, P-58, P-59, P-60, P-61, P-62, P-63, P-64, P-65, P-66, P-67, P-68, P-69, P-70, P-71, P-72, P-73, P-74, P-75, P-76.
+
+Not checked on this pass, so left open: P-16 (the GitHub About description) and P-20 (which CI checks are required) are not files; every other row was either read and still stale, or not verified as fixed.
+
+## Held-back security and privacy findings, with their resolutions
+
+Appended 2026-12-02, as the Method section said they would be.
+
+- **Private vulnerability reporting was disabled while SECURITY.md pointed to it.** Enabled on the repository on 2026-12-02; SECURITY.md names it (#282, `6d509d0e`).
+- **Four stale HIGH code-scanning alerts (#4 protobuf, #5 python-multipart, #6 cryptography, #7 pillow)** on a root `uv.lock` that moved to `legacy/v1/uv.lock` on 2026-08-26, from a deleted workflow's analysis category that is never uploaded again. Dismissed with a reason on 2026-12-02. The archived `legacy/v1` lock still pins a vulnerable protobuf that cannot be bumped; that stays open (CHANGELOG, 3.0.0-beta.3).
+- **Unresolved VERIFY markers in SECURITY.md.** Two resolved in #282 (`6d509d0e`) from read-only commands on the live stack, and the third, the probe from a second machine, is still not run.
+- **Public history holds a committed `.env.v2`** with two non-placeholder passwords (one ClickHouse, one Grafana), committed 2026-02-09 and removed 2026-08-26. Recorded in SECURITY.md in #282 (`6d509d0e`); both are treated as compromised and rotation is pending. No value is written here.
+- **The GitHub "latest release" is an old v1.1.0 whose notes contradict SECURITY.md.** Open until a `v3.0.0-beta.3` release is published.
