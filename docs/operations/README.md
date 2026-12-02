@@ -152,9 +152,9 @@ else it runs ([sizing](../runbooks/docker-vm-oom-kill.md#2-size-the-vm-so-the-ho
 CPUs; the reference host prints `53149335552 28` (49.5 GiB).
 
 Clone, fill `.env`, bring the stack up and deploy a release in the order the one bring-up
-sequence gives: [fresh-install.md](../runbooks/fresh-install.md). It ran end to end from an empty host
-on 2026-12-02 at `v3.0.0-beta.3`, `health: PASS` in 32 min 03 s on a warm image cache; that page says
-what was and was not proven. Trino starts only from a deployed release's etc, over HTTPS, so `make up`
+sequence gives: [fresh-install.md](../runbooks/fresh-install.md). It is proven as documented: it ran as
+written from an empty host state at `v3.0.0-beta.4` on 2026-12-02, zero workarounds, `health: PASS` in
+19 min 13 s on a warm image cache; that page says what was and was not proven. Trino starts only from a deployed release's etc, over HTTPS, so `make up`
 does not bring the stack up: it refuses (exit 2) and names the runbook to follow.
 
 These `.env` values are host-specific, not secrets:

@@ -12,9 +12,9 @@ This is a personal portfolio project. Issues and questions are welcome; pull req
 ## Setup
 
 The stack starts from a deployed release, not a bare `make up`. The bring-up from a fresh clone is
-one sequence, in [`docs/runbooks/fresh-install.md`](docs/runbooks/fresh-install.md); it has not yet
-been run end to end from an empty host, and that page says what has been proven. `make ps` shows
-what runs.
+one sequence, in [`docs/runbooks/fresh-install.md`](docs/runbooks/fresh-install.md); it ran as written
+from an empty host state at `v3.0.0-beta.4`, with zero workarounds, and that page says what was and was
+not proven. `make ps` shows what runs.
 
 `docs/development/setup.md` covers running a single capture process locally, the instrument registry (`config/instruments.yaml`) and the bind-mount gotcha when editing it.
 

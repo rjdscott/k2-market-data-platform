@@ -235,8 +235,9 @@ It missed one more, found by review on 2026-11-28 while phase 004 was built, bef
   `v3.0.0-beta.2` the [CHANGELOG](../../CHANGELOG.md) records "every stage but the full rehearsal,
   passed: eight stages in 3006 s".
 - Nothing runs it automatically: a person or the build orchestrator types it.
-- It does not cover a fresh install from an empty host: that path ran once, by hand, on 2026-12-02
-  ([fresh-install.md](../runbooks/fresh-install.md) says what it proved and what it did not). It
+- It does not cover a fresh install from an empty host: that path is proven by hand, as written, at
+  `v3.0.0-beta.4` on 2026-12-02 ([fresh-install.md](../runbooks/fresh-install.md) says what it proved and
+  what it did not). It
   deploys nothing real: the release's images are placeholders (the `run` stage runs the local images
   it builds or the compose file pins instead), and the rehearsal's compose file has stand-ins for the
   captures and Redpanda.
