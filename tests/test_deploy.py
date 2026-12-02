@@ -1257,6 +1257,16 @@ sys.exit(f"fake docker: no answer for {A}")
         world.write(s)
         with pytest.raises(deploy.Failed, match="network odd declares"):
             deploy.ensure_networks(world.ctx, r1)
+        # After make down a network services do use is missing too: make start said "no service compose starts uses
+        # it yet" of k2-net and k2-catalog on the live stack (2026-12-02). The line names who uses it.
+        s = world.read()
+        s["networks"] = {}
+        s["rendered"]["networks"] = {"k2-net": {"name": "k2_k2-net", "driver": "bridge"},
+                                     "k2-egress": {"name": "k2_k2-egress", "driver": "bridge"}}
+        s["rendered"]["services"] |= {"standin": {"networks": {"k2-net": None}}, "trino": {"networks": {"k2-net": {}}}}
+        world.write(s)
+        assert deploy.ensure_networks(world.ctx, r1) == ["network k2_k2-egress created: no service compose starts uses it yet",
+                                                         "network k2_k2-net created for standin, trino"]
 
     def test_a_running_service_profiled_in_both_is_recreated_not_removed(world: World) -> None:
         r1 = world.release(compose=compose_doc(), images={"clickhouse": A})

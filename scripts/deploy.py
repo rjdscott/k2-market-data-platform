@@ -1703,7 +1703,8 @@ def ensure_networks(ctx: Ctx, rel: Release) -> list[str]:
     out = []
     version = next((v for v in run("docker", "network", "ls", "--filter", f"label=com.docker.compose.project={ctx.project}",
                                    "--format", '{{.Label "com.docker.compose.version"}}').stdout.split() if v), "")
-    for key, spec in sorted((rendered(ctx, rel).get("networks") or {}).items()):
+    doc = rendered(ctx, rel)
+    for key, spec in sorted((doc.get("networks") or {}).items()):
         name = spec.get("name") or f"{ctx.project}_{key}"
         if spec.get("external") or run("docker", "network", "inspect", "--format", "{{.Name}}", name, check=False).returncode == 0:
             continue
@@ -1713,7 +1714,9 @@ def ensure_networks(ctx: Ctx, rel: Release) -> list[str]:
         run("docker", "network", "create", "--driver", spec.get("driver") or "bridge",
             "--label", f"com.docker.compose.project={ctx.project}", "--label", f"com.docker.compose.network={key}",
             *(["--label", f"com.docker.compose.version={version}"] if version else []), name)
-        out.append(f"network {name} created: no service compose starts uses it yet")
+        # after `make down` the default set's own networks are missing too: say who uses each (make start, 2026-12-02)
+        users = sorted(s for s, sv in (doc.get("services") or {}).items() if key in (sv.get("networks") or {}))
+        out.append(f"network {name} created" + (f" for {', '.join(users)}" if users else ": no service compose starts uses it yet"))
     return out
 
 
