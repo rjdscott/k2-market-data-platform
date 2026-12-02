@@ -1,5 +1,5 @@
-"""scripts/check-env.py, the guard `make up` and scripts/dev-up.sh run before
-`docker compose up`. check() on dicts; then the script end to end on scratch .env
+"""scripts/check-env.py, the guard scripts/dev-up.sh runs before `docker compose up`
+(and `make up` ran, until it refused for ADR-058). check() on dicts; then the script end to end on scratch .env
 files, through the `docker compose config --environment` it reads, for the lines
 compose resolves differently from a naive parse."""
 

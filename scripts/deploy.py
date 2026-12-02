@@ -165,6 +165,7 @@ DRAIN_STATE = "deploy-paused.json"  # at the releases root: the DAGs deploy paus
 SCHEDULER = "airflow-scheduler"  # the compose service deploy asks Airflow through
 HOLDS_DDL = model.ddl_path("trino", "governance", "run_records", "holds")  # a release with it has the holds table
 HOLDS_READER = "svc.platform"  # SELECT on the holds by the emitted rules, and no write: deploy never ends a hold
+RUNS_OWNER = "svc.platform"  # SELECT and OWNERSHIP on the run record in its _build catalog (emit/trino_rules.py): compacts it
 BUSY = ("queued", "running", "restarting")  # a task instance's states a pause does not stop
 PASSWORD_DB = "trino/password.db"
 CA = "tls/ca.pem"
@@ -213,7 +214,7 @@ def ctx_from_env(tmp: Path) -> Ctx:
     env = os.environ
     root = Path(env.get("K2_RELEASES") or Path.home() / "k2-releases").absolute()
     home = Path(env.get("K2_HOME") or HERE.parent).absolute()
-    # Unset: the project `make up` gives the checkout, its directory's name as compose spells it
+    # Unset: the project compose gives the checkout, its directory's name as compose spells it
     # (ponytail: lowercased, [a-z0-9_-] kept). Set but empty: refused in _main (review R1 M1).
     project = env.get("K2_COMPOSE_PROJECT", re.sub(r"[^a-z0-9_-]", "", home.name.lower()))
     return Ctx(root=root, secrets=Path(env.get(model.SECRETS_ENV) or Path.home() / "k2-secrets").absolute(),
@@ -1915,10 +1916,22 @@ def sites(ctx: Ctx, rel: Release, strict: bool = False) -> list[str]:
     """The release's catalog site (its own k2site.py in a tools one-shot, as svc.catalog) and its dbt docs
     (`k2-dbt docs` in its dbt-runner image, no network, no secret), each into the k2-site volume k2-api
     serves read-only. A release without one, or without the volume (before phase 003), skips it. Raises
-    Failed naming each that failed; the caller never lets that fail a deploy."""
+    Failed naming each that failed; the caller never lets that fail a deploy.
+
+    First the run record is compacted, as its owner: every record() is its own INSERT, so its own data
+    file, and a read pays per file. Uncompacted, the site's reads of 26,420 rows took 18 s and 44 s and
+    the second hit its 30 s limit (EXCEEDED_TIME_LIMIT, 2026-12-01). Rows are not changed, only files.
+    ponytail: compacted only here, after each deploy and by `make site`; a scheduled maintenance pass
+    is the home if the data path's own reads of the table slow between them."""
     if SITE_VOLUME not in ((yaml.safe_load((rel.root / model.RELEASE_COMPOSE).read_bytes()) or {}).get("volumes") or {}):
         return [f"SKIP sites: {rel.id}'s compose has no {SITE_VOLUME} volume (a release before phase 003)"]
     out, failed, where = [], [], f"{model.RELEASES_MOUNT}/{rel.id}"
+    t0 = time.monotonic()
+    try:
+        sql(ctx, RUNS_OWNER, f"ALTER TABLE {k2runs.TABLE} EXECUTE optimize")
+        out.append(f"run records compacted ({time.monotonic() - t0:.0f} s)")
+    except (k2tools.TrinoError, k2tools.Unreachable, TimeoutError) as e:  # the site is still written, its facts maybe unread
+        failed.append(f"run records not compacted: {type(e).__name__}: {e}")
     if CATALOG_SITE in rel.manifest.files:
         try:
             said = tools(ctx, rel, f"{where}/{CATALOG_SITE}", "--release", where, "--out", "/site/catalog",

@@ -17,9 +17,10 @@ rolling out a change) is the [operator guide](../operations/README.md).
 
 The bring-up from a fresh clone is one sequence, in
 [fresh-install.md](../runbooks/fresh-install.md): `.env`, the engine keys, the local CA, the services
-a deploy never starts, a release, its secret files, the first deploy. `make up` alone no longer
-brings a fresh clone up. That sequence has not yet been run end to end from an empty host; the page
-says what has been proven.
+a deploy never starts, a release, its secret files, the first deploy. `make up` and `make dev-up`
+refuse (exit 2) and print where to go instead: Trino reads its etc and rules only from a deployed
+release ([ADR-058](../adr/ADR-058-deploy-sealed-releases-by-pointer-swap.md)). That sequence has not
+yet been run end to end from an empty host; the page says what has been proven.
 
 Two values in `.env` are host-specific, not secrets:
 
@@ -35,19 +36,15 @@ Two values in `.env` are host-specific, not secrets:
 Never commit `.env`. Everything reads its secrets from it; nothing in the repo hardcodes a
 password.
 
-### The safe bring-up (after the first run)
+### After the first run
 
-`make up` is `scripts/check-env.py`, then the raw `docker compose up -d`. For everyday use,
-`make dev-up` runs the maintainer's bring-up checklist instead: the same `.env` check, then
-it recreates any service holding a
-directory bind mount that changed in the last commit
-(see the [bind-mount gotcha](../../docker/README.md#troubleshooting)), then runs
-`scripts/health.sh` — the same checks as `make health` — before declaring success.
-`bash scripts/dev-up.sh --dry-run` prints what it would do without touching anything.
+`make dev-up` refuses as `make up` does: its checklist, `scripts/dev-up.sh`, starts the
+checkout's compose with `docker compose up -d --build`, not the release's. A change reaches the
+running stack through a release and `make deploy`.
 
-**A stack built before 2026-11-26 is refused, for now.** Its `.env` carries the MinIO pair
-the guard rejects (SECURITY.md), so `make up` and `make dev-up` stop at `check-env: FAIL`
-until that credential is replaced. Do not edit the pair in `.env` to get past it: each
+**A stack built before 2026-11-26 fails the credential check, for now.** Its `.env` carries the
+MinIO pair the guard rejects (SECURITY.md), so `python3 scripts/check-env.py` prints
+`check-env: FAIL` until that credential is replaced. Do not edit the pair in `.env` to get past it: each
 Lakekeeper warehouse keeps its own stored copy, and the lake stops writing. What to run
 instead, and the condition that ends it, are in the operator guide:
 [Read this first](../operations/README.md#read-this-first-the-state-of-this-host), and

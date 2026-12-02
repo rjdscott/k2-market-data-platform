@@ -109,7 +109,7 @@ no members and stored offsets reads `Empty`: both groups printed `STATE Empty` a
 after the pause of 2026-11-26.
 
 **Why not `make down` or a plain stop.** A stop without the profile line in the compose file is
-undone by the next `make up`. And `docker compose down` without `--profile hot-gold` does not touch
+undone by the next `docker compose up`. And `docker compose down` without `--profile hot-gold` does not touch
 a container under a profile: on a scratch project with one service under a profile, `down` removed
 the other service and left that one running.
 

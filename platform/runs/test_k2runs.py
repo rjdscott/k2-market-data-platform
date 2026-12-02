@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import trino
 
 sys.path.insert(0, str(Path(__file__).parent))
 import k2runs  # noqa: E402
@@ -14,14 +15,16 @@ BASE = dict(run_id="d/r1", product_id="governance.access-canary", release_id="v1
 
 
 class Cur:
-    def __init__(self, rows=(), fail=0):
+    def __init__(self, rows=(), fail=0, error=None):
         self.calls, self.rows, self.fail = [], list(rows), fail
+        # what trino 0.340.0 raises for any transport failure: requests' errors wrapped, never a builtin ConnectionError
+        self.error = error or trino.exceptions.TrinoConnectionError("failed to execute: secret-pw refused")
 
     def execute(self, sql, params=None):
         self.calls.append((sql, params))
         if self.fail:
             self.fail -= 1
-            raise ConnectionError("secret-pw refused")
+            raise self.error
 
     def fetchall(self):
         return self.rows
@@ -69,6 +72,10 @@ def test_one_retry_then_error_without_secret():
     with pytest.raises(k2runs.RunRecordError) as e:
         k2runs.record(Conn(bad), **BASE)
     assert len(bad.calls) == 2 and "secret-pw" not in str(e.value) and "secret-pw" not in repr(e.value.__cause__)
+    refused = Cur(fail=1, error=trino.exceptions.TrinoUserError({"errorName": "PERMISSION_DENIED"}, "q"))
+    with pytest.raises(trino.exceptions.TrinoUserError):  # Trino answered: not a connection error, never retried
+        k2runs.record(Conn(refused), **BASE)
+    assert len(refused.calls) == 1
 
 
 def test_password_read_at_call_time_and_never_leaked(tmp_path, monkeypatch):

@@ -227,7 +227,8 @@ of the host; reach a console from elsewhere through an SSH tunnel, never an open
 
 Counted 2026-11-24, the Rust row again on 2026-12-02, by the command in each row's footnote, not
 by hand (on 2026-09-03 a hand-kept version of this table read 60 / 229 / 9 against a reality
-of 68 / 287 / 10). A gate that read the old lake tables prints `SKIP` and the phase that restores it.
+of 68 / 287 / 10). A gate that read the old lake tables prints `SKIP` and what checks today's lake instead, or the plan
+that restores it.
 
 | Suite | Run |
 |---|---|

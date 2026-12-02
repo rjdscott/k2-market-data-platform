@@ -78,7 +78,12 @@ RELATIVE = re.compile(r"(\.\./)*[a-z0-9][a-z0-9._/-]*")  # a site-relative path 
 
 
 class FactsUnavailable(Exception):
-    """Trino could not be asked; the message is an error name or type, never a credential."""
+    """A facts read that failed: Trino's error name when it answered (`answered`, e.g.
+    EXCEEDED_TIME_LIMIT), the transport's error type when it did not; never a credential or a query."""
+
+    def __init__(self, reason: str, answered: bool = False) -> None:
+        super().__init__(reason)
+        self.answered = answered
 
 
 def connect() -> Any:
@@ -90,7 +95,7 @@ def connect() -> Any:
             password = f.read().strip()
         host, port = os.environ["K2_TRINO_HOST"], int(os.environ["K2_TRINO_INTERNAL_PORT"])
     except (OSError, KeyError, ValueError) as e:
-        raise FactsUnavailable(f"no connection settings ({type(e).__name__})") from None
+        raise FactsUnavailable(f"Trino not asked: no connection settings ({type(e).__name__})") from None
     return trino.dbapi.connect(
         host=host, port=port, user=USER, auth=trino.auth.BasicAuthentication(USER, password),
         http_scheme="https", verify=CA_FILE, source="k2site", timezone="UTC", request_timeout=TIMEOUT_S,
@@ -106,12 +111,12 @@ def _rows(conn: Any, sql: str, params: list[Any]) -> list[list[Any]] | None:
         cur = conn.cursor()
         cur.execute(sql, params)
         return [list(r) for r in cur.fetchall()]
-    except trino.exceptions.TrinoUserError as e:
+    except trino.exceptions.TrinoQueryError as e:  # Trino answered: the query failed there, by name, never its message
         if e.error_name in NOT_YET:
             return None
-        raise FactsUnavailable(e.error_name) from None
+        raise FactsUnavailable(f"a query failed in Trino ({e.error_name})", answered=True) from None
     except (trino.exceptions.Error, trino.exceptions.HttpError, requests.RequestException, OSError) as e:
-        raise FactsUnavailable(type(e).__name__) from None
+        raise FactsUnavailable(f"Trino did not answer ({type(e).__name__})") from None
 
 
 def _quoted(relation: str, suffix: str = "") -> str:
@@ -138,13 +143,43 @@ def read_facts(conn: Any, release: Path) -> dict[str, Any]:
     sorted by name, never a test's message; `inputsRead`, the inputs the newest build's `started`
     rows name, or None without a build; `usage`, I-2's query count over USAGE_DAYS by counted
     principals, in total and per output table, or None while the view is not built; `jobs`, the newest
-    OpenLineage event of each job of the run lastRun names. Counts only: no principal leaves here."""
+    OpenLineage event of each job of the run lastRun names. Counts only: no principal leaves here.
+
+    Each group (publishes, runs, tests, usage, jobs) is read alone: a query Trino answers with an
+    error (EXCEEDED_TIME_LIMIT, say) leaves that group's facts unknown, named with the error in
+    `missing` (jobs with runs, whose run ids it needs), and the others are read."""
     _, docs = load(release)
     bases = {v["relation"]: v["base"] for v in json.loads((release / VIEWS).read_text())["views"]}
     ids = [d["id"] for d in docs]
     products: dict[str, dict[str, Any]] = {pid: {"outputs": {}, "lastRun": None, "tests": None, "state": None, "gaps": [],
                                                  "testsByName": [], "builds": [], "inputsRead": None, "usage": None,
                                                  "jobs": []} for pid in ids}
+    missing: dict[str, str] = {}
+    ol: dict[str, str] = {}
+
+    def read(group: str, work: Any) -> None:
+        try:
+            work()
+        except FactsUnavailable as e:
+            if not e.answered:  # Trino did not answer: every other group would wait on it as long
+                raise
+            missing[group] = str(e)
+
+    read("publishes", lambda: publishes(conn, docs, bases, products))
+    read("runs", lambda: ol.update(runs(conn, ids, products)))
+    read("tests", lambda: tests(conn, ids, products))
+    read("usage", lambda: [products[pid].update(usage=used) for pid, used in usage(conn, release, docs).items()])
+    if "runs" in missing:
+        missing["jobs"] = missing["runs"]
+    else:
+        read("jobs", lambda: [products[pid].update(jobs=found) for pid, found in jobs(conn, ol).items()])
+    return {"available": True, "products": products, "missing": missing}
+
+
+def publishes(conn: Any, docs: list[dict[str, Any]], bases: dict[str, str], products: dict[str, dict[str, Any]]) -> None:
+    """Each output's tested snapshot, from its base's `t$refs`, and when the run records first saw it,
+    in one read for every output, not one per output: each read of the run records costs a third of a
+    second or more however few rows it matches (32 outputs took 11 s, 2026-12-02)."""
     for doc in docs:
         for out in doc["outputs"]:
             if not out["relation"] or not out["testedRef"]:
@@ -153,35 +188,49 @@ def read_facts(conn: Any, release: Path) -> dict[str, Any]:
             ref = out["testedRef"]
             got = _rows(conn, f'SELECT "snapshot_id" FROM {_quoted(base, "$refs")} WHERE "name" = ? AND "type" = ?',
                         [ref, REF_TYPE[ref]])
-            snapshot = got[0][0] if got else None
-            at = None
-            if snapshot is not None:
-                seen = _rows(conn, f'SELECT min("recorded_at") FROM {RUNS} WHERE "product_id" = ? AND "snapshot_after" = ? '
-                                   "AND \"event\" IN ('audited', 'passed')", [doc["id"], snapshot])
-                at = seen[0][0] if seen else None
-            products[doc["id"]]["outputs"][out["contractId"]] = {"snapshot": snapshot, "publishedAt": at}
+            products[doc["id"]]["outputs"][out["contractId"]] = {"snapshot": got[0][0] if got else None, "publishedAt": None}
+    snaps = sorted({o["snapshot"] for pf in products.values() for o in pf["outputs"].values() if o["snapshot"] is not None})
+    if not snaps:
+        return
+    seen = _rows(conn, f'SELECT "product_id", "snapshot_after", min("recorded_at") FROM {RUNS} '
+                       f'WHERE "snapshot_after" IN ({", ".join("?" * len(snaps))}) AND "event" IN (\'audited\', \'passed\') '
+                       'GROUP BY "product_id", "snapshot_after"', snaps)
+    first = {(pid, snap): at for pid, snap, at in seen or []}
+    for pid, pf in products.items():
+        for out in pf["outputs"].values():
+            out["publishedAt"] = first.get((pid, out["snapshot"]))
+
+
+def runs(conn: Any, ids: list[str], products: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """Each product's newest BUILDS runs of the window, newest first, lastRun with lastOkAt; its newest
+    build's state and inputs, from that run's build rows alone; its offset gaps. Returns the
+    OpenLineage run ids of each lastRun's records, mapped to the product, for jobs()."""
     marks = ", ".join("?" * len(ids))
-    runs = _rows(conn, f"""WITH runs AS (
+    window = f"\"product_id\" IN ({marks}) AND \"recorded_at\" > current_timestamp - INTERVAL '{RUN_WINDOW_DAYS}' DAY"
+    got = _rows(conn, f"""WITH runs AS (
   SELECT "product_id", "run_id", max("recorded_at") AS at,
          count_if("event" IN ('failed', 'rolled_back')) = 0 AS ok,
          coalesce(array_join(array_sort(array_distinct(
-           array_agg("task") FILTER (WHERE "event" IN ('failed', 'rolled_back')))), ', '), '') AS failed
-  FROM {RUNS}
-  WHERE "product_id" IN ({marks}) AND "recorded_at" > current_timestamp - INTERVAL '{RUN_WINDOW_DAYS}' DAY
+           array_agg("task") FILTER (WHERE "event" IN ('failed', 'rolled_back')))), ', '), '') AS failed,
+         array_distinct(array_agg("openlineage_run_id") FILTER (WHERE "openlineage_run_id" IS NOT NULL)) AS ol
+  FROM {RUNS} WHERE {window}
   GROUP BY "product_id", "run_id"),
 ranked AS (
   SELECT *, row_number() OVER (PARTITION BY "product_id" ORDER BY at DESC, "run_id" DESC) AS n,
          max(CASE WHEN ok THEN at END) OVER (PARTITION BY "product_id") AS last_ok
   FROM runs)
-SELECT "product_id", "run_id", at, ok, failed, last_ok FROM ranked WHERE n <= {BUILDS} ORDER BY "product_id", n""", ids)
-    for pid, run_id, at, ok, failed, last_ok in runs or []:  # each product's newest run first
+SELECT "product_id", "run_id", at, ok, failed, last_ok, ol FROM ranked WHERE n <= {BUILDS} ORDER BY "product_id", n""", ids)
+    found: dict[str, str] = {}
+    for pid, run_id, at, ok, failed, last_ok, ol in got or []:  # each product's newest run first
         run = {"runId": run_id, "at": at, "ok": ok, "failedTasks": failed}
         if products[pid]["lastRun"] is None:
             products[pid]["lastRun"] = run | {"lastOkAt": last_ok}
+            found.update(dict.fromkeys(ol or [], pid))
         products[pid]["builds"].append(run)
-    recs = _rows(conn, f"""SELECT "product_id", "run_id", "task", "event", "recorded_at", "inputs", "detail" FROM {RUNS}
-WHERE "product_id" IN ({marks}) AND "recorded_at" > current_timestamp - INTERVAL '{RUN_WINDOW_DAYS}' DAY
-AND ("task" = 'build' OR "event" = 'offset_gap')""", ids)  # ponytail: every build row of the window; narrow to the newest run when a product builds often
+    recs = _rows(conn, f"""SELECT "product_id", "run_id", "task", "event", "recorded_at", "inputs", "detail" FROM (
+  SELECT *, max_by("run_id", CASE WHEN "task" = 'build' THEN "recorded_at" END) OVER (PARTITION BY "product_id") AS newest_build
+  FROM {RUNS} WHERE {window} AND ("task" = 'build' OR "event" = 'offset_gap'))
+WHERE "event" = 'offset_gap' OR "run_id" = newest_build""", ids)  # the newest build's rows: all state() and inputs_read() read
     by: dict[str, list[dict[str, Any]]] = {}
     for pid, *cells in recs or []:
         by.setdefault(pid, []).append(dict(zip(("run_id", "task", "event", "recorded_at", "inputs", "detail"), cells)))
@@ -190,23 +239,24 @@ AND ("task" = 'build' OR "event" = 'offset_gap')""", ids)  # ponytail: every bui
         if any(r["task"] == "build" for r in rows):
             products[pid]["state"] = k2runs.state(rows)
             products[pid]["inputsRead"] = inputs_read(rows)
-    tests = _rows(conn, f"""WITH newest AS (
+    return found
+
+
+def tests(conn: Any, ids: list[str], products: dict[str, dict[str, Any]]) -> None:
+    """Each product's newest dbt invocation: its counts by status and its tests by name."""
+    marks = ", ".join("?" * len(ids))
+    got = _rows(conn, f"""WITH newest AS (
   SELECT "product_id", max_by("dbt_invocation_id", "run_started_at") AS inv, max("run_started_at") AS at
   FROM {TESTS} WHERE "product_id" IN ({marks}) GROUP BY "product_id")
 SELECT t."product_id", n.inv, n.at, t."test_name", t."status", t."failures"
 FROM {TESTS} t JOIN newest n ON t."product_id" = n."product_id" AND t."dbt_invocation_id" = n.inv""", ids)  # never "message": a unit test's diff holds rows
-    for pid, inv, at, name, status, failures in tests or []:
+    for pid, inv, at, name, status, failures in got or []:
         entry = products[pid]["tests"] or {"invocation": inv, "at": at, "counts": {}}
         entry["counts"][status] = entry["counts"].get(status, 0) + 1
         products[pid]["tests"] = entry
         products[pid]["testsByName"].append({"name": name, "status": status, "failures": failures})
     for pf in products.values():
         pf["testsByName"].sort(key=lambda t: (t["name"] or "", t["status"] or ""))
-    for pid, used in usage(conn, release, docs).items():
-        products[pid]["usage"] = used
-    for pid, found in jobs(conn, {pid: pf["lastRun"]["runId"] for pid, pf in products.items() if pf["lastRun"]}).items():
-        products[pid]["jobs"] = found
-    return {"available": True, "products": products}
 
 
 def _json(value: Any) -> Any:
@@ -272,18 +322,12 @@ FROM {USAGE} {where} GROUP BY "product", split_part("table_name", '$', 1), "sess
     return out
 
 
-def jobs(conn: Any, last: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
-    """Per product, for the run `last` names: the newest event of each OpenLineage job (namespace,
-    name) whose run or parent run is an openlineage_run_id of that run's records (I-4), sorted by
-    namespace and name; none before the events are built. A job named after a base (dbt-ol names a
-    model's job <catalog>.<base namespace>.<model>) is left out: the run-facts file holds no base
-    name (I-4), and the job above it, the dbt command's, stands for its models."""
-    if not last:
-        return {}
-    runs = _rows(conn, f'SELECT DISTINCT "product_id", "openlineage_run_id" FROM {RUNS} WHERE "run_id" IN ({", ".join("?" * len(last))}) '
-                       f'AND "openlineage_run_id" IS NOT NULL AND "recorded_at" > current_timestamp - INTERVAL \'{RUN_WINDOW_DAYS}\' DAY',
-                 list(last.values())) or []
-    of = {ol: pid for pid, ol in runs if pid in last}
+def jobs(conn: Any, of: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
+    """Per product: the newest event of each OpenLineage job (namespace, name) whose run or parent run
+    is one of its run ids in `of` (each an openlineage_run_id of its lastRun's records, I-4, mapped to
+    the product), sorted by namespace and name; none before the events are built. A job named after a
+    base (dbt-ol names a model's job <catalog>.<base namespace>.<model>) is left out: the run-facts
+    file holds no base name (I-4), and the job above it, the dbt command's, stands for its models."""
     if not of:
         return {}
     marks = ", ".join("?" * len(of))
@@ -391,9 +435,16 @@ def freshness(doc: dict[str, Any], pf: dict[str, Any] | None, now: datetime) -> 
             f"{e(when(fires[1]))} and {e(when(fires[0]))}.")
 
 
-def tests_badge(pf: dict[str, Any] | None, available: bool) -> str:
-    """Pass or fail in words, not only in colour."""
-    if not available:
+def unread(facts: dict[str, Any], group: str) -> str | None:
+    """Why a group of read_facts' facts is unknown (every group's when none was read), or None."""
+    if not facts.get("available"):
+        return str(facts.get("reason") or "not read")
+    return (facts.get("missing") or {}).get(group)
+
+
+def tests_badge(pf: dict[str, Any] | None, why: str | None) -> str:
+    """Pass or fail in words, not only in colour; `why` the tests were not read, if they were not."""
+    if why:
         return '<span class="badge none">tests: unknown</span>'
     counts = ((pf or {}).get("tests") or {}).get("counts") or {}
     bad = sum(n for s, n in counts.items() if s in ("fail", "error"))
@@ -487,10 +538,14 @@ def _dl(rows: list[tuple[str, str]]) -> str:
 
 
 def facts_notice(facts: dict[str, Any], now: datetime) -> str:
-    if facts.get("available"):
-        return ""
-    return (f'<p class="facts-unavailable">Run-time facts unavailable at {e(when(now))}: {e(facts.get("reason", ""))}. '
-            "The rest of this page is from the release and is current.</p>\n")
+    if not facts.get("available"):
+        return (f'<p class="facts-unavailable">Run-time facts unavailable at {e(when(now))}: {e(facts.get("reason", ""))}. '
+                "The rest of this page is from the release and is current.</p>\n")
+    if missing := facts.get("missing"):
+        what = "; ".join(f"{group}: {why}" for group, why in sorted(missing.items()))
+        return (f'<p class="facts-unavailable">Some run-time facts unavailable at {e(when(now))}, shown as unknown: '
+                f"{e(what)}. The other facts were read then.</p>\n")
+    return ""
 
 
 def _sec_header(doc: dict[str, Any]) -> str:
@@ -520,9 +575,9 @@ def _sec_lifecycle(doc: dict[str, Any]) -> str:
 
 
 def _sec_status(doc: dict[str, Any], facts: dict[str, Any], now: datetime) -> str:
-    out = "<h2>Run-time status</h2>\n"
+    out = "<h2>Run-time status</h2>\n" + facts_notice(facts, now)
     if not facts.get("available"):
-        return out + facts_notice(facts, now)
+        return out
     pf = facts["products"].get(doc["id"])
     run = (pf or {}).get("lastRun")
     if run:
@@ -533,14 +588,21 @@ def _sec_status(doc: dict[str, Any], facts: dict[str, Any], now: datetime) -> st
     tests = (pf or {}).get("tests")
     if tests:
         counts = ", ".join(f"{n} {e(s)}" for s, n in sorted(tests["counts"].items()))
-        tested = f"{tests_badge(pf, True)} {counts} (dbt invocation <code>{e(tests['invocation'])}</code>, started {e(when(tests['at']))})"
+        tested = f"{tests_badge(pf, None)} {counts} (dbt invocation <code>{e(tests['invocation'])}</code>, started {e(when(tests['at']))})"
     else:
-        tested = tests_badge(pf, True)
+        tested = tests_badge(pf, None)
     published = newest_publish(pf)
-    st = (pf or {}).get("state")
-    rows = [("State", state_badge(st)), ("Newest tested publish", e(when(published)) if published else "not yet published"),
-            ("Last run", last), ("Tests, newest invocation", tested), ("Freshness", freshness(doc, pf, now))]
-    return out + _dl(rows) + _inputs_read(pf) + _gaps((pf or {}).get("gaps")) + f'<p class="muted">As read at {e(when(now))}.</p>\n'
+
+    def known(group: str, words: str) -> str:
+        why = unread(facts, group)
+        return f"unknown: {e(why)}" if why else words
+
+    rows = [("State", known("runs", state_badge((pf or {}).get("state")))),
+            ("Newest tested publish", known("publishes", e(when(published)) if published else "not yet published")),
+            ("Last run", known("runs", last)), ("Tests, newest invocation", known("tests", tested)),
+            ("Freshness", known("runs", freshness(doc, pf, now)))]
+    ran = "" if unread(facts, "runs") else _inputs_read(pf) + _gaps((pf or {}).get("gaps"))
+    return out + _dl(rows) + ran + f'<p class="muted">As read at {e(when(now))}.</p>\n'
 
 
 def _inputs_read(pf: dict[str, Any] | None) -> str:
@@ -643,14 +705,14 @@ def _how_to_read(doc: dict[str, Any], out: dict[str, Any]) -> str:
             f"<pre><code>GET {e(route)}</code></pre>\n")
 
 
-def _sec_table(doc: dict[str, Any], out: dict[str, Any], of: dict[str, Any] | None, available: bool, problems: list[str]) -> str:
+def _sec_table(doc: dict[str, Any], out: dict[str, Any], of: dict[str, Any] | None, why: str | None, problems: list[str]) -> str:
     table = out["contractId"].rsplit(".", 1)[1]
     head = f'<h3 id="{e(table)}">{e(table)}</h3>\n'
     if out["relation"]:
         head += f"<p>Reader name <code>{e(out['relation'])}</code></p>\n"
     head += f"<p>{e(out['purpose'])}</p>\n"
-    if not available:
-        published = "unknown: run-time facts unavailable"
+    if why:
+        published = f"unknown: {e(why)}"
     elif out["relation"] and of and of.get("snapshot") is not None:
         published = f"{e(when(of.get('publishedAt')))}, snapshot <code>{e(str(of['snapshot']))}</code>"
     else:
@@ -674,7 +736,7 @@ def _sec_table(doc: dict[str, Any], out: dict[str, Any], of: dict[str, Any] | No
 
 def _sec_tables(doc: dict[str, Any], facts: dict[str, Any], problems: list[str]) -> str:
     pf = (facts.get("products") or {}).get(doc["id"]) or {}
-    parts = [_sec_table(doc, o, (pf.get("outputs") or {}).get(o["contractId"]), bool(facts.get("available")), problems)
+    parts = [_sec_table(doc, o, (pf.get("outputs") or {}).get(o["contractId"]), unread(facts, "publishes"), problems)
              for o in sorted(doc["outputs"], key=lambda o: o["contractId"])]
     return "<h2>Tables</h2>\n" + "".join(parts)
 
@@ -698,18 +760,23 @@ def _sec_lineage(doc: dict[str, Any]) -> str:
     return out
 
 
-def _not_read(facts: dict[str, Any]) -> str:
-    return "" if facts.get("available") else '<p class="muted">Not read: run-time facts unavailable (see Run-time status).</p>\n'
+def _not_read(facts: dict[str, Any], group: str) -> str:
+    why = unread(facts, group)
+    if not why:
+        return ""
+    return f'<p class="muted">Not read: {"run-time facts unavailable" if not facts.get("available") else e(why)} (see Run-time status).</p>\n'
 
 
 def _sec_quality(doc: dict[str, Any], facts: dict[str, Any]) -> str:
     """The newest dbt invocation's tests by name and the last runs' outcomes (I-6); never a message."""
     out = '<h2 id="quality">Quality</h2>\n'
     if not facts.get("available"):
-        return out + _not_read(facts)
+        return out + _not_read(facts, "tests")
     pf = facts["products"].get(doc["id"]) or {}
     tests, builds = pf.get("testsByName") or [], pf.get("builds") or []
-    if tests:
+    if unread(facts, "tests"):
+        out += _not_read(facts, "tests")
+    elif tests:
         inv = (pf.get("tests") or {}).get("invocation")
         rows = [f'<tr><td><code>{e(t["name"] or "")}</code></td><td>{e(t["status"] or "")}</td><td>{e(str(t["failures"]))}</td></tr>'
                 for t in tests]
@@ -718,7 +785,9 @@ def _sec_quality(doc: dict[str, Any], facts: dict[str, Any]) -> str:
                 "<tbody>\n" + "\n".join(rows) + "\n</tbody></table></div>\n")
     else:
         out += "<p>No data yet: no test result recorded for this product.</p>\n"
-    if builds:
+    if unread(facts, "runs"):
+        out += _not_read(facts, "runs")
+    elif builds:
         rows = [f"<tr><td><code>{e(b['runId'])}</code></td><td>{e(when(b['at']))}</td>"
                 f"<td>{'passed' if b['ok'] else 'failed at ' + e(b['failedTasks'] or 'a step')}</td></tr>" for b in builds]
         out += (f'<div class="table-wrap"><table>\n<caption class="muted">The last {len(builds)} runs, newest first</caption>\n'
@@ -732,8 +801,8 @@ def _sec_quality(doc: dict[str, Any], facts: dict[str, Any]) -> str:
 def _sec_usage(doc: dict[str, Any], facts: dict[str, Any], now: datetime) -> str:
     """Queries of the product over USAGE_DAYS by readers outside the platform (I-2): counts, never who."""
     out = '<h2 id="usage">Usage</h2>\n'
-    if not facts.get("available"):
-        return out + _not_read(facts)
+    if unread(facts, "usage"):
+        return out + _not_read(facts, "usage")
     used = (facts["products"].get(doc["id"]) or {}).get("usage")
     if used is None:
         return out + "<p>No data yet: the usage records (governance.query-usage) are not built yet.</p>\n"
@@ -796,7 +865,7 @@ def product_page(doc: dict[str, Any], facts: dict[str, Any], now: datetime, know
 
 
 def index_page(index: dict[str, Any], docs: list[dict[str, Any]], facts: dict[str, Any], now: datetime) -> str:
-    available = bool(facts.get("available"))
+    unpublished, untested = unread(facts, "publishes"), unread(facts, "tests")
     body = (f"<h1>K2 data products</h1>\n<p>Every product of release tag {e(index['tag'])}: what it is, who owns it "
             f"and whether its newest build passed its tests. Find any product, table, column or join key on the "
             f"{link(SEARCH, 'search page')}.</p>\n" + facts_notice(facts, now))
@@ -805,12 +874,12 @@ def index_page(index: dict[str, Any], docs: list[dict[str, Any]], facts: dict[st
         for doc in sorted((d for d in docs if d["domain"] == domain), key=lambda d: d["name"]):
             pf = (facts.get("products") or {}).get(doc["id"])
             newest = newest_publish(pf)
-            published = when(newest) if newest else ("unknown" if not available else "not yet published"
+            published = when(newest) if newest else ("unknown" if unpublished else "not yet published"
                                                      if doc["status"] == "active" else f"not rebuilt ({doc['status']})")
             name = link(f"{doc['domain']}/{doc['name']}/index.html", doc["name"])
             rows.append(f'<tr><th scope="row">{name}</th>'
                         f"<td>{e(first_sentence(doc['purpose']))}</td><td>{e(doc['status'])}</td><td>{e(doc['owner'])}</td>"
-                        f"<td>{e(published)}</td><td>{tests_badge(pf, available)}</td></tr>")
+                        f"<td>{e(published)}</td><td>{tests_badge(pf, untested)}</td></tr>")
         body += (f"<h2>{e(domain)}</h2>\n<div class=\"table-wrap\"><table>\n<thead><tr><th scope=\"col\">Product</th>"
                  '<th scope="col">Purpose</th><th scope="col">State</th><th scope="col">Owner</th>'
                  '<th scope="col">Newest tested publish</th><th scope="col">Tests</th></tr></thead>\n<tbody>\n'
@@ -825,15 +894,16 @@ def index_page(index: dict[str, Any], docs: list[dict[str, Any]], facts: dict[st
 def run_facts(release_id: str, facts: dict[str, Any], now: datetime) -> str:
     """I-4's run-facts file, which k2-api's lineage route serves beside each closure: per product its
     lastRun, inputsRead and jobs, times in UTC ending Z; `available` false and no product when the
-    facts were not read. Built from facts that hold no principal, query or base name."""
+    facts were not read (its runs or jobs among them). Built from facts that hold no principal, query or base name."""
     products: dict[str, Any] = {}
-    if facts.get("available"):
+    available = not (unread(facts, "runs") or unread(facts, "jobs"))
+    if available:
         for pid, pf in sorted(facts["products"].items()):
             run = pf.get("lastRun")
             products[pid] = {"lastRun": run and run | {"at": utc(run["at"]), "lastOkAt": utc(run.get("lastOkAt"))},
                              "inputsRead": pf.get("inputsRead"),
                              "jobs": [j | {"eventTime": utc(j["eventTime"])} for j in pf.get("jobs") or []]}
-    return json.dumps({"schema": 1, "release": release_id, "generatedAt": utc(now), "available": bool(facts.get("available")),
+    return json.dumps({"schema": 1, "release": release_id, "generatedAt": utc(now), "available": available,
                        "products": products}, indent=2, sort_keys=True) + "\n"
 
 
@@ -886,7 +956,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--release", type=Path, required=True, help="the release directory to render")
     ap.add_argument("--out", type=Path, required=True, help="the site root; the server serves <out>/current/")
     ap.add_argument("--no-facts", action="store_true", help="do not ask Trino; pages say the facts were not read")
-    ap.add_argument("--strict", action="store_true", help="exit 1 when the run-time facts could not be read")
+    ap.add_argument("--strict", action="store_true", help="exit 1 when any of the run-time facts could not be read")
     args = ap.parse_args(argv)
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     if args.no_facts:
@@ -895,14 +965,17 @@ def main(argv: list[str] | None = None) -> int:
         try:
             facts = read_facts(connect(), args.release)
         except FactsUnavailable as err:
-            facts = {"available": False, "reason": f"Trino did not answer ({err})"}
+            facts = {"available": False, "reason": str(err)}
     problems = generate(args.release, facts, args.out, now)
     for p in problems:
         print(f"k2site: {p}", file=sys.stderr)
-    print(f"k2site: wrote {args.out / CURRENT}; facts {'read' if facts['available'] else facts['reason']}")
+    missing = facts.get("missing") or {}
+    said = (facts["reason"] if not facts["available"] else
+            "read but " + "; ".join(f"{g}: {why}" for g, why in sorted(missing.items())) if missing else "read")
+    print(f"k2site: wrote {args.out / CURRENT}; facts {said}")
     if problems:
         return 2
-    return 1 if args.strict and not facts["available"] else 0
+    return 1 if args.strict and (not facts["available"] or missing) else 0
 
 
 if __name__ == "__main__":

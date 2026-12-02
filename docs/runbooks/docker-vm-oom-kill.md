@@ -119,8 +119,7 @@ comm -23 <(docker compose config --services | grep -v -x -E 'airflow-migrate|lak
          <(docker compose ps --services --status running | sort)
 
 # Start each one it lists, by name. As run on 2026-11-25 for Prometheus. `make up` is not
-# the tool here: on this host it refuses until the MinIO credential is replaced
-# (docs/operations/README.md, "Read this first: the state of this host").
+# the tool here: it refuses on every host since the stack starts from a deployed release (ADR-058).
 docker compose up -d --no-deps prometheus
 ```
 

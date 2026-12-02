@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # "Is it up?" in one command: every container healthy, a message on every venue
 # in the last 2 minutes, every capture doing what the registry says about its
-# order book, and, on a host where the nightly backup is scheduled, a copy under
-# 26 hours old. The lake checks print one SKIP line until phase 004.
+# order book, every scheduled product of the lake fresh by its own ProductStale
+# alert, and, on a host where the nightly backup is scheduled, a copy under
+# 26 hours old.
 #
 # `make health` runs this, and scripts/dev-up.sh calls it for its steps (e) and
 # (f) — one implementation, so a check added here is a check the bring-up does.
@@ -129,13 +130,35 @@ for venue in binance kraken coinbase; do
   fi
 done
 
-# ── (3) the lake: stood down until phase 004 ──────────────────────────────────
-# The commit age came from the old pipeline's exporter (lake-metrics) and the
-# last run from its 5-minute ingest DAG, both retired with it
-# (legacy/v3-lake-ingest/, ADR-056). No live data lands in the lake until phase
-# 004, which brings freshness back per product. Nothing here is queried.
+# ── (3) the lake: every scheduled product's freshness ────────────────────────
+# Each scheduled product of the live release has a ProductStale_<dag> rule (k2gen emit/alerts.py,
+# read by Prometheus through its pointer) that fires when its DAG has had no successful run within
+# three schedule intervals. That is the lake's freshness as the alerts already judge it, so this
+# reads their state and judges nothing again. Fails closed: no answer, no rule loaded, or a rule
+# that does not evaluate is a FAIL, never a pass.
 step "(3) lake"
-result "(3) lake" "SKIP (commit age and last ingest run: the old lake ingest and its exporter are retired, legacy/v3-lake-ingest/ and ADR-056; returns in phase 004)"
+# Three lines: the number of ProductStale rules, the products firing, the products whose rule errs.
+lake=$(curl -s --get localhost:9090/api/v1/rules --data-urlencode 'type=alert' 2>/dev/null | python3 -c '
+import json, sys
+rules = [r for g in json.load(sys.stdin)["data"]["groups"] for r in g["rules"] if r["name"].startswith("ProductStale_")]
+def product(r): return r.get("labels", {}).get("product") or r["name"]
+print(len(rules))
+print(" ".join(sorted(product(r) for r in rules if r["state"] == "firing")))
+print(" ".join(sorted(product(r) for r in rules if r.get("health", "ok") != "ok")))' 2>/dev/null) || lake="?"
+if [ "$lake" = "?" ]; then
+  bad "(3) lake" "FAIL (Prometheus did not answer its rules, so no product's freshness is checked)"
+else
+  { read -r n_rules; read -r stale; read -r broken; } <<< "$lake"
+  if [ "$n_rules" -eq 0 ]; then
+    bad "(3) lake" "FAIL (Prometheus holds no ProductStale rule: is it reading the live release's compiled/prometheus/product-alerts.yml through its pointer?)"
+  elif [ -n "$broken" ]; then
+    bad "(3) lake" "FAIL (the ProductStale rule of $broken does not evaluate: http://localhost:9090/rules)"
+  elif [ -n "$stale" ]; then
+    bad "(3) lake" "FAIL (no successful run within three schedule intervals, ProductStale firing: $stale; docs/runbooks/airflow-scheduling.md)"
+  else
+    result "(3) lake" "PASS ($n_rules scheduled products, each with a successful run within three schedule intervals: no ProductStale firing)"
+  fi
+fi
 
 # ── (4) the order-book switch: process and host file agree ───────────────────
 # ADR-050. Each capture reads config/instruments.yaml once, at start, and exports

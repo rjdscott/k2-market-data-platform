@@ -6,7 +6,7 @@ openapi: 3.1.0
 # it and removes the mark (services/k2-api/tests/test_skeleton.py serves every other route).
 info:
   title: K2 data product API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Read-only REST over the platform's data products, served by k2-api on 127.0.0.1:8095
     from the release it runs (phase 003). k2-api never decides access: a data request is run
@@ -66,6 +66,7 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Release"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
   /v1/products:
     get:
       operationId: listProducts
@@ -79,6 +80,7 @@ paths:
               schema:
                 type: array
                 items: {$ref: "#/components/schemas/ProductSummary"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
   /v1/products/{domain}/{product}:
     parameters:
       - $ref: "#/components/parameters/Domain"
@@ -103,6 +105,7 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "404": {$ref: "#/components/responses/NotFound"}
         "410": {$ref: "#/components/responses/Gone"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
   /v1/products/{domain}/{product}/contracts/{table}.odcs.yaml:
     parameters:
       - $ref: "#/components/parameters/Domain"
@@ -122,6 +125,7 @@ paths:
               schema: {type: string}
         "404": {$ref: "#/components/responses/NotFound"}
         "410": {$ref: "#/components/responses/Gone"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
   /v1/data/{domain}/{product}/{table}:
     parameters:
       - $ref: "#/components/parameters/Domain"
@@ -189,6 +193,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "410": {$ref: "#/components/responses/Gone"}
         "422": {$ref: "#/components/responses/Unprocessable"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
   /v1/lineage/{product}:
     parameters:
       - $ref: "#/components/parameters/Product"
@@ -218,6 +223,7 @@ paths:
         "400": {$ref: "#/components/responses/BadRequest"}
         "404": {$ref: "#/components/responses/NotFound"}
         "410": {$ref: "#/components/responses/Gone"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
 components:
   securitySchemes:
     apiKey:
@@ -356,30 +362,50 @@ components:
         message: {type: string}
   responses:
     BadRequest:
-      description: A field or filter names a column the contract does not declare, or a value is malformed
+      description: A parameter or a column the route or the contract does not declare, a malformed value, or a parameter given twice
       content:
         application/json:
-          schema: {$ref: "#/components/schemas/Error"}
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error: {enum: [unknown_parameter, unknown_column, bad_limit, bad_filter, bad_cursor, bad_as_of, bad_direction, bad_request]}
     Unauthorized:
       description: No key, or a key the release does not know
       content:
         application/json:
-          schema: {$ref: "#/components/schemas/Error"}
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error: {enum: [unauthorized]}
     Forbidden:
       description: Trino denied the caller
       content:
         application/json:
-          schema: {$ref: "#/components/schemas/Error"}
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error: {enum: [forbidden]}
     NotFound:
-      description: No such product or table in the release
+      description: "not_found: no such product or table in the release, an output with no reader relation, or no lineage closure; not_published (data route): a table never tested, to a caller Trino lets read it"
       content:
         application/json:
-          schema: {$ref: "#/components/schemas/Error"}
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error: {enum: [not_found, not_published]}
     Gone:
       description: "retired: the product is retired in the release (phase 007); once it leaves the release, 404"
       content:
         application/json:
-          schema: {$ref: "#/components/schemas/Error"}
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error: {enum: [retired]}
     Unprocessable:
       description: "as_of_unavailable: no day slot answers `as_of` (outside the window, not yet held, or a main-ref output); result_too_large: more rows match than `limit` on an output that offers no cursor; snapshot_moved: a cursor's snapshot is no longer the tested one (phase 007)"
       content:
@@ -389,3 +415,12 @@ components:
               - $ref: "#/components/schemas/Error"
               - properties:
                   error: {enum: [as_of_unavailable, result_too_large, snapshot_moved]}
+    ServiceUnavailable:
+      description: "no_release: the pointer names no release to serve; trino_unavailable: Trino did not answer, or could not read the tested snapshot; query_failed: Trino could not run the read; snapshot_moving: the tested snapshot moved during two reads. Each is worth one retry"
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error: {enum: [no_release, trino_unavailable, query_failed, snapshot_moving]}

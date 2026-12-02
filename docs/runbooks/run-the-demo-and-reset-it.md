@@ -113,9 +113,15 @@ Two things seen on the live showing of 2026-12-01 (`v3.0.0-beta.2-rc.1` over `v3
 - **Unpausing the product DAG starts a catch-up scheduled run by itself**, before any manual trigger
   (`scheduled__2026-12-01T06:34:00+00:00` beside the manual run, both `success`). Expect two runs; trigger
   the manual one anyway, since moment (a) names the run it audited.
-- **The deploy's site step may print `catalog site: k2site: wrote /site/catalog/current; facts Trino did
-  not answer (TrinoQueryError)`** and still finish `ok`; the product's page served 200 (moment (a)). Read
-  it as a warning: the facts on the page were not refreshed; run `make demo` and read (a).
+- **The deploy's site step printed `catalog site: k2site: wrote /site/catalog/current; facts Trino did
+  not answer (TrinoQueryError)`** and still finished `ok`, and every page showed its run-time facts as
+  `unknown`. Trino had answered: the site's read of the run records ran past its 30 s limit
+  (`EXCEEDED_TIME_LIMIT`), because each run-record row was its own data file and nothing compacted
+  them. Since pull request #281 the site step first compacts the run records (`run records compacted
+  (<n> s)`), and the line says which facts were not read and why, by Trino's error name:
+  `facts read but runs: a query failed in Trino (EXCEEDED_TIME_LIMIT); ...`. The pages show the facts
+  that were read and `unknown: <why>` for the rest. Any `facts` other than `read` is the cue to run
+  `make site`, which fails on a missing fact, before the showing.
 
 Before step 5, wait for zero running one-shots, since a reset deploys and drops under them:
 

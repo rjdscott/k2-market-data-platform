@@ -35,9 +35,10 @@ nor restoring from the host copy ([lake-backup-and-restore.md](./lake-backup-and
 its own first-deploy path expects those to run already from the checkout's compose (`make_plan` in
 `scripts/deploy.py`). `make release` names the image each of them runs (`build_images`), so they must
 run before the release is cut: a capture started after it runs an image the release does not name,
-which the first deploy refuses. `make up` (`scripts/check-env.py`, then `docker compose up -d`) does
-not bring a fresh clone up either: the releases root it mounts is never created by compose
-(`create_host_path: false`), and Trino and `lake-init` read through a pointer only a deploy sets.
+which the first deploy refuses. `make up` refuses (exit 2) and points here: a bare
+`docker compose up -d` does not bring a fresh clone up, since the releases root it mounts is never
+created by compose (`create_host_path: false`), and Trino and `lake-init` read through a pointer only a
+deploy sets. `make up` also ran `scripts/check-env.py` first; nothing runs it for you now, so step 2 does.
 
 **Run every command from the repo root with `set -a && . ./.env && set +a` loaded.**
 
@@ -118,7 +119,11 @@ cp .env.example .env && chmod 600 .env
 make engine-keys                # every engine's MinIO pair and K2_RUN_UID/GID into .env, mode 600;
                                 # prints names, never a value
 set -a && . ./.env && set +a    # deploy passes the storage-key names to the live access suite from here
-python3 scripts/check-env.py    # names each placeholder left, never its value
+python3 scripts/check-env.py    # before any container starts; stop at any FAIL. It refuses a credential
+                                # left empty or at its placeholder, equal to its user, a known default or
+                                # under 16 characters; an engine's MinIO pair equal to the root's or shared
+                                # with another engine; a .env open to its group or others. It names each
+                                # variable, never its value. make deploy checks only the file's mode
 # 3. the local CA and Trino's certificate, outside the checkout (tls-and-passwords.md)
 make tls
 # 4. what deploy never starts, from this checkout's compose and before the release, so the release
@@ -136,7 +141,9 @@ make deploy RELEASE=<release id> PLAN=1      # repeat, writing each file it name
 # 7. the first deploy, then its checks
 make deploy RELEASE=<release id>
 make release-verify
-make health                     # every service healthy, every venue delivering to Redpanda in the last 2 min
+make health                     # every service healthy, every venue delivering to Redpanda in the last 2 min;
+                                # step (3) FAILs, naming each product, until its DAG has a successful run
+                                # (every DAG starts paused: unpause them, below)
 docker exec k2-redpanda rpk topic consume market.crypto.v3.trades.binance --num 1
 ```
 

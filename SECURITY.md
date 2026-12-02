@@ -15,12 +15,14 @@ hardened for production use. What is protected, and what is not, plainly:
   reach them.
 - **Passwords from `.env`.** Copy `.env.example` and replace every `change-me-in-production`
   value with `openssl rand -hex 24` (`LAKEKEEPER_ENCRYPTION_KEY`: `openssl rand -base64 32`).
-  `make up` and `make dev-up` refuse to start while any password, secret or key compose
+  `python3 scripts/check-env.py` fails while any password, secret or key compose
   passes to a service is empty, still its placeholder, equal to the user it is paired with,
-  a known default, or shorter than 16 characters (`scripts/check-env.py`, one table of every
-  credential and its user). It compares the values compose itself
+  a known default, or shorter than 16 characters (one table of every credential and its
+  user). It compares the values compose itself
   resolves (`docker compose config --environment`: `.env` and the shell), names variables
-  and never prints a value. A bare `docker compose up -d` skips that check.
+  and never prints a value. Run it on a new `.env`: `make deploy`, which starts the stack,
+  checks only the file's mode (`--mode-only`), and `make up` and `make dev-up` refuse since
+  the stack starts from a release (ADR-058).
 - **Trino's startup log no longer prints the S3 access key.** Trino logs every catalog
   property and masks only the secret key; the `log.properties` k2gen compiles into each
   release's Trino etc (`platform/k2gen/k2gen/emit/trino_etc.py`, pinned by its golden file)

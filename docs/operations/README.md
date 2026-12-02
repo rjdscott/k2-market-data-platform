@@ -52,10 +52,11 @@ where every command on this page was checked, change the commands below as of 20
 another host, check the first with `python3 scripts/check-env.py` and the second with the
 sizing arithmetic linked below.
 
-**`make up` and `make dev-up` refuse to start this stack.** Both run `scripts/check-env.py`
-first, which refuses a credential that is a placeholder, equal to its user, a known default or
-under 16 characters, and the live MinIO root credential is MinIO's own default pair
-([SECURITY.md](../../SECURITY.md)). It names each variable it refuses, never a value. What it
+**This stack's `.env` fails the credential check.** `python3 scripts/check-env.py` refuses a
+credential that is a placeholder, equal to its user, a known default or under 16 characters, and
+the live MinIO root credential is MinIO's own default pair ([SECURITY.md](../../SECURITY.md)).
+(`make up` and `make dev-up` refuse on every host, exit 2, since the stack starts from a deployed
+release: [ADR-058](../adr/ADR-058-deploy-sealed-releases-by-pointer-swap.md).) It names each variable it refuses, never a value. What it
 prints for the shipped `.env.example`, where every secret is still its placeholder (run
 2026-11-26; never point it at the live `.env` to copy its output into a document):
 
@@ -74,7 +75,7 @@ check-env: FAIL .env.example: GRAFANA_PASSWORD is unset, empty or still the .env
 
 Do **not** edit the pair in `.env` to get past it: each Lakekeeper warehouse keeps its own
 stored copy of the credential, and the lake stops writing. Until the replacement lands, start or
-recreate services by name, which is what `make up` would have run:
+recreate services by name:
 
 ```bash
 docker compose up -d --no-deps <service> [<service> ...]                   # start, or apply a changed definition
@@ -86,7 +87,7 @@ docker compose up -d --force-recreate --no-deps <service> [<service> ...]  # als
 replacement is in this release: each engine signs with its own MinIO key (`make engine-keys`
 writes the five pairs; [SECURITY.md](../../SECURITY.md)), so the root pair is held only by
 MinIO, `lake-init`, `make drop` and each warehouse's stored credential. Once the root is
-rotated, `python3 scripts/check-env.py` prints `check-env: PASS`, and `make up` works again. Do not try to escape it with a fresh clone on this host: section 1 says why.
+rotated, `python3 scripts/check-env.py` prints `check-env: PASS`. Do not try to escape it with a fresh clone on this host: section 1 says why.
 
 **The host is short of memory.** The Docker VM reports about 39 GiB
 (`docker info --format '{{.MemTotal}}'` printed `42051203072` on 2026-12-02) on a host with
@@ -121,7 +122,7 @@ a measured need for sub-second reads, or the release gate.
 and every K2 container has a fixed name (`container_name: k2-redpanda` and the rest in
 `docker-compose.yml`). So a second clone in a directory called `k2-market-data-platform` *is*
 the live project (`docker compose config` prints `name: k2-market-data-platform` there, and
-`name: operator-docs` in a worktree of that name): `make up` in it, with a freshly generated
+`name: operator-docs` in a worktree of that name): a `docker compose up` in it, with a freshly generated
 `.env`, recreates the containers that read a credential with new ones while the volumes keep the old ones (each
 Lakekeeper warehouse stores its own copy of the storage credential), and the lake stops writing.
 A clone in a directory of any other name is a second project whose containers collide with the
@@ -150,7 +151,8 @@ CPUs; the reference host prints `53149335552 28` (49.5 GiB).
 Clone, fill `.env`, bring the stack up and deploy a release in the order the one bring-up
 sequence gives: [fresh-install.md](../runbooks/fresh-install.md). That runbook is marked unproven from an
 empty host: nobody has run it end to end from one since the cutover to releases on 2026-11-27.
-Trino starts only from a deployed release's etc, over HTTPS, so `make up` alone does not bring it up.
+Trino starts only from a deployed release's etc, over HTTPS, so `make up` does not bring the stack up: it
+refuses (exit 2) and names the runbooks to follow.
 
 These `.env` values are host-specific, not secrets:
 
@@ -204,13 +206,14 @@ restart. **Not yet run on this stack.** <!-- VERIFY: docker compose start of the
 **After `make down`**, the containers are gone and must be created again:
 
 ```bash
-make up                  # elsewhere; on this host it refuses (Read this first), so instead:
-docker compose up -d     # the same compose command make up runs, without the credential check
+docker compose up -d     # the checkout's compose; make up refuses since the cutover to releases (ADR-058)
 ```
 
 That bare `docker compose up -d` is the one sanctioned use of it on this host, and only to bring
 back a stack that already ran with this `.env`: it skips `check-env.py`, which is the guard a
-new stack needs. It does not start the paused ClickHouse (profile `hot-gold`). **Not yet run on this stack since the loopback change of 2026-11-26.**
+new stack needs. It starts the images the checkout's compose names, not the digests the live
+release pins (deploy adds an override for those), so run `make release-verify` after it: it compares
+each container's image digest with the release's. It does not start the paused ClickHouse (profile `hot-gold`). **Not yet run on this stack since the loopback change of 2026-11-26.**
 <!-- VERIFY: docker compose up -d after make down -->
 
 **Then, either way:** run `make health` (section 3), and if capture was down, record the window
@@ -229,29 +232,42 @@ make health
 
 It took 7 seconds on the healthy stack on 2026-11-26 and up to 5 minutes on a starting one (it waits for
 containers to turn healthy). It exits 1 if any line says FAIL; a WARN is "warming up or worth a
-look", and a SKIP is a check stood down until a named phase; neither fails it. Steps (1), (2) and
-(5) as run 2026-11-26 from the live checkout, with the per-venue record counts replaced because
-they are market data:
+look", and a SKIP is a check stood down, naming why; neither fails it. As run 2026-12-02 from the
+live checkout with `K2_HEALTH_WAIT=60` (so its `<= 1 min`), with the per-venue record counts replaced
+because they are market data:
 
 ```console
 $ make health
-== (1) container health (<= 5 min) ==
+== (1) container health (<= 1 min) ==
 (1) health: PASS (all services healthy or have no healthcheck)
 (1) long-running services: PASS (every one is running)
 
 == (2) venues, last 2 minutes ==
 (2) clickhouse gold.trades: SKIP (the ClickHouse hot tier is paused, ADR-057: not queried; each venue is judged below from its capture and Redpanda's acknowledgements)
-(2) binance: PASS (<n> records delivered to Redpanda in 2 min; healthcheck ok: pong is the stalest, 8.8s behind)
+(2) binance: PASS (<n> records delivered to Redpanda in 2 min; healthcheck ok: pong is the stalest, 10.7s behind)
 (2) kraken: PASS (<n> records delivered to Redpanda in 2 min; healthcheck ok: trade is the stalest, 0.5s behind)
-(2) coinbase: PASS (<n> records delivered to Redpanda in 2 min; healthcheck ok: heartbeats is the stalest, 0.2s behind)
-...
+(2) coinbase: PASS (<n> records delivered to Redpanda in 2 min; healthcheck ok: heartbeats is the stalest, 0.1s behind)
+
+== (3) lake ==
+(3) lake: PASS (15 scheduled products, each with a successful run within three schedule intervals: no ProductStale firing)
+
+== (4) order-book switch (ADR-050) ==
+(4) binance book_capture: PASS (books off: process off, host file off)
+(4) kraken book_capture: PASS (books off: process off, host file off)
+(4) coinbase book_capture: PASS (books off: process off, host file off)
+
 == (5) backup ==
-(5) backup: SKIP (not set up on this host: make backup-install schedules it, docs/runbooks/lake-backup-and-restore.md)
+(5) backup: PASS (last successful backup 3h ago, /home/<user>/k2-backup)
+
+== summary ==
+health: PASS
 ```
 
-Steps (3) and (4) changed with the retirement of the v3 lake: step (3) is a SKIP line (its text still says it returns in phase 004, which has
-landed; the lake's freshness is watched by the `ProductStale_<dag>` alerts instead), and step (4) compares two copies of the order-book switch instead of three. Both are
-tested against a fake `docker` (`tests/test_health.py`) and not yet recorded from the live stack.
+Step (3) reads the lake's freshness from Prometheus: each scheduled product of the live release has a
+`ProductStale_<dag>` rule, compiled into the release and read through Prometheus's pointer, that fires
+when its DAG has had no successful run within three schedule intervals. Step (4) compares two copies
+of the order-book switch, the process's and the host file's. Every FAIL of both is also tested
+against fakes (`tests/test_health.py`).
 
 Line by line (`scripts/health.sh`):
 
@@ -261,7 +277,7 @@ Line by line (`scripts/health.sh`):
 | `(1) long-running services` | Every service `docker-compose.yml` defines without `restart: "no"` has a running container. The health line above cannot see an **exited** container, so this is the line that fails when, for example, Prometheus stayed `Exited (255)` after the 2026-11-25 VM restart | `FAIL (not running: <services>; ...)`: start each by name. `FAIL (could not read the services ...)`: `docker compose config` failed, so nothing is known | `docker compose up -d --no-deps <service>`, then section 2 |
 | `(2) clickhouse gold.trades` | Nothing: a SKIP while the hot tier is paused (ADR-057) | | [pause-and-resume-a-serving-product.md](../runbooks/pause-and-resume-a-serving-product.md) |
 | `(2) <venue>` | Two things per venue, both failing: the capture's own healthcheck (every stream within the staleness bound its watchdog and `CaptureFeedStale` share), and the records Redpanda acknowledged from it in the last 2 minutes (`k2_capture_records_delivered_total`, from Prometheus) | `FAIL (capture-<venue> is not running ...)`; `FAIL (capture-<venue> healthcheck: ...)`: a stream is past its bound; `FAIL (Prometheus did not answer ...)` or `FAIL (Prometheus has no k2_capture_records_delivered_total ...)`: delivery is unchecked; `FAIL (0 records delivered to Redpanda in 2 min while the feed is live ...)` | [capture-down.md](../runbooks/capture-down.md); [capture-feed-stale.md](../runbooks/capture-feed-stale.md); Prometheus down: `docker compose up -d --no-deps prometheus` (safe at any time, section 6); [capture-produce-stalled.md](../runbooks/capture-produce-stalled.md) |
-| `(3)` | Nothing: a SKIP (its text still says phase 004, which has landed: product freshness is the `ProductStale_<dag>` alerts, [observability.md](./observability.md)). Until the retirement it read the lake's newest commit and the last run of the ingest DAG | | |
+| `(3) lake` | Every scheduled product of the live release is fresh: no `ProductStale_<dag>` alert firing, read from Prometheus's rules (`localhost:9090/api/v1/rules`). The alerts are the authority, so the line judges nothing again ([observability.md](./observability.md)) | `FAIL (no successful run within three schedule intervals, ProductStale firing: <products>; ...)`: those products' DAGs are paused, held, failing or not scheduled. `FAIL (the ProductStale rule of <product> does not evaluate ...)`, `FAIL (Prometheus holds no ProductStale rule ...)` or `FAIL (Prometheus did not answer its rules ...)`: freshness is unchecked | [airflow-scheduling.md](../runbooks/airflow-scheduling.md); the rules: `http://localhost:9090/rules`; Prometheus down: `docker compose up -d --no-deps prometheus` |
 | `(4) <venue> book_capture` | Each capture's `k2_capture_book_capture` (what it read at start, from its `/metrics`) against `book_capture` in the host's `config/instruments.yaml` ([ADR-050](../adr/ADR-050-order-book-capture-paused-during-platform-build.md)) | `FAIL (... capture-<venue> was not recreated ...)`: the file changed and the process did not; the line names the recreate. `FAIL (... exports no k2_capture_book_capture ...)`: an image older than the switch. `WARN (no metrics ...)`: the capture is down or starting | [Pause or resume one venue's order book](#pause-or-resume-one-venues-order-book), below |
 | `(5) backup` | On a host where `make backup-install` ran, the age of the last successful `make backup`; elsewhere a SKIP | `FAIL` past 26 hours, `WARN` when the last run failed | [section 10](#10-back-up-the-lake) |
 

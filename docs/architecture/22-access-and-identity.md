@@ -312,8 +312,14 @@ compiled SQL or the warehouse's column types.
 Both are written by deploy's `site` step after each deploy and rollback, by `make site`, and daily at
 05:15 UTC by the systemd user timer `make site-install` installs, once per host, into the `k2-site` volume: a new tree, then a `current` link renamed onto it, so a
 reader sees the old site or the new one. Deploy installs no timer, so a host where `make site-install` has not
-run regenerates the site only at a deploy, a rollback or `make site`. The run-time facts are read once, at
-generation. When Trino does not answer then, the site is still written: each page's run-time status is the one line
+run regenerates the site only at a deploy, a rollback or `make site`. Before the generator runs, the step
+compacts the run records as their owner, `svc.platform`: each row is written as its own data file, and
+uncompacted they made the site's reads run past their 30 s limit. The run-time facts are read once, at
+generation, in five groups (publishes, runs, tests, usage, jobs), each on its own. A query Trino answers
+with an error leaves only its group unknown: the page names the group and Trino's error name
+(`Some run-time facts unavailable at <time>, shown as unknown: runs: a query failed in Trino
+(EXCEEDED_TIME_LIMIT); ...`) and shows the facts the other groups read. When Trino does not answer at all,
+the site is still written: each page's run-time status is the one line
 `Run-time facts unavailable at <time>: Trino did not answer (...)`, with no state, last run or freshness, and
 every product's tests and newest publish read `unknown`, until the next generation that reaches Trino. Deploy's step runs the generator without `--strict`, so such a site never fails
 or rolls back a deploy; `make site` runs it with `--strict` and exits non-zero
