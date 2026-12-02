@@ -108,6 +108,12 @@ reset, which removes those passwords before its own deploy, from `main`:
 | 4 | live, at the showing tag | `git checkout <showing tag>`; `make deploy RELEASE=<showing release id>`; the DAG unpaused and triggered; `make demo` |
 | 5 | live, at `main` (or the baseline tag), after the pre-reset `make backup` | `git checkout main`; wait for zero running one-shots; `make demo-reset`; `make demo` |
 
+`make health` step (3) reads the per-product `ProductStale_<dag>` alerts, and a product the release has just
+onboarded has no successful run yet: the rule's `absent_over_time` branch reads a DAG with no success in its window
+as stale (`platform/k2gen/k2gen/emit/alerts.py`, `stale_expr`), so step (3) FAILs after the rule's 2 minute `for`
+until that DAG's first successful run. In a showing, trigger the DAG at step 4 and wait for the run to succeed
+before `make health`.
+
 Two things seen on the live showing of 2026-12-01 (`v3.0.0-beta.2-rc.1` over `v3.0.0-beta.2`):
 
 - **Unpausing the product DAG starts a catch-up scheduled run by itself**, before any manual trigger

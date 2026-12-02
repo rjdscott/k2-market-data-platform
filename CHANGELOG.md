@@ -11,15 +11,58 @@ layouts and commands, without notice. `3.0.0` is reserved for the release gate t
 `3.0.0-beta.1` marks the demo point of
 [the unified product platform plan](docs/plans/2026-11-26-unified-product-platform/README.md).
 
-## [Unreleased]
+## [3.0.0-beta.3] - 2026-12-02
+
+Since `3.0.0-beta.2` (`af26df3c`): the fetch fix found in running the platform, the audit of presentation readiness
+(`docs/audits/2026-12-02-presentation-readiness.md`) and its fixes, and a security hygiene pass.
+
+### Fixed
+
+- `fetch` waits for a response's head up to the download's 300 s deadline, not 30 s (#273). `world_gdp` failed twice
+  on 2026-12-01 because the World Bank's origin answered a cache miss after about 100 s. The TLS handshake and every
+  body read keep 30 s. The image changes, so `make soak-diff` reports CHANGED.
+- The catalog site's run-time facts (#281). Every run record was its own data file, so the site's reads ran past
+  Trino's 30 s limit and every page showed `unknown`. Deploy's site step and `make site` now compact
+  `governance_build.run_records.run_record` first (`run records compacted (N s)`), read one publish lookup for all
+  outputs and only the newest build's rows, and each group of facts is read on its own: a query Trino stops leaves
+  only that group unknown, named by Trino's error name. A refused compaction is named and the site is still written.
+- `make health` step (3) is a real lake check (#281): it fails when any `ProductStale_<dag>` alert is firing, or
+  Prometheus does not answer, holds no such rule or a rule errs. It was a fixed SKIP.
+- `make up` and `make dev-up` exit 2 and name the bring-up order, since a bare `docker compose up` does not bring the
+  stack up under ADR-058 (#281).
+- `k2runs.record` retries on `trino.exceptions.TrinoConnectionError`, the error the client raises; it caught the
+  builtins and never retried (#281).
+- `services/k2-api/openapi.yaml` (1.1.0) declares the 503 responses and `not_published` the service answers (#281).
 
 ### Changed
 
+- Documentation describes `v3.0.0-beta.2`, not the state before phases 004 to 007: README and the newcomer path
+  (one bring-up path, `docs/runbooks/fresh-install.md`, marked unproven from an empty host) (#277), operations and
+  runbooks (#276), the architecture book chapters 00 to 19 (#279), ADR statuses and Outcomes, with ADR-018, 020, 022,
+  023 and 031 accepted (#278, #280), and the leftovers (#280). The presentation audit lists each row resolved.
+- `SECURITY.md` names GitHub private vulnerability reporting (enabled 2026-12-02), records the `.env.v2` exposure
+  in history and replaces its VERIFY markers with what the live stack showed; Dependabot's docker ecosystem watches
+  every image the stack builds (#282).
 - The first live showing cycle ran on 2026-12-01 (UTC): `v3.0.0-beta.2-rc.1` deployed over `v3.0.0-beta.2`,
   `make demo` PASS 4 of 4, `make demo-reset` back to the baseline in 280 s, `make demo` PASS twice after.
-- `docs/runbooks/run-the-demo-and-reset-it.md` records those times and three things the cycle showed: unpausing
+  `docs/runbooks/run-the-demo-and-reset-it.md` records those times and three things the cycle showed: unpausing
   a product DAG starts a catch-up run, a deploy's catalog site step can warn that Trino did not answer and still
   finish ok, and a reset waits for zero running one-shots and runs from `main` after the pre-reset backup.
+- `docs/runbooks/run-the-demo-and-reset-it.md`: `make health` step (3) FAILs for a newly onboarded product until its
+  DAG's first successful run, so trigger the DAG before `make health` in a showing.
+
+### Known and open
+
+- Run-record compaction runs only in deploy's site step and `make site`. A scheduled pass is the home; the table
+  refragments between deploys.
+- The full `scripts/check-env.py` check no longer runs in a start path.
+- A fresh install from an empty host is not yet proven; it is planned on this tag.
+- `make deploy-rehearsal FAST=1` section 10 fails its checks on main (carried over from beta.2).
+- The archived `legacy/v1` lock pins a vulnerable protobuf that cannot be bumped.
+- `.env.v2` passwords are in public history; rotation is pending.
+- `SECURITY.md`'s probe from a second machine is not run. The GitHub "latest release" is an old v1.1.0 until a
+  beta.3 release is published.
+- The audit's still-open rows are listed at the end of `docs/audits/2026-12-02-presentation-readiness.md`.
 
 ## [3.0.0-beta.2] - 2026-12-02
 
