@@ -218,3 +218,17 @@ Still open (read and still as the row says, or not verifiable from a file):
 - P-29: ADR-058 to 061 still say "flagged to the owner for confirmation" and no confirmation is recorded.
 - P-32: the sequence ran (see above); the rerun after #290 is planned on this tag and is not yet done.
 - P-55, P-56, P-58, P-59, P-60, P-61, P-62, P-63, P-64, P-65, P-66, P-67, P-68, P-69, P-70, P-71, P-72, P-73, P-74, P-75.
+
+## The fresh-install rerun on v3.0.0-beta.4
+
+Appended 2026-12-02, after the "Open after v3.0.0-beta.4" note above.
+
+- P-01 and P-32, demonstrated: `docs/runbooks/fresh-install.md` ran as written at `v3.0.0-beta.4` from an empty host
+  state, with zero workarounds, from `git clone` to `health: PASS` in 19 min 13 s on a warm image cache, and
+  `make demo` passed 4 of 4 (#294 records it in the runbook). The P-32 line above ("the rerun after #290 is planned
+  on this tag and is not yet done") is superseded by this one. What the runbook still says is not proven: a cold
+  image cache, `make site-install`, the second-machine probe, a host with no K2 state at all.
+- P-23, half verified: the live catalog home read at 08:52 UTC on `v3.0.0-beta.4` (`curl 127.0.0.1:8095/catalog/`)
+  carries no "Run-time facts unavailable" banner, and every product row shows its state, its newest tested publish
+  and "tests passing". The row's second fix, `make site-install` for a daily refresh, is not run, so P-23 stays open
+  for it.
