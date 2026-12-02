@@ -7,7 +7,7 @@
 # package, and the frozen openapi.yaml beside it, served as /v1/openapi.json. Built from the
 # repository root as context (Dockerfile.dockerignore) and tagged k2-api:<image id 12> by
 # `make release`. python 3.12.16 and uv 0.13.10 are the pins docker/tools/Dockerfile carries.
-FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS venv
+FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c AS venv
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f /uv /usr/local/bin/uv
 COPY services/k2-api/pyproject.toml services/k2-api/uv.lock /opt/k2/api-env/
@@ -16,7 +16,7 @@ RUN UV_PROJECT_ENVIRONMENT=/opt/k2/api-venv UV_PYTHON=/usr/local/bin/python3.12 
       uv sync --locked --no-dev --no-cache --compile-bytecode --project /opt/k2/api-env
 
 # The run image: the same base, so the venv's interpreter link holds; uv stays in the stage above.
-FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
 
 COPY --from=venv /opt/k2/api-venv /opt/k2/api-venv
 COPY services/k2-api/openapi.yaml /opt/k2/api/openapi.yaml
