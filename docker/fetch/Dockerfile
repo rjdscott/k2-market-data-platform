@@ -9,7 +9,7 @@
 # fetch.py) and tagged fetch:<image id 12> by `make release` (manifest.schema.json).
 # python 3.12.16 is the base docker/tools/Dockerfile pins, the newest 3.12 patch on 2026-11-27;
 # its ca-certificates are the trust store the fetch verifies publishers against.
-FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
 
 COPY docker/fetch/fetch.py /opt/k2/fetch.py
 # fetch.py has no shebang line; the command name is the operator's, `k2-fetch`.
