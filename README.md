@@ -26,6 +26,7 @@ these products by domain:
 Kraken is the only venue in the lake; Binance and Coinbase reach Redpanda only, and no reader holds a
 grant on a Kraken-derived product until the venue's terms are recorded. To see it work, `make demo`
 runs four demo moments on the live release ([runbook](./docs/runbooks/run-the-demo-and-reset-it.md)).
+The [walkthrough](./docs/operations/demo.md) tours every part, each stop with the command it rests on and what it printed.
 One host, inside a 25 CPU / 48 GiB ceiling. Not a trading path.
 
 [![CI](https://github.com/rjdscott/k2-market-data-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/rjdscott/k2-market-data-platform/actions/workflows/ci.yml)

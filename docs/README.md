@@ -5,7 +5,9 @@ say so, the divergence is usually the interesting part.
 
 ## Ten-minute review path
 
-For a reviewer opening this repo cold, in order:
+For a reviewer opening this repo cold, in order. To see it run rather than read about it, follow
+[the walkthrough](operations/demo.md): ten stops from a product's contract to a reader, each with the
+command it rests on and what it printed, then what is not built or not proven.
 
 1. [Root README](../README.md), what the platform is, and how to run it; the
    [operator guide](operations/README.md) is the full path.
