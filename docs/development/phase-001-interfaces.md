@@ -607,8 +607,8 @@ Additive: one compiled file, one rule glob. Built by W1-17 in `platform/k2gen/k2
   summary, a description and `runbook: docs/runbooks/airflow-scheduling.md`:
   `ProductRunFailed_<dag>`, a run of the DAG ended failed in the last 15 minutes (a pulse, as
   `AirflowTaskFailed`); `ProductStale_<dag>`, no successful run within the stale window, for 2
-  minutes; `ProductRunSlow_<dag>`, the runs that succeeded within the last schedule interval took on
-  average more than 80% of `timeoutMinutes` (of the interval when the schedule has no timeout),
+  minutes; `ProductRunSlow_<dag>`, a run that succeeded within the last schedule interval took
+  more than 80% of `timeoutMinutes` (of the interval when the schedule has no timeout),
   always `warning`. Severity of the other two: `critical` when one of the product's tables is
   `gold` or `mart` (what readers query), else `warning`.
 - **The interval** is the largest gap between two firings of the cron over a week: `*/5` gives 5,
@@ -616,13 +616,18 @@ Additive: one compiled file, one rule glob. Built by W1-17 in `platform/k2gen/k2
   month field is refused at compile. The stale window is three intervals, and never less than
   one interval plus `timeoutMinutes`.
 - **What Prometheus reads,** Airflow's statsd through the airflow-statsd exporter, the only per-DAG
-  series today: `airflow_dagrun_duration_{success,failed}_{sum,count}`, Airflow's run-end timer,
+  series today: `airflow_dagrun_duration_{success,failed}`, Airflow's run-end timer as a summary,
   labels `dag_id` and `run_type` (`dag_id` alone on a run failed by its `dagrun_timeout`), in
-  seconds (ADR-034 measured its quantiles live; `docker/grafana/dashboards/k2-airflow.json` reads
-  `_sum` and `_count`); and `airflow_ti_running{dag_id,task_id,queue}`, the scheduler's gauge of
-  running tries, the one name `docker/airflow/statsd-mapping.yml` maps. Each rule also reads a
-  series new within its window, as `airflow-alerts.yml` does; a series absent for the stale window
-  is stale (a DAG still paused since its creation, or no success since the exporter started).
+  seconds (ADR-034 measured its quantiles live); and `airflow_ti_running{dag_id,task_id,queue}`, the
+  scheduler's gauge of running tries, the one name `docker/airflow/statsd-mapping.yml` maps.
+  `ProductRunFailed` reads the failed `_count`, with a series new within its window, as
+  `airflow-alerts.yml` does. `ProductStale` and `ProductRunSlow` read the success summary's
+  `quantile="0.99"` series, which holds each run's duration for 10 minutes and is NaN otherwise: a
+  success is a number within the window, a duration is its value, and a window with none is stale (a
+  DAG still paused since its creation, or no success since the exporter started). They read no
+  counter because an exporter restart starts `_sum` and `_count` again from the next run under the
+  same labels: on the live stack on 2026-12-01 and 2026-12-02, `_count` read 1 -> 1 across a restart,
+  so the earlier rules took a success for none (stale) and a mean for x/0 (slow, `+Inf`).
 - **Freshness skips a product while it maintains** two ways. `maintain`, and `compact` after it in
   a Kafka product's DAG, run inside the product's own run, which `dagrun_timeout` bounds: a stale
   window of at least one interval plus the timeout outlasts any pass that does not fail the run.
@@ -637,9 +642,10 @@ Additive: one compiled file, one rule glob. Built by W1-17 in `platform/k2gen/k2
   adds a rule on it. Plan 004's alert for a degraded product stays an open item of the phase's
   exit mapping, and so do the per-product dashboards.
 - **Ceilings.** A held product's runs fail at `resolve`, so its `ProductRunFailed` fires at each
-  run while held (silence it in Alertmanager). After an exporter restart, `increase()` near zero
-  can read the slow mean low, never high. One N for every product: a weekly one is stale after
-  three weeks.
+  run while held (silence it in Alertmanager). A success counts up to 10 minutes past the stale
+  window (the summary's max age), so `ProductStale` fires up to that much late, never early; a
+  success Prometheus never scraped in its 10 minutes (Prometheus down that long) is not seen. One
+  N for every product: a weekly one is stale after three weeks.
 - **Deploy.** `prometheus.yml` is a file bind mount from the checkout, and deploy recreates only
   the services whose compose definition or image differs (`release.changed_services`), so the
   release that brings this glob needs `docker compose up -d --force-recreate --no-deps prometheus`

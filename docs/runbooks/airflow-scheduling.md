@@ -246,8 +246,12 @@ every container is healthy.
 `compiled/prometheus/product-alerts.yml`
 ([`emit/alerts.py`](../../platform/k2gen/k2gen/emit/alerts.py)). It fires, for 2 minutes and while no
 `maintain` or `compact` task runs, when no run has succeeded in the product's stale window (three
-schedule intervals, and never less than one interval plus its timeout), and also when the DAG has no
-success series at all over that window: a DAG that has never succeeded. Its severity is `critical` for
+schedule intervals, and never less than one interval plus its timeout), and so also for a DAG that has
+never succeeded. It reads the `quantile="0.99"` series of `airflow_dagrun_duration_success`, which the
+exporter holds at each successful run's duration for 10 minutes and serves as NaN otherwise: a success
+is a number in the window, so a restart of `airflow-statsd` (which restarts `_sum` and `_count` from the
+next run) or a DAG's first run cannot read as no success, and the alert fires up to 10 minutes after the
+window ends, never before. Its severity is `critical` for
 a product with a gold or mart table, else `warning`. So a DAG a release adds, which is created paused
 (below), fires from the deploy until its first success. On the live stack, after the deploy of
 `v3.0.0-alpha.7-rc.1-5b38f8758230` (2026-11-29, exit 0 at 03:27 UTC), Prometheus's `/api/v1/alerts` at
@@ -378,18 +382,25 @@ and `quality_results` a success in 21 s.
 
 ## 5. A product's runs near their timeout (`ProductRunSlow_<dag>`)
 
-**Symptom**, `ProductRunSlow_<dag>` (warning) fires: the runs of the DAG that succeeded within the
-last schedule interval took on average more than 80% of the product's `timeoutMinutes` (the
+**Symptom**, `ProductRunSlow_<dag>` (warning) fires: a run of the DAG that succeeded within the
+last schedule interval took more than 80% of the product's `timeoutMinutes` (the
 interval when the contract sets none), from the Airflow run durations in `airflow-statsd`
 ([`emit/alerts.py`](../../platform/k2gen/k2gen/emit/alerts.py), `SLOW_FRACTION`). The runs still
 succeed. A run that passes the timeout is failed by Airflow (`dagrun_timeout`) and is
-`ProductRunFailed_<dag>`'s, §2.
+`ProductRunFailed_<dag>`'s, §2. The duration is wall-clock time from the run's start to its end, so
+the first success after a host or stack outage that the run sat through counts the outage too:
+`access_canary`'s first success after the stack was recreated on 2026-12-02 took 2911 s.
 
 **Detection**, the alert itself. Its `description` annotation names the threshold in seconds, and the
-rule is in the release's `compiled/prometheus/product-alerts.yml`. A healthy example: `kraken_trades`
-has a 10-minute timeout, so the alert needs a mean over 480 s, and its mean was 112.6 s on 2026-12-02
-(`curl -sG localhost:9090/api/v1/query` with the expression in
-[latency-budgets.md](../operations/latency-budgets.md)).
+rule is in the release's `compiled/prometheus/product-alerts.yml`. It reads the slowest run the
+exporter's summary holds (`quantile="0.99"`, each run held for 10 minutes), never `_sum` and `_count`,
+which an `airflow-statsd` restart starts again from the next run. A healthy example: `kraken_trades`
+has a 10-minute timeout, so the alert needs a run over 480 s, and its slowest run of the hour to
+2026-12-02T04:55Z took 171.1 s:
+
+```bash
+curl -sG localhost:9090/api/v1/query --data-urlencode 'query=max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="kraken_trades",quantile="0.99"}[1h]))' | jq -r '.data.result[0].value[1]'
+```
 
 **Expected behaviour**, none to wait for: every further slow run risks the timeout, and a product
 that starts a run before the last ended cannot (one active run at a time), so a run past its
@@ -428,7 +439,10 @@ on 2026-11-26. They are in git history; the DAGs are in
 
 ---
 
-**Last verified:** 2026-12-02 on the live stack, release `v3.0.0-beta.2-af26df3c98c7`: §5's steps 1 and 2, read-only (`dags list-runs`, `tasks states-for-dag-run`, `pools list`). 2026-12-01 on the live stack, release `v3.0.0-beta.1-rc.1-f84cca52a297`: §2's
+**Last verified:** 2026-12-02 on the live stack, release `v3.0.0-beta.3-77d84252ac2d`, read-only: §5's
+detection query (171.1 s) and the quantile series §3 and §5 read, against the live series of
+`world_gdp`, `calendars` and `currency_master` over the three days before (the rules that read `_sum`
+and `_count` fired falsely there; these did not). 2026-12-02 on the live stack, release `v3.0.0-beta.2-af26df3c98c7`: §5's steps 1 and 2, read-only (`dags list-runs`, `tasks states-for-dag-run`, `pools list`). 2026-12-01 on the live stack, release `v3.0.0-beta.1-rc.1-f84cca52a297`: §2's
 `__dbt_tmp` drop for `kraken_trades` (the `DROP VIEW` through the release's dbt-runner image as
 `dbt_kraken_trades`, the listing through `trino_cli` as the same principal). 2026-11-29 on the live stack, release `v3.0.0-alpha.7-rc.1-5b38f8758230`: §3's
 detection, `ProductStale_<dag>` firing for the two DAGs the release added and gone after their first

@@ -170,7 +170,13 @@ with a gold or mart table and `warning` otherwise.
 |-------|-----------|
 | `ProductRunFailed_<dag>` | a run of the DAG ended `failed` in the last 15 minutes (a pulse) |
 | `ProductStale_<dag>` | no run succeeded within three schedule intervals, or one interval plus the run's timeout if longer, held 2m, and no `maintain` or `compact` task is running. A paused or held DAG goes stale |
-| `ProductRunSlow_<dag>` | the runs that succeeded in the last schedule interval took on average over 80% of the product's `timeoutMinutes` (warning) |
+| `ProductRunSlow_<dag>` | a run that succeeded in the last schedule interval took over 80% of the product's `timeoutMinutes` (warning) |
+
+Both read the run-duration summary's `quantile="0.99"` series, which `airflow-statsd` holds at each
+successful run's duration for 10 minutes and serves as NaN otherwise, and not its `_sum` and `_count`:
+an exporter restart starts those again from the next run under the same labels, which read as no
+success (stale) and as a mean of x/0 (slow, `+Inf`) on the live stack on 2026-12-01 and 2026-12-02. A
+success therefore counts up to 10 minutes past its window, so `ProductStale` fires up to that much late.
 
 Count them live: `curl -s localhost:9090/api/v1/rules | jq '[.data.groups[] | select(.file | endswith("product-alerts.yml")) | .rules[]] | length'`.
 
