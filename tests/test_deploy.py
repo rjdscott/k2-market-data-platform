@@ -946,6 +946,28 @@ sys.exit(f"fake docker: no answer for {A}")
         deploy.migration_dumps(world.ctx, p, found)
         assert set(found["backups"]) == {"airflow"}
 
+    def test_recreate_puts_each_service_after_what_it_depends_on(world: World) -> None:
+        # The first deploy recreated airflow-statsd after the Airflow services, whose StatsD client resolves it
+        # once at start, so no run reached Prometheus (fresh install, 2026-12-02).
+        doc = compose_doc()
+        doc["services"] |= {"zsink": {"image": "alpine:3.20", "restart": "unless-stopped"}}
+        doc["services"]["standin"]["depends_on"] = {"zsink": {"condition": "service_started"}}
+        r1 = world.release(compose=doc, images={"zsink": A})
+        assert deploy.make_plan(world.ctx, r1, [None]).recreate == ["trino", "zsink", "standin"]
+        svc = {"a": {"depends_on": ["c"]}, "b": {}, "c": {"depends_on": {"x": {}}}}  # x is not recreated: no constraint
+        assert deploy.by_dependency(["a", "b", "c"], svc) == ["b", "c", "a"]
+        with pytest.raises(deploy.Refused, match="cycle"):
+            deploy.by_dependency(["a", "c"], {"a": {"depends_on": ["c"]}, "c": {"depends_on": ["a"]}})
+
+    def test_the_stack_compose_recreates_the_statsd_sink_before_airflow_and_prometheus_before_grafana() -> None:
+        svc = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
+        long_running = sorted((s for s, spec in svc.items() if not spec.get("profiles") and spec.get("restart") != "no"
+                               and k2release.recreatable(s)), key=lambda s: (s != "trino", s))  # what a first deploy recreates
+        order = deploy.by_dependency(long_running, svc)
+        for airflow in ("airflow-api-server", "airflow-scheduler", "airflow-dag-processor"):
+            assert order.index("airflow-statsd") < order.index(airflow), order
+        assert order.index("prometheus") < order.index("grafana") and order[0] == "trino", order
+
     def test_a_first_deploy_skips_the_dump_of_a_database_its_migration_creates(world: World) -> None:
         # An empty Postgres holds `lakekeeper` (docker/postgres/ddl) and no `airflow`, which airflow-migrate's
         # init-db.sh creates: the dump before it failed and refused the first deploy (fresh install, 2026-12-02).

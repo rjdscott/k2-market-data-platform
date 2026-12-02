@@ -569,10 +569,27 @@ def make_plan(ctx: Ctx, target: Release, sources: list[Release | None]) -> Plan:
     if trino_restart and "trino" in svc and "trino" not in order:
         order.append("trino")
     # A stateful service the operator allowed first (Trino's catalogs reach Lakekeeper on its new network
-    # at a cutover), then the rules' reader, which verify waits on, then the rest.
+    # at a cutover), then the rules' reader, which verify waits on, then the rest; each after what it
+    # depends on in compose.
     order.sort(key=lambda s: (s not in ctx.allow_stateful, s != "trino"))
-    return Plan(target, sources, order, oneshots, trino_restart, sorted(ddl),
+    return Plan(target, sources, by_dependency(order, svc), oneshots, trino_restart, sorted(ddl),
                 [views[r] for r in sorted(views)], skipped, remove=remove)
+
+
+def by_dependency(order: list[str], svc: dict[str, dict[str, Any]]) -> list[str]:
+    """`order` with each service placed after every service of `order` its compose `depends_on` names, and
+    otherwise as given. A service resolves a dependency's name when it starts: Airflow's scheduler takes its
+    StatsD sink once, and recreated before airflow-statsd on a first deploy it kept none, so no run reached
+    Prometheus and every ProductStale fired (fresh install, 2026-12-02). Recreate runs with --no-deps, so
+    this is the only place the graph orders it."""
+    deps = {s: set(svc.get(s, {}).get("depends_on") or ()) & set(order) for s in order}
+    out: list[str] = []
+    while len(out) < len(order):
+        ready = next((s for s in order if s not in out and deps[s] <= set(out)), None)
+        if ready is None:
+            raise Refused(f"compose depends_on has a cycle among {', '.join(sorted(set(order) - set(out)))}")
+        out.append(ready)
+    return out
 
 
 def show(ctx: Ctx, p: Plan, frm: str | None) -> None:

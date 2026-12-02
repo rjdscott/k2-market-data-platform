@@ -753,6 +753,10 @@ services:
     depends_on:
       airflow-migrate:
         condition: service_completed_successfully
+      # Its StatsD client resolves airflow-statsd once, at start: started first, so deploy's recreate
+      # order (scripts/deploy.py by_dependency) and a plain up both start the sink before it.
+      airflow-statsd:
+        condition: service_started
     deploy:
       resources:
         limits:
@@ -841,6 +845,8 @@ services:
     depends_on:
       airflow-migrate:
         condition: service_completed_successfully
+      airflow-statsd:  # resolved once, at start (airflow-api-server says why)
+        condition: service_started
     stop_grace_period: 45s
     deploy:
       resources:
@@ -880,6 +886,8 @@ services:
     depends_on:
       airflow-migrate:
         condition: service_completed_successfully
+      airflow-statsd:  # resolved once, at start (airflow-api-server says why)
+        condition: service_started
     deploy:
       resources:
         limits:
