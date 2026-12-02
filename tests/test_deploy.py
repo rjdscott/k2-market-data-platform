@@ -149,6 +149,9 @@ if A[0] == "run":  # the dbt docs one-shot, by plain docker run
 if A[0] == "kill":
     log("kill", A[2]); sys.exit(0)
 if A[0] == "exec":
+    if A[2] == "sh" and "pg_database" in A[-1]:  # deploy.database_exists: every database exists unless the state lists them
+        db = A[-1].rsplit("'", 2)[1]
+        log("psql", db); print("1" if db in S.get("databases", [db]) else ""); sys.exit(0)
     if A[2] == "sh":  # the landing listing: the answer the state holds, as the MinIO shell gives it
         print(S.get("mc_out", "")); sys.exit(S.get("mc_rc", 0))
     if A[2] == "readlink":
@@ -220,12 +223,16 @@ if rest[0] == "run":
         print(json.dumps(S["tables"].get(".".join(argv[-3:])))); sys.exit(0)
     log("tools", *argv); sys.exit(0)
 if rest[0] == "up":
-    svc = rest[-1]
-    S["containers"] = [c for c in S["containers"] if c["service"] != svc]
-    oneshot = svc in S.get("oneshots", [])
-    S["containers"].append({"id": uuid.uuid4().hex, "service": svc, "created": f"{time.time_ns()}",
-                            "image": S["images"][pinned[svc]["image"]], "status": "exited" if oneshot else "running"})
-    save(); log("up", svc, pinned[svc]["image"], E.get("K2_LAKE_INIT_RELEASE", ""), E.get("K2_LAKE_INIT_SCOPE", "")); sys.exit(0)
+    for svc in [a for a in rest[1:] if a in pinned]:  # each service named; --no-recreate keeps a container that exists
+        oneshot = svc in S.get("oneshots", [])
+        kept = [c for c in S["containers"] if c["service"] == svc] if "--no-recreate" in rest else []
+        S["containers"] = [c for c in S["containers"] if c["service"] != svc] + [
+            {**c, "status": "exited" if oneshot else "running"} for c in kept]
+        if not kept:
+            S["containers"].append({"id": uuid.uuid4().hex, "service": svc, "created": f"{time.time_ns()}",
+                                    "image": S["images"][pinned[svc]["image"]], "status": "exited" if oneshot else "running"})
+        log("up", svc, pinned[svc]["image"], E.get("K2_LAKE_INIT_RELEASE", ""), E.get("K2_LAKE_INIT_SCOPE", ""))
+    save(); sys.exit(0)
 sys.exit(f"fake docker: no answer for {A}")
 '''
 
@@ -942,6 +949,77 @@ sys.exit(f"fake docker: no answer for {A}")
         p.sources = [None]  # no previous release: the dump is taken
         deploy.migration_dumps(world.ctx, p, found)
         assert set(found["backups"]) == {"airflow"}
+
+    def test_recreate_puts_each_service_after_what_it_depends_on(world: World) -> None:
+        # The first deploy recreated airflow-statsd after the Airflow services, whose StatsD client resolves it
+        # once at start, so no run reached Prometheus (fresh install, 2026-12-02).
+        doc = compose_doc()
+        doc["services"] |= {"zsink": {"image": "alpine:3.20", "restart": "unless-stopped"}}
+        doc["services"]["standin"]["depends_on"] = {"zsink": {"condition": "service_started"}}
+        r1 = world.release(compose=doc, images={"zsink": A})
+        assert deploy.make_plan(world.ctx, r1, [None]).recreate == ["trino", "zsink", "standin"]
+        svc = {"a": {"depends_on": ["c"]}, "b": {}, "c": {"depends_on": {"x": {}}}}  # x is not recreated: no constraint
+        assert deploy.by_dependency(["a", "b", "c"], svc) == ["b", "c", "a"]
+        with pytest.raises(deploy.Refused, match="cycle"):
+            deploy.by_dependency(["a", "c"], {"a": {"depends_on": ["c"]}, "c": {"depends_on": ["a"]}})
+
+    def test_the_stack_compose_recreates_the_statsd_sink_before_airflow_and_prometheus_before_grafana() -> None:
+        svc = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
+        long_running = sorted((s for s, spec in svc.items() if not spec.get("profiles") and spec.get("restart") != "no"
+                               and k2release.recreatable(s)), key=lambda s: (s != "trino", s))  # what a first deploy recreates
+        order = deploy.by_dependency(long_running, svc)
+        for airflow in ("airflow-api-server", "airflow-scheduler", "airflow-dag-processor"):
+            assert order.index("airflow-statsd") < order.index(airflow), order
+        assert order.index("prometheus") < order.index("grafana") and order[0] == "trino", order
+
+    def test_start_brings_the_good_release_back_on_its_pins_and_never_touches_what_runs(world: World) -> None:
+        # After make down, nothing documented brought the stack back on pinned images: a bare compose up started
+        # the checkout's tags, which release-verify then failed on (fresh install, 2026-12-02).
+        with pytest.raises(deploy.Refused, match="no good release"):
+            deploy.start(world.ctx)
+        r1 = world.release()
+        world.live(r1)
+        world.write(world.read() | {"containers": [],
+                                    "rendered": world.read()["rendered"] | {"networks": {"k2-egress": {"driver": "bridge"}}}})
+        assert deploy.start(world.ctx) == 0
+        default = sorted(s for s, spec in deploy.services(r1).items() if not spec.get("profiles"))
+        ups = [e[1:3] for e in world.timeline() if e[0] == "up"]
+        assert sorted(s for s, _ in ups) == default and all(img == r1.manifest.images[s] for s, img in ups)
+        (cmd,) = [e[1:] for e in world.timeline() if e[0] == "compose" and e[1] == "up"]
+        assert cmd[:6] == ["up", "-d", "--no-build", "--pull", "never", "--no-recreate"]
+        assert "k2_k2-egress" in world.read()["networks"]  # made as deploy makes it: no service compose starts uses it
+        world.log.unlink()
+        s = world.read()
+        s["containers"] = [c for c in s["containers"] if c["service"] != "standin"]  # one container gone, the rest run
+        world.write(s)
+        assert deploy.start(world.ctx) == 0 and world.ups() == ["standin"]  # lake-init exited 0: not run again
+        world.log.unlink(missing_ok=True)
+        assert deploy.start(world.ctx) == 0 and world.ups() == []  # everything runs or has run
+        deploy.record(world.ctx, r1, r1.id, "ddl", "ok", set())  # an unfinished attempt since the good release
+        with pytest.raises(deploy.Refused, match="did not finish"):
+            deploy.start(world.ctx)
+
+    def test_a_first_deploy_skips_the_dump_of_a_database_its_migration_creates(world: World) -> None:
+        # An empty Postgres holds `lakekeeper` (docker/postgres/ddl) and no `airflow`, which airflow-migrate's
+        # init-db.sh creates: the dump before it failed and refused the first deploy (fresh install, 2026-12-02).
+        world.write(world.read() | {"oneshots": ["lake-init", "airflow-migrate"], "databases": ["lakekeeper"],
+                                    "mc_out": "-- PostgreSQL database dump complete"})
+        r1 = world.release(compose=migrate_doc("alpine:3.20"), images=MIGRATE | {"airflow-migrate": A})
+        s = world.read()
+        s["containers"] = [{"id": "c-prefect-db", "service": "prefect-db", "created": "0", "image": s["images"][TRINO],
+                            "status": "running"}]
+        world.write(s)
+        p = deploy.make_plan(world.ctx, r1, [None])
+        assert "airflow-migrate" in p.oneshots
+        found: dict[str, Any] = {}
+        lines = deploy.migration_dumps(world.ctx, p, found)
+        assert lines[0].startswith("SKIP dump of database airflow: a first deploy") and found == {}
+        assert not (world.tmp / "backup").exists()  # no dump attempted
+        world.write(world.read() | {"databases": ["lakekeeper", "airflow"]})  # there already: dumped, as before
+        deploy.migration_dumps(world.ctx, p, found)
+        assert set(found["backups"]) == {"airflow"}
+        with pytest.raises(deploy.Refused, match="not a database name"):
+            deploy.database_exists("c-prefect-db", "airflow'; DROP")
 
     @pytest.mark.parametrize("down", [False, True])
     def test_a_rollback_narrows_before_the_swap_or_with_trino_down_right_after_it_comes_back(world: World, down: bool) -> None:

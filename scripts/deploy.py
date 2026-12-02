@@ -7,6 +7,7 @@
     make rollback                                              back to the previous good release
     make release-status                                        pointers, the good release, the log
     make site                                                  the catalog site and dbt docs of the live release
+    make start                                                 the good release's default set back on its pinned images
     make release-diff RELEASE=<id> [FROM=<id>]                 k2gen diff, from the good release
 
 Procedures: docs/runbooks/deploy-a-release.md and docs/runbooks/roll-back-a-release.md.
@@ -569,10 +570,27 @@ def make_plan(ctx: Ctx, target: Release, sources: list[Release | None]) -> Plan:
     if trino_restart and "trino" in svc and "trino" not in order:
         order.append("trino")
     # A stateful service the operator allowed first (Trino's catalogs reach Lakekeeper on its new network
-    # at a cutover), then the rules' reader, which verify waits on, then the rest.
+    # at a cutover), then the rules' reader, which verify waits on, then the rest; each after what it
+    # depends on in compose.
     order.sort(key=lambda s: (s not in ctx.allow_stateful, s != "trino"))
-    return Plan(target, sources, order, oneshots, trino_restart, sorted(ddl),
+    return Plan(target, sources, by_dependency(order, svc), oneshots, trino_restart, sorted(ddl),
                 [views[r] for r in sorted(views)], skipped, remove=remove)
+
+
+def by_dependency(order: list[str], svc: dict[str, dict[str, Any]]) -> list[str]:
+    """`order` with each service placed after every service of `order` its compose `depends_on` names, and
+    otherwise as given. A service resolves a dependency's name when it starts: Airflow's scheduler takes its
+    StatsD sink once, and recreated before airflow-statsd on a first deploy it kept none, so no run reached
+    Prometheus and every ProductStale fired (fresh install, 2026-12-02). Recreate runs with --no-deps, so
+    this is the only place the graph orders it."""
+    deps = {s: set(svc.get(s, {}).get("depends_on") or ()) & set(order) for s in order}
+    out: list[str] = []
+    while len(out) < len(order):
+        ready = next((s for s in order if s not in out and deps[s] <= set(out)), None)
+        if ready is None:
+            raise Refused(f"compose depends_on has a cycle among {', '.join(sorted(set(order) - set(out)))}")
+        out.append(ready)
+    return out
 
 
 def show(ctx: Ctx, p: Plan, frm: str | None) -> None:
@@ -2079,13 +2097,25 @@ def trino_answers(ctx: Ctx) -> bool:
     return True
 
 
+def database_exists(cid: str, db: str) -> bool:
+    """Whether the Postgres in container `cid` holds database `db`, asked as its superuser on the local socket.
+    `db` comes from a compose service name (<database>-migrate), so it is checked, never quoted into SQL as given."""
+    if not re.fullmatch(r"[a-z][a-z0-9_]*", db):
+        raise Refused(f"{db!r} is not a database name deploy can ask about")
+    sql_ = f"SELECT 1 FROM pg_database WHERE datname = '{db}'"
+    done = run("docker", "exec", cid, "sh", "-c", 'psql -U "$POSTGRES_USER" -d postgres -tAc "$1"', "sh", sql_)
+    return done.stdout.strip() == "1"
+
+
 def migration_dumps(ctx: Ctx, p: Plan, record: dict[str, Any]) -> list[str]:
     """Before step 4 runs a one-shot that migrates a database (named <database>-migrate: airflow-migrate,
     lakekeeper-migrate), that database dumped from the project's prefect-db by scripts/backup-lake.sh's
     own dump (--dump) to ${K2_BACKUP_DIR:-~/k2-backup}/deploy/<release>/, its path and sha256 into `record`
     (review R1 H1). Never under the releases root: every service mounts that, and a dump holds a whole database.
-    Skipped only when every release the plan moves from pins the one-shot's image: then no migration
-    can have changed. A failed dump refuses the deploy: nothing has changed yet."""
+    Skipped when every release the plan moves from pins the one-shot's image: then no migration
+    can have changed. Skipped too on a first deploy for a database that does not exist yet: the one-shot
+    creates it (airflow-migrate's docker/airflow/init-db.sh), so there is nothing a migration could lose
+    (fresh install, 2026-12-02). A failed dump refuses the deploy: nothing has changed yet."""
     out, dumps = [], {}
     for s in (s for s in p.oneshots if s.endswith("-migrate")):
         db, want = s.removesuffix("-migrate"), p.target.manifest.images.get(s)
@@ -2095,6 +2125,10 @@ def migration_dumps(ctx: Ctx, p: Plan, record: dict[str, Any]) -> list[str]:
         c = container(ctx, "prefect-db")
         if c is None:
             raise Refused(f"{s} migrates database {db}, and project {ctx.project} has no prefect-db container to dump it from")
+        if p.sources[0] is None and not database_exists(c["Id"], db):
+            out.append(f"SKIP dump of database {db}: a first deploy, and {db} does not exist yet ({s} creates it), so no "
+                       "migration can lose anything")
+            continue
         backups = Path(compose_env(ctx).get("K2_BACKUP_DIR") or Path.home() / "k2-backup")
         path = backups / "deploy" / p.target.id / f"{db}-{now().replace(':', '')}.sql.gz"
         done = run("bash", str(ctx.home / "scripts/backup-lake.sh"), "--dump", c["Id"], db, str(path), env=compose_env(ctx), check=False)
@@ -2227,6 +2261,55 @@ def verify_live(ctx: Ctx) -> int:
     for line in [*verify(ctx, good, previous), *identity(ctx)]:  # identity.sh only here: it writes a probe line
         ctx.say(f"  {line}")
     ctx.say(f"release-verify: {good.id} everywhere")
+    return EXIT_OK
+
+
+def start(ctx: Ctx) -> int:
+    """`make start`: the good release's default set brought back on its kept volumes, every image pinned to its
+    manifest, with deploy's own compose invocation: after `make down`, or whenever a service's container is
+    gone. Each default service with no container, a long-running one not running, or a one-shot that did not
+    exit 0, is started (`--no-recreate`: a running container is never touched, so a capture or a stateful
+    service keeps running, and a one-shot that ran is not run again), the release's networks made as
+    deploy makes them (k2-egress, which no service compose starts uses), then each waited healthy, or exited
+    0 for a one-shot. Nothing moves: no pointer, no DDL, no deploy record. A bare `docker compose up -d` would
+    start the checkout's image tags instead (fresh install, 2026-12-02). Refused, before anything starts,
+    without a good release, while an attempt since it is unfinished, when a pointer names another release, or
+    when a default service has no pinned image."""
+    good, since = resolve(ctx)
+    if good is None:
+        raise Refused(f"no good release under {ctx.root}: a fresh clone follows docs/runbooks/fresh-install.md")
+    if since:
+        raise Refused(f"an attempt since {good.id} did not finish ({', '.join(since)}): make rollback, or deploy again")
+    named = {p: os.readlink(ctx.root / "pointers" / p).removeprefix("../") if (ctx.root / "pointers" / p).is_symlink() else None
+             for p in POINTERS}
+    if wrong := {p: r for p, r in named.items() if r != good.id}:
+        raise Refused(f"pointers {wrong} do not name the good release {good.id}: make release-verify says where they stand")
+    svc = services(good)
+    default = [s for s, spec in svc.items() if not spec.get("profiles")]
+    if unpinned := sorted(s for s in default if s not in good.manifest.images):
+        raise Refused(f"{', '.join(unpinned)}: in {good.id}'s default set with no image pinned in its manifest")
+    state: dict[str, dict[str, Any]] = {}
+    for c in containers(ctx):  # newest first: a service's newest container is the one that counts
+        state.setdefault(c["Config"]["Labels"].get("com.docker.compose.service"), c["State"])
+
+    def oneshot(s: str) -> bool:
+        return str(svc[s].get("restart", "no")) == "no"
+
+    def needed(s: str) -> bool:  # no container; a long-running one not running; a one-shot that failed
+        st = state.get(s)
+        return st is None or (not st["Running"] and (not oneshot(s) or st["ExitCode"] != 0))
+
+    todo = sorted(s for s in default if needed(s))
+    if not todo:
+        ctx.say(f"start: every service of {good.id}'s default set runs or has run; nothing started")
+        return EXIT_OK
+    ensure_images(ctx, good)
+    for line in ensure_networks(ctx, good):
+        ctx.say(f"  {line}")
+    run(*compose(ctx, good, "up", "-d", "--no-build", "--pull", "never", "--no-recreate", *todo), env=compose_env(ctx))
+    for s in todo:
+        ctx.say(f"  {s} {'exited 0' if oneshot(s) else 'healthy'} in {wait_service(ctx, s, oneshot(s)):.1f} s")
+    ctx.say(f"start: {good.id}: {len(todo)} service(s) started on its pinned images; next, make health and make release-verify")
     return EXIT_OK
 
 
@@ -2472,6 +2555,7 @@ def _main(argv: list[str] | None) -> int:
     d.add_argument("--allow-stateful", default="")
     sub.add_parser("verify")
     sub.add_parser("site")
+    sub.add_parser("start")
     rb = sub.add_parser("rollback")
     rb.add_argument("--allow-stateful", default="")
     sub.add_parser("status")
@@ -2509,6 +2593,8 @@ def _main(argv: list[str] | None) -> int:
                     return verify_live(ctx)
                 if args.cmd == "site":
                     return site(ctx)
+                if args.cmd == "start":
+                    return start(ctx)
                 if args.cmd in ("deploy", "rollback"):
                     ctx.allow_stateful = {s for s in args.allow_stateful.split(",") if s}
                 if args.cmd == "rollback":

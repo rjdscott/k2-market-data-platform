@@ -753,6 +753,10 @@ services:
     depends_on:
       airflow-migrate:
         condition: service_completed_successfully
+      # Its StatsD client resolves airflow-statsd once, at start: started first, so deploy's recreate
+      # order (scripts/deploy.py by_dependency) and a plain up both start the sink before it.
+      airflow-statsd:
+        condition: service_started
     deploy:
       resources:
         limits:
@@ -841,6 +845,8 @@ services:
     depends_on:
       airflow-migrate:
         condition: service_completed_successfully
+      airflow-statsd:  # resolved once, at start (airflow-api-server says why)
+        condition: service_started
     stop_grace_period: 45s
     deploy:
       resources:
@@ -880,6 +886,8 @@ services:
     depends_on:
       airflow-migrate:
         condition: service_completed_successfully
+      airflow-statsd:  # resolved once, at start (airflow-api-server says why)
+        condition: service_started
     deploy:
       resources:
         limits:
@@ -1637,6 +1645,10 @@ services:
       context: .
       dockerfile: services/k2-api/Dockerfile
     image: k2-api:local
+    # k2-<service> like every other container: the one-container-job guards count any running container
+    # not named k2-* as another job (tests/test_slot_guard.py), and compose's own name, <project>-k2-api-1,
+    # made them refuse on a stack whose project is not k2-* (fresh install, 2026-12-02).
+    container_name: k2-api
     user: "${K2_RUN_UID:?set K2_RUN_UID in .env (make engine-keys)}:0"
     networks:
       # Trino only, as svc.api: it reads rows through the reader view and the tested

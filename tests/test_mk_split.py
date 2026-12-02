@@ -107,4 +107,4 @@ def test_up_refuses_and_names_the_release_path(tmp_path, target):
     out = subprocess.run(["make", "-s", "-C", str(root), target], capture_output=True, text=True,
                          env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"})
     assert out.returncode == 2 and not log.exists(), (out.returncode, log.exists() and log.read_text())
-    assert "docs/runbooks/first-cutover-to-releases.md" in out.stderr and "docs/runbooks/deploy-a-release.md" in out.stderr
+    assert "docs/runbooks/fresh-install.md" in out.stderr and "make start" in out.stderr  # a fresh clone; a stack whose containers are gone

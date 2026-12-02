@@ -171,6 +171,7 @@ Each row below was checked on `origin/main` at `6d509d0e` by reading the cited f
 - Resolved in #280 (`bb831a06`): P-07, P-36.
 - Resolved in #281 (`93bfd992`): P-09, P-12, P-38, P-39, P-42, P-43.
 - Resolved in #282 (`6d509d0e`): P-48.
+- Resolved in #290 (merge commit to be added): P-01, the run it asked for, and P-32. The fresh-install sequence ran end to end from an empty host on 2026-12-02 at `v3.0.0-beta.3`, from `git clone` to `health: PASS` in 32 min 03 s on a warm image cache, and `docs/runbooks/fresh-install.md` now records each step's measured time and what was not proven (cold pulls and builds, `make site-install`, the second-machine probe). #277 had resolved P-01's claims; the run itself was still to do.
 
 P-12 is fixed in the code (the page names which group of facts a stopped query left unknown, and the run records are compacted before the site reads them); that the live pages now show real facts is checked after the `v3.0.0-beta.3` deploy. #273 (`58e34dc8`, the fetch head waiting to the download deadline) is a fix found in running the platform, not an audit row.
 
@@ -179,6 +180,8 @@ P-12 is fixed in the code (the page names which group of facts a stopped query l
 P-16, P-20, P-23, P-26, P-27, P-29, P-30, P-32, P-53, P-54, P-55, P-56, P-58, P-59, P-60, P-61, P-62, P-63, P-64, P-65, P-66, P-67, P-68, P-69, P-70, P-71, P-72, P-73, P-74, P-75, P-76.
 
 Not checked on this pass, so left open: P-16 (the GitHub About description) and P-20 (which CI checks are required) are not files; every other row was either read and still stale, or not verified as fixed.
+
+P-32 left this list after it was written: resolved in #290, above.
 
 ## Held-back security and privacy findings, with their resolutions
 

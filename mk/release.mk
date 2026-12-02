@@ -25,6 +25,10 @@ release-verify:  ## Ask every part which release it runs: pointers in the VM and
 rollback:  ## [ALLOW_STATEFUL=<svc>,...] Back to the previous good release (or to the good one, after an unfinished deploy), images included, then verify; ALLOW_STATEFUL as deploy takes it
 	@$(DEPLOY) rollback $${ALLOW_STATEFUL:+--allow-stateful "$$ALLOW_STATEFUL"}
 
+.PHONY: start
+start:  ## The good release's default set back on its kept volumes after make down, every image pinned to its manifest (deploy's own compose); starts only what does not run, never recreates a running container; refused without a good release
+	@$(DEPLOY) start
+
 .PHONY: release-status
 release-status:  ## The good release, the pointers, the canary lines (names only), the releases kept and the last deploy records
 	@$(DEPLOY) status
