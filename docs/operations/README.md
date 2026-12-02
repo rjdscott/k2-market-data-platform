@@ -12,6 +12,7 @@ set -a && . ./.env && set +a
 [quick-reference.md](./quick-reference.md) is the companion: the per-component commands
 (Redpanda, ClickHouse while it runs, capture, lake, Trino) on one page. Incidents have their own procedures
 in [`../runbooks/`](../runbooks/README.md).
+[demo.md](./demo.md) is the walkthrough: ten stops from contract to reader, in 20 to 30 minutes.
 
 **Terms used on this page.** The *stack* is everything `docker-compose.yml` defines. A
 *service* is one entry in that file (`clickhouse`); its *container* is `k2-<service>`

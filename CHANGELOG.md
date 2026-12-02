@@ -11,6 +11,70 @@ layouts and commands, without notice. `3.0.0` is reserved for the release gate t
 `3.0.0-beta.1` marks the demo point of
 [the unified product platform plan](docs/plans/2026-11-26-unified-product-platform/README.md).
 
+## [3.0.0-beta.4] - 2026-12-02
+
+Since `3.0.0-beta.3` (`72f2cf05`): the first fresh install from an empty host, the three defects it found and their
+fixes (#290), the product alerts that survive an exporter restart (#292), the reviewer's walkthrough (#291) and
+refreshed screenshots (#289).
+
+### Fixed
+
+- The fresh-install sequence ran end to end from an empty host on 2026-12-02 at `v3.0.0-beta.3`, from `git clone`
+  to `make health` PASS in 32 min 03 s on a warm image cache, with the live stack down for 35 min 29 s. It found
+  three defects, fixed in #290:
+  - A first deploy refused with `FATAL: database "airflow" does not exist`: it dumped every `<database>-migrate`
+    database before the migration that creates `airflow` had run. A database that does not exist yet is now skipped
+    with a SKIP line on a first deploy.
+  - Deploy recreated services sorted by name, so `airflow-statsd` came after the Airflow services, whose StatsD
+    client resolves the sink once at start: no run reached Prometheus and every `ProductStale` fired. The planner
+    now orders recreates by compose `depends_on` (a cycle is refused) and the three Airflow services declare
+    `airflow-statsd: service_started`. The same rule puts Prometheus before Grafana.
+  - `k2-api` had no `container_name`, so on a project not named `k2-*` the slot guards counted it as another job and
+    `make demo` refused. It is now `k2-api`, as every other service is named.
+- `ProductStale_<dag>` and `ProductRunSlow_<dag>` read the run-duration summary's `_sum` and `_count`, which
+  `airflow-statsd` keeps in memory: after an exporter restart they gave false alerts (`+Inf` means, a stale product
+  with a fresh success). Both now read the summary's `quantile="0.99"` series, which holds each run's duration for
+  10 minutes (#292). `ProductRunSlow` now means a run took over 80 % of its interval; `ProductStale` can fire up to
+  10 minutes late, never early. Six promtool cases fail against the old rules and pass on the new.
+
+### Added
+
+- `make start` (#290): after `make down`, brings the good release back on its pinned images, starts only what does
+  not run or did not exit 0, and refuses without a good release, during an unfinished attempt, when a pointer names
+  another release or when a default service has no pin. `make up` now points at `fresh-install.md` and `make start`.
+- `docs/operations/demo.md` (#291): the walkthrough a viewer, a stakeholder or an engineer follows in 20 to 30
+  minutes, in ten stops from contract to reader, with what is not built or not proven.
+- Screenshots (#289, #291): the dashboard gallery recaptured at `v3.0.0-beta.3`, with the catalog home, a product
+  page, catalog search, the Airflow DAG list and the lineage page.
+
+### Changed
+
+- `docs/runbooks/fresh-install.md` is the runbook that ran, with each step's measured time, the product waves and
+  what is not proven (#290). The operations guide defines idle as no task queued, running or restarting, and says
+  to use `make start` after `make down` and never a bare compose up (#290). `.env.example` names `K2_BACKUP_DIR` and
+  `K2_THROWAWAY_ROOT` (#290).
+- The Airflow services' compose definitions change (`depends_on`) and `k2-api` is renamed, so `make soak-diff`
+  reports CHANGED and the deploy recreates them.
+
+### Known and open
+
+- The fresh-install sequence has not been rerun from empty since #290; it is planned on this tag.
+- `make start` is tested on fakes only.
+- A cold image cache (pulls and builds) was never timed.
+- `candles-eur` fails a dbt unit-test compile (`k2_inputs is set but has no entry candles/ohlcv_1d`) when its
+  optional input is absent, instead of applying `whenAbsent`.
+- The init one-shots leave their anonymous volumes behind on every down and recreate.
+- `ProductRunFailed` still reads the failed `_count`, which the exporter resets on a restart; the weakness is untested.
+- `as_of` day slots exist only since 2026-11-30.
+- `make release-verify` fails one canary row (`p.canary-delayed`) after a stop longer than 20 minutes, until the
+  next `access_canary` run.
+- Run-record compaction runs only in deploy's site step and `make site`.
+- The full `scripts/check-env.py` check runs only as an explicit fresh-install step.
+- `make deploy-rehearsal FAST=1` section 10 fails its checks on main (carried over from beta.2).
+- The archived `legacy/v1` lock pins a vulnerable protobuf that cannot be bumped.
+- `.env.v2` passwords are in public history; rotation is pending.
+- The audit's still-open rows are listed at the end of `docs/audits/2026-12-02-presentation-readiness.md`.
+
 ## [3.0.0-beta.3] - 2026-12-02
 
 Since `3.0.0-beta.2` (`af26df3c`): the fetch fix found in running the platform, the audit of presentation readiness
@@ -1145,7 +1209,13 @@ v3 lake-first stack (tag `v3-phase-e`).
 - The plan's later phases (P4 to P7) are not done, so the contracts, marts and gates
   may still change.
 
-[Unreleased]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.6...HEAD
+[Unreleased]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-beta.4...HEAD
+[3.0.0-beta.4]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-beta.3...v3.0.0-beta.4
+[3.0.0-beta.3]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-beta.2...v3.0.0-beta.3
+[3.0.0-beta.2]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-beta.1...v3.0.0-beta.2
+[3.0.0-beta.1]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.8...v3.0.0-beta.1
+[3.0.0-alpha.8]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.7...v3.0.0-alpha.8
+[3.0.0-alpha.7]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.6...v3.0.0-alpha.7
 [3.0.0-alpha.6]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.5.1...v3.0.0-alpha.6
 [3.0.0-alpha.5.1]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.5...v3.0.0-alpha.5.1
 [3.0.0-alpha.5]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.4...v3.0.0-alpha.5

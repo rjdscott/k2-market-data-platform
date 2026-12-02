@@ -192,3 +192,29 @@ Appended 2026-12-02, as the Method section said they would be.
 - **Unresolved VERIFY markers in SECURITY.md.** Two resolved in #282 (`6d509d0e`) from read-only commands on the live stack, and the third, the probe from a second machine, is still not run.
 - **Public history holds a committed `.env.v2`** with two non-placeholder passwords (one ClickHouse, one Grafana), committed 2026-02-09 and removed 2026-08-26. Recorded in SECURITY.md in #282 (`6d509d0e`); both are treated as compromised and rotation is pending. No value is written here.
 - **The GitHub "latest release" is an old v1.1.0 whose notes contradict SECURITY.md.** Open until a `v3.0.0-beta.3` release is published.
+
+## Merge commit for #290
+
+Appended 2026-12-02. The `Resolved in #290` line above names its merge commit as `ba8bc107` (P-01, the run it asked for, and P-32).
+
+## Open after v3.0.0-beta.4
+
+Appended 2026-12-02. Every row the "Open after 2026-12-02 fixes" note lists was rechecked on `origin/main` at `b7ce0a25` by reading the cited file, and the GitHub rows by reading the repository's settings.
+
+Resolved, verified:
+
+- P-16: the repository description now reads as README's opening (Rust capture of three crypto exchanges into Redpanda, an Iceberg lakehouse filled by contract-defined data products, read-only REST API), and the topics include trino, dbt, airflow and data-products (`gh repo view --json description,repositoryTopics`; a settings change on 2026-12-02, not a commit).
+- P-20: branch protection on `main` requires 18 checks, including `k2-api (tests)` and the four `Docker build` contexts for dbt-runner, fetch, k2-api and tools (`gh api repos/rjdscott/k2-market-data-platform/branches/main/protection`).
+- P-26: `docs/README.md` review path now goes through the root README, chapters 04 and 23, ADR-056, ADR-058 and ADR-061, and the index says 57 ADRs.
+- P-27: ADR-028 has its Outcome (2026-12), #278.
+- P-30: `docs/benchmarks/README.md:35` lists the 2026-08-27 row with its merge commit `8ee3289` (commit `2f6ce15a` added it).
+- P-53: `README.md:70` points to chapters 21 to 26 for what runs today and 04 to 19 for the platform underneath.
+- P-54: the CHANGELOG now carries compare links for alpha.7 to beta.4 and `[Unreleased]` compares `v3.0.0-beta.4...HEAD`, in the pull request that cut `v3.0.0-beta.4`.
+- P-76: `docs/runbooks/fresh-install.md:172` generates the principal list from `make deploy PLAN=1` instead of typing it.
+
+Still open (read and still as the row says, or not verifiable from a file):
+
+- P-23: the live catalog banner; checked after the `v3.0.0-beta.4` deploy, not before.
+- P-29: ADR-058 to 061 still say "flagged to the owner for confirmation" and no confirmation is recorded.
+- P-32: the sequence ran (see above); the rerun after #290 is planned on this tag and is not yet done.
+- P-55, P-56, P-58, P-59, P-60, P-61, P-62, P-63, P-64, P-65, P-66, P-67, P-68, P-69, P-70, P-71, P-72, P-73, P-74, P-75.
