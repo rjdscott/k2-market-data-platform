@@ -149,6 +149,9 @@ if A[0] == "run":  # the dbt docs one-shot, by plain docker run
 if A[0] == "kill":
     log("kill", A[2]); sys.exit(0)
 if A[0] == "exec":
+    if A[2] == "sh" and "pg_database" in A[-1]:  # deploy.database_exists: every database exists unless the state lists them
+        db = A[-1].rsplit("'", 2)[1]
+        log("psql", db); print("1" if db in S.get("databases", [db]) else ""); sys.exit(0)
     if A[2] == "sh":  # the landing listing: the answer the state holds, as the MinIO shell gives it
         print(S.get("mc_out", "")); sys.exit(S.get("mc_rc", 0))
     if A[2] == "readlink":
@@ -942,6 +945,28 @@ sys.exit(f"fake docker: no answer for {A}")
         p.sources = [None]  # no previous release: the dump is taken
         deploy.migration_dumps(world.ctx, p, found)
         assert set(found["backups"]) == {"airflow"}
+
+    def test_a_first_deploy_skips_the_dump_of_a_database_its_migration_creates(world: World) -> None:
+        # An empty Postgres holds `lakekeeper` (docker/postgres/ddl) and no `airflow`, which airflow-migrate's
+        # init-db.sh creates: the dump before it failed and refused the first deploy (fresh install, 2026-12-02).
+        world.write(world.read() | {"oneshots": ["lake-init", "airflow-migrate"], "databases": ["lakekeeper"],
+                                    "mc_out": "-- PostgreSQL database dump complete"})
+        r1 = world.release(compose=migrate_doc("alpine:3.20"), images=MIGRATE | {"airflow-migrate": A})
+        s = world.read()
+        s["containers"] = [{"id": "c-prefect-db", "service": "prefect-db", "created": "0", "image": s["images"][TRINO],
+                            "status": "running"}]
+        world.write(s)
+        p = deploy.make_plan(world.ctx, r1, [None])
+        assert "airflow-migrate" in p.oneshots
+        found: dict[str, Any] = {}
+        lines = deploy.migration_dumps(world.ctx, p, found)
+        assert lines[0].startswith("SKIP dump of database airflow: a first deploy") and found == {}
+        assert not (world.tmp / "backup").exists()  # no dump attempted
+        world.write(world.read() | {"databases": ["lakekeeper", "airflow"]})  # there already: dumped, as before
+        deploy.migration_dumps(world.ctx, p, found)
+        assert set(found["backups"]) == {"airflow"}
+        with pytest.raises(deploy.Refused, match="not a database name"):
+            deploy.database_exists("c-prefect-db", "airflow'; DROP")
 
     @pytest.mark.parametrize("down", [False, True])
     def test_a_rollback_narrows_before_the_swap_or_with_trino_down_right_after_it_comes_back(world: World, down: bool) -> None:

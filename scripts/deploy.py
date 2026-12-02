@@ -2079,13 +2079,25 @@ def trino_answers(ctx: Ctx) -> bool:
     return True
 
 
+def database_exists(cid: str, db: str) -> bool:
+    """Whether the Postgres in container `cid` holds database `db`, asked as its superuser on the local socket.
+    `db` comes from a compose service name (<database>-migrate), so it is checked, never quoted into SQL as given."""
+    if not re.fullmatch(r"[a-z][a-z0-9_]*", db):
+        raise Refused(f"{db!r} is not a database name deploy can ask about")
+    sql_ = f"SELECT 1 FROM pg_database WHERE datname = '{db}'"
+    done = run("docker", "exec", cid, "sh", "-c", 'psql -U "$POSTGRES_USER" -d postgres -tAc "$1"', "sh", sql_)
+    return done.stdout.strip() == "1"
+
+
 def migration_dumps(ctx: Ctx, p: Plan, record: dict[str, Any]) -> list[str]:
     """Before step 4 runs a one-shot that migrates a database (named <database>-migrate: airflow-migrate,
     lakekeeper-migrate), that database dumped from the project's prefect-db by scripts/backup-lake.sh's
     own dump (--dump) to ${K2_BACKUP_DIR:-~/k2-backup}/deploy/<release>/, its path and sha256 into `record`
     (review R1 H1). Never under the releases root: every service mounts that, and a dump holds a whole database.
-    Skipped only when every release the plan moves from pins the one-shot's image: then no migration
-    can have changed. A failed dump refuses the deploy: nothing has changed yet."""
+    Skipped when every release the plan moves from pins the one-shot's image: then no migration
+    can have changed. Skipped too on a first deploy for a database that does not exist yet: the one-shot
+    creates it (airflow-migrate's docker/airflow/init-db.sh), so there is nothing a migration could lose
+    (fresh install, 2026-12-02). A failed dump refuses the deploy: nothing has changed yet."""
     out, dumps = [], {}
     for s in (s for s in p.oneshots if s.endswith("-migrate")):
         db, want = s.removesuffix("-migrate"), p.target.manifest.images.get(s)
@@ -2095,6 +2107,10 @@ def migration_dumps(ctx: Ctx, p: Plan, record: dict[str, Any]) -> list[str]:
         c = container(ctx, "prefect-db")
         if c is None:
             raise Refused(f"{s} migrates database {db}, and project {ctx.project} has no prefect-db container to dump it from")
+        if p.sources[0] is None and not database_exists(c["Id"], db):
+            out.append(f"SKIP dump of database {db}: a first deploy, and {db} does not exist yet ({s} creates it), so no "
+                       "migration can lose anything")
+            continue
         backups = Path(compose_env(ctx).get("K2_BACKUP_DIR") or Path.home() / "k2-backup")
         path = backups / "deploy" / p.target.id / f"{db}-{now().replace(':', '')}.sql.gz"
         done = run("bash", str(ctx.home / "scripts/backup-lake.sh"), "--dump", c["Id"], db, str(path), env=compose_env(ctx), check=False)
