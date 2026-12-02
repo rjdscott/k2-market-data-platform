@@ -22,12 +22,8 @@ groups:
 
       - alert: ProductStale_daily_load
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="daily_load"}[3d])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="daily_load"} unless airflow_dagrun_duration_success_count{dag_id="daily_load"} offset 3d))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="daily_load"}[3d])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="daily_load",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="daily_load",quantile="0.99"}[3d]) >= 0)
+          unless on () (airflow_ti_running{dag_id="daily_load",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "critical"
@@ -41,10 +37,7 @@ groups:
 
       - alert: ProductRunSlow_daily_load
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="daily_load"}[1d]) / increase(airflow_dagrun_duration_success_count{dag_id="daily_load"}[1d])
-              or (airflow_dagrun_duration_success_sum{dag_id="daily_load"} / airflow_dagrun_duration_success_count{dag_id="daily_load"} unless airflow_dagrun_duration_success_count{dag_id="daily_load"} offset 1d)
-          ) > 69120
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="daily_load",quantile="0.99"}[1d])) > 69120
         labels:
           severity: "warning"
           product: "ops-insight.daily-load"
@@ -52,7 +45,7 @@ groups:
           domain: "ops-insight"
         annotations:
           summary: "ops-insight.daily-load: runs of DAG daily_load near its 1440-minute schedule interval (it has no timeout)"
-          description: "The runs of daily_load that succeeded in the last 1d took on average over 69120 s, 80% of its 1440-minute schedule interval (it has no timeout)."
+          description: "A run of daily_load that succeeded in the last 1d took over 69120 s, 80% of its 1440-minute schedule interval (it has no timeout)."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:sensor-net.station-readings"
@@ -76,12 +69,8 @@ groups:
 
       - alert: ProductStale_station_readings
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="station_readings"}[3h])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="station_readings"} unless airflow_dagrun_duration_success_count{dag_id="station_readings"} offset 3h))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="station_readings"}[3h])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="station_readings",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="station_readings",quantile="0.99"}[3h]) >= 0)
+          unless on () (airflow_ti_running{dag_id="station_readings",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "warning"
@@ -95,10 +84,7 @@ groups:
 
       - alert: ProductRunSlow_station_readings
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="station_readings"}[1h]) / increase(airflow_dagrun_duration_success_count{dag_id="station_readings"}[1h])
-              or (airflow_dagrun_duration_success_sum{dag_id="station_readings"} / airflow_dagrun_duration_success_count{dag_id="station_readings"} unless airflow_dagrun_duration_success_count{dag_id="station_readings"} offset 1h)
-          ) > 480
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="station_readings",quantile="0.99"}[1h])) > 480
         labels:
           severity: "warning"
           product: "sensor-net.station-readings"
@@ -106,5 +92,5 @@ groups:
           domain: "sensor-net"
         annotations:
           summary: "sensor-net.station-readings: runs of DAG station_readings near its 10-minute timeout"
-          description: "The runs of station_readings that succeeded in the last 1h took on average over 480 s, 80% of its 10-minute timeout."
+          description: "A run of station_readings that succeeded in the last 1h took over 480 s, 80% of its 10-minute timeout."
           runbook: docs/runbooks/airflow-scheduling.md
