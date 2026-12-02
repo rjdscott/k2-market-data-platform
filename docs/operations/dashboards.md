@@ -141,3 +141,13 @@ Open: <http://127.0.0.1:8095/catalog/market-capture/kraken-trades/index.html>. L
 The catalog's search page, over every product's name, purpose and columns.
 
 Open: <http://127.0.0.1:8095/catalog/search.html>. Leads to: [README.md](../architecture/README.md).
+
+### Catalog site: lineage, ecb-fx-rates
+
+![Catalog site: lineage, ecb-fx-rates](../images/dashboards/22-catalog-lineage.png)
+
+*Captured 2026-12-02 at `v3.0.0-beta.3`.*
+
+One product's lineage across domains, upstream and downstream, drawn from the release's compiled closures; the same edges are JSON at `/v1/lineage/<product>?direction=up` (or `down`).
+
+Open: <http://127.0.0.1:8095/catalog/fx-reference/ecb-fx-rates/index.html#lineage>. Leads to: [26-metadata-usage-and-lineage.md](../architecture/26-metadata-usage-and-lineage.md).

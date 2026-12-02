@@ -160,6 +160,14 @@ SHOTS = [
         leads_to="docs/architecture/README.md",
     ),
     # 20, the dbt docs overview, not kept: boilerplate; the lineage graph needs a model page and clicks.
+    dict(
+        file="22-catalog-lineage.png", section="Catalog", title="Catalog site: lineage, ecb-fx-rates",
+        url="http://127.0.0.1:8095/catalog/fx-reference/ecb-fx-rates/index.html#lineage", app=None, height=640,
+        ready="#lineage",
+        read="One product's lineage across domains, upstream and downstream, drawn from the release's compiled "
+             "closures; the same edges are JSON at `/v1/lineage/<product>?direction=up` (or `down`).",
+        leads_to="docs/architecture/26-metadata-usage-and-lineage.md",
+    ),
 ]
 
 # A paragraph under a section heading, for what the images alone would mislead on.
