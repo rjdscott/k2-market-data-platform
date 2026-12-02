@@ -402,11 +402,17 @@ rule below). `-t <seconds>` gives the old container that long to stop cleanly.
 
 ### Which services need idle
 
-*Idle* means no Spark job in `k2-spark-iceberg` and no Airflow run queued or running. Each
-product's DAG runs on its own schedule (`compiled/airflow/dags.json` in the deployed release),
-so idle is the time between runs, and step 1 below waits for it. A run's one-shots (`fetch`,
-`dbt-runner`) are part of its run, so a running run is what step 1 sees. To keep a DAG from
-starting a run during a recreate, pause it first ([airflow-scheduling.md](../runbooks/airflow-scheduling.md)).
+*Idle* means no Spark job in `k2-spark-iceberg` and no Airflow task queued or running, which is
+what deploy's drain waits for (`running_tasks` in `scripts/deploy.py`). Each product's DAG runs on
+its own schedule (`compiled/airflow/dags.json` in the deployed release), so idle is the time
+between tasks, and step 1 below waits for it. A run's one-shots (`fetch`, `dbt-runner`) run inside
+its tasks, so a running task is what step 1 sees. To keep a DAG from starting a run during a
+recreate, pause it first ([airflow-scheduling.md](../runbooks/airflow-scheduling.md)). A pause does
+not finish a run already in flight: Airflow schedules no further task of a paused DAG's run, so the
+run stays `running` with nothing executing until the DAG is unpaused, when its remaining tasks run
+or, past its timeout, it ends `failed` (the down of 2026-12-02 froze three runs this way, and
+`kraken_trades`' ended `failed` after the restore, its landed batch picked up by the next run). That
+is why step 1 asks the tasks, not the runs: counting runs, it never saw idle after the pause.
 
 | Service | When it is safe | What a restart costs | As run 2026-11-25, 23:50 to 23:54 UTC |
 |---|---|---|---|
@@ -442,15 +448,16 @@ stops with a message and exit status 1, never proceeding. It counts two things a
   script, also carries `pyspark-shell`), whatever started it: a job run by hand, a spike, the
   release gate. Between jobs the image runs only tini and the History Server, neither of which
   matches. A Python script counts before its JVM starts.
-- **Any queued or running run of any Airflow DAG.** It lists the DAGs first, so a product a
-  release adds is covered without a change here.
+- **Any task queued, running or restarting in a running run of any Airflow DAG.** It lists the
+  DAGs first, so a product a release adds is covered without a change here, and asks each running
+  run's task states, as deploy's drain does.
 
 Paste the two functions once per shell; they work in bash and zsh.
 
 ```bash
 # 1. Wait for idle: polls every 10 s, says what is busy, stops after 15 min with exit 1.
-stack_idle() {   # 0 only when every check answered and nothing runs
-  local ps_out n dags dag state runs
+stack_idle() {   # 0 only when every check answered and no task is queued or running
+  local ps_out n dags dag runs run busy
   ps_out=$(docker exec k2-spark-iceberg ps -A -o args= 2>/dev/null) && [ -n "$ps_out" ] \
     || { echo "stack_idle: cannot list processes in k2-spark-iceberg" >&2; return 1; }
   n=$(printf '%s\n' "$ps_out" | grep -c -E 'org\.apache\.spark\.deploy\.SparkSubmit|pyspark-shell|^[^ ]*python[0-9.]*( |$)')
@@ -460,12 +467,16 @@ stack_idle() {   # 0 only when every check answered and nothing runs
     || { echo "stack_idle: the Airflow CLI did not answer" >&2; return 1; }
   while read -r dag; do
     [ -n "$dag" ] || continue
-    for state in queued running; do
-      runs=$(docker exec -e PYTHONWARNINGS=ignore k2-airflow-scheduler airflow dags list-runs "$dag" --state "$state" -o json 2>/dev/null \
-        | tail -n 1 | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null) \
-        || { echo "stack_idle: the Airflow CLI did not answer for $dag" >&2; return 1; }
-      [ "$runs" = 0 ] || { echo "stack_idle: $dag has $runs $state run(s)" >&2; return 1; }
-    done
+    runs=$(docker exec -e PYTHONWARNINGS=ignore k2-airflow-scheduler airflow dags list-runs "$dag" --state running -o json 2>/dev/null \
+      | tail -n 1 | python3 -c 'import json,sys; print("\n".join(r["run_id"] for r in json.load(sys.stdin)))' 2>/dev/null) \
+      || { echo "stack_idle: the Airflow CLI did not answer for $dag" >&2; return 1; }
+    while read -r run; do
+      [ -n "$run" ] || continue
+      busy=$(docker exec -e PYTHONWARNINGS=ignore k2-airflow-scheduler airflow tasks states-for-dag-run "$dag" "$run" -o json 2>/dev/null \
+        | tail -n 1 | python3 -c 'import json,sys; print(sum(t["state"] in ("queued", "running", "restarting") for t in json.load(sys.stdin)))' 2>/dev/null) \
+        || { echo "stack_idle: the Airflow CLI did not answer for $dag $run" >&2; return 1; }
+      [ "$busy" = 0 ] || { echo "stack_idle: $dag run $run has $busy task(s) queued or running" >&2; return 1; }
+    done <<< "$runs"
   done <<< "$dags"
 }
 wait_idle() {
@@ -491,6 +502,14 @@ two lines plus synthetic ones, counted a Python job, a SparkSubmit driver, a bar
 `python3.10` kernel as busy and the `sh -c` wrapper and `ps` itself as idle. In a throwaway
 Airflow 3.3.2 with no DAG, `airflow dags list -o json` printed `[]`, which the DAG loop reads as
 nothing running. Each poll takes 5 to 15 s; do not start step 2 unless step 1 printed `idle`.
+
+Since 2026-12-02 step 1 asks the tasks of each running run instead of counting runs. The old count
+never converged on the down of that day: with every DAG paused at 13:50 AEDT, three runs that had
+started at 13:50 stayed `running` with no task executing, and it was stopped after 8 minutes. The
+version above, run read-only against the live stack on 2026-12-02 (15 DAGs, about 20 s a poll),
+printed `stack_idle: kraken_trades run scheduled__2026-12-02T04:05:00+00:00 has 1 task(s) queued
+or running` and `stack_idle: 2 Spark driver or Python process(es) in k2-spark-iceberg` while the
+five-minute products ran, and returned 0 at 15:08:11 AEDT between them.
 
 ```bash
 # 2. Recreate (or start) the service. Chain it to the wait so a timeout stops it:
