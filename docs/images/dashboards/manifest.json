@@ -3,50 +3,68 @@
     {
       "file": "01-pipeline-overview.png",
       "url": "http://localhost:3000/d/k2-pipeline-overview",
-      "git_sha": "v3.0.0-alpha.1-58-g3d8495b",
-      "captured_at": "2026-11-26T15:55:18Z"
+      "git_sha": "v3.0.0-beta.3",
+      "captured_at": "2026-12-02T02:35:37Z"
     },
     {
       "file": "02-capture.png",
       "url": "http://localhost:3000/d/k2-l2-capture",
-      "git_sha": "v3.0.0-alpha.1-58-g3d8495b-dirty",
-      "captured_at": "2026-11-26T15:56:31Z"
+      "git_sha": "v3.0.0-beta.3",
+      "captured_at": "2026-12-02T02:37:59Z"
     },
     {
       "file": "03-redpanda-topics.png",
       "url": "http://localhost:8080/topics",
-      "git_sha": "v3.0.0-alpha.1-58-g3d8495b",
-      "captured_at": "2026-11-26T15:55:24Z"
+      "git_sha": "v3.0.0-beta.3",
+      "captured_at": "2026-12-02T02:35:43Z"
     },
     {
       "file": "05-spark-history.png",
       "url": "http://localhost:18080",
-      "git_sha": "v3.0.0-alpha.1-58-g3d8495b",
-      "captured_at": "2026-11-26T15:55:26Z"
+      "git_sha": "v3.0.0-beta.3",
+      "captured_at": "2026-12-02T02:35:45Z"
     },
     {
       "file": "13-airflow-dashboard.png",
       "url": "http://localhost:3000/d/k2-airflow",
-      "git_sha": "v3.0.0-alpha.1-58-g3d8495b",
-      "captured_at": "2026-11-26T15:55:59Z"
-    },
-    {
-      "file": "14-prometheus-alerts.png",
-      "url": "http://localhost:9090/alerts",
-      "git_sha": "v3.0.0-alpha.1-58-g3d8495b",
-      "captured_at": "2026-11-26T15:56:02Z"
+      "git_sha": "v3.0.0-beta.3",
+      "captured_at": "2026-12-02T02:35:48Z"
     },
     {
       "file": "15-prometheus-targets.png",
       "url": "http://localhost:9090/targets",
-      "git_sha": "v3.0.0-alpha.1-58-g3d8495b",
-      "captured_at": "2026-11-26T15:56:04Z"
+      "git_sha": "v3.0.0-beta.3",
+      "captured_at": "2026-12-02T02:36:21Z"
     },
     {
       "file": "16-resources.png",
       "url": "http://localhost:3000/d/k2-resources",
-      "git_sha": "v3.0.0-alpha.1-58-g3d8495b",
-      "captured_at": "2026-11-26T15:56:07Z"
+      "git_sha": "v3.0.0-beta.3",
+      "captured_at": "2026-12-02T02:36:24Z"
+    },
+    {
+      "file": "17-catalog-home.png",
+      "url": "http://127.0.0.1:8095/catalog/",
+      "git_sha": "v3.0.0-beta.3",
+      "captured_at": "2026-12-02T02:36:26Z"
+    },
+    {
+      "file": "18-catalog-product.png",
+      "url": "http://127.0.0.1:8095/catalog/market-capture/kraken-trades/index.html",
+      "git_sha": "v3.0.0-beta.3",
+      "captured_at": "2026-12-02T02:36:28Z"
+    },
+    {
+      "file": "19-catalog-search.png",
+      "url": "http://127.0.0.1:8095/catalog/search.html",
+      "git_sha": "v3.0.0-beta.3",
+      "captured_at": "2026-12-02T02:36:30Z"
+    },
+    {
+      "file": "21-airflow-dags.png",
+      "url": "http://localhost:8090/dags",
+      "git_sha": "v3.0.0-beta.3",
+      "captured_at": "2026-12-02T02:38:22Z"
     }
   ]
 }
