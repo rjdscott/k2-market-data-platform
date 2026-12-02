@@ -117,15 +117,27 @@ def test_expressions_read_only_names_the_exporter_serves() -> None:
     doc = yaml.safe_load(MAPPING.read_text())
     mappings = doc.get("mappings") or []
     assert all(m.get("match_type", "glob") == "glob" for m in mappings), "a regex mapping: read it here"
-    assert (doc.get("defaults") or {}).get("observer_type", "summary") == "summary"  # a timer's _sum and _count
+    # a timer is a summary: its quantile series, _sum and _count; a histogram serves no quantile
+    assert (doc.get("defaults") or {}).get("observer_type", "summary") == "summary"
     served: set[str] = set()
     for statsd, name in alerts.STATSD.items():
         assert _exporter_name(statsd, mappings) == name, f"{MAPPING.name} serves {statsd} under another name"
-        served |= {name} if statsd == "airflow.ti.running" else {f"{name}_sum", f"{name}_count"}
+        served |= {name} if statsd == "airflow.ti.running" else {name, f"{name}_sum", f"{name}_count"}
     text = alerts.emit(loaded(repository()))[alerts.PATH]
     exprs = " ".join(str(r["expr"]) for rules in groups(text).values() for r in rules)
     names = set(re.findall(r"\b([a-z_][a-z0-9_]*)\s*\{", exprs))
     assert names and names <= served, names - served
+
+
+def test_stale_and_slow_read_no_counter() -> None:
+    """The exporter restarts a summary's _sum and _count from its next run under the same labels,
+    so increase() over them reads 1 -> 1 as no run and x/0 as a mean (live, 2026-12-02); the two
+    rules read the quantile gauge instead, which a restart or a lone sample cannot misread."""
+    for rules in groups(alerts.emit(loaded(repository()))[alerts.PATH]).values():
+        for r in rules[1:]:
+            expr = str(r["expr"])
+            assert "_count" not in expr and "_sum" not in expr and "increase(" not in expr, r["alert"]
+            assert f'quantile="{alerts.QUANTILE}"' in expr, r["alert"]
 
 
 def regenerate(root: Path) -> None:

@@ -9,9 +9,14 @@
 #     -v "$PWD/platform/k2gen/tests/promtool/product-alerts_test.yml:/p/product-alerts_test.yml:ro" \
 #     prom/prometheus:v3.2.0 -c 'promtool check rules /p/product-alerts.yml && promtool test rules /p/product-alerts_test.yml'
 #
-# Series are what the airflow-statsd exporter serves: Airflow's dagrun.duration timers as summaries
-# (_sum in seconds, _count), and the ti.running gauge; a counter exists only from its first
-# increment. At a 1m interval the value at position i is the value at minute i; `_` is no sample.
+# Series are what the airflow-statsd exporter serves: Airflow's dagrun.duration timers as summaries,
+# `_sum` (seconds) and `_count` from the first run since the exporter started, and the quantile
+# series, which holds each run's duration for 10 minutes and is NaN otherwise; and the ti.running
+# gauge. An exporter restart drops every series (`stale`), and the next run starts them again under
+# the same labels. At a 1m interval the value at position i is the value at minute i; `_` is no
+# sample (Prometheus not scraping), and promtool reads no `NaNxN`, so each NaN is written out.
+# The cases marked "fails on the rules before 2026-12-02" reproduce the live false alarms (and one
+# missed slow run) of the counter-based rules; each fails against that release's compiled file.
 
 rule_files:
   - product-alerts.yml
@@ -51,17 +56,20 @@ tests:
         exp_alerts: []
 
   # ── ProductStale: silence after the last success ─────────────────────────
-  # Successes at minutes 6 and 12, then none: no increase in 15m from minute 26, firing after the
-  # 2m `for`.
+  # Successes at minutes 6 and 12, then none: the quantile holds the second to minute 21, so the
+  # window holds only NaN from minute 36, firing after the 2m `for` (a success counts up to 10
+  # minutes past its window: late, never early).
   - interval: 1m
     input_series:
       - series: 'airflow_dagrun_duration_success_count{dag_id="kraken_trades",run_type="scheduled"}'
         values: '1x5 2x5 3x40'
+      - series: 'airflow_dagrun_duration_success{dag_id="kraken_trades",run_type="scheduled",quantile="0.99"}'
+        values: 'NaN NaN NaN NaN NaN NaN 60x15 NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
     alert_rule_test:
       - eval_time: 24m
         alertname: ProductStale_kraken_trades
         exp_alerts: []
-      - eval_time: 30m
+      - eval_time: 40m
         alertname: ProductStale_kraken_trades
         exp_alerts:
           - exp_labels: *kraken
@@ -70,15 +78,17 @@ tests:
               description: "No run of kraken_trades (*/5 * * * *, UTC) has succeeded in 15m and no maintain or compact task is running: the DAG is paused, held, failing or not being scheduled."
               runbook: docs/runbooks/airflow-scheduling.md
 
-  # The same silence while maintain runs (minutes 20 to 40): muted, then firing once it is over.
+  # The same silence while maintain runs (minutes 19 to 39): muted, then firing once it is over.
   - interval: 1m
     input_series:
       - series: 'airflow_dagrun_duration_success_count{dag_id="kraken_trades",run_type="scheduled"}'
         values: '1x5 2x5 3x40'
+      - series: 'airflow_dagrun_duration_success{dag_id="kraken_trades",run_type="scheduled",quantile="0.99"}'
+        values: 'NaN NaN NaN NaN NaN NaN 60x15 NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
       - series: 'airflow_ti_running{dag_id="kraken_trades",task_id="maintain",queue="default"}'
         values: '_x19 1x20 0x20'
     alert_rule_test:
-      - eval_time: 30m
+      - eval_time: 38m
         alertname: ProductStale_kraken_trades
         exp_alerts: []
       - eval_time: 45m
@@ -104,20 +114,68 @@ tests:
     input_series:
       - series: 'airflow_dagrun_duration_success_count{dag_id="kraken_trades",run_type="scheduled"}'
         values: '_x5 1x15'
+      - series: 'airflow_dagrun_duration_success{dag_id="kraken_trades",run_type="scheduled",quantile="0.99"}'
+        values: '_x5 60x9 NaN NaN NaN NaN NaN NaN'
     alert_rule_test:
       - eval_time: 10m
         alertname: ProductStale_kraken_trades
         exp_alerts: []
 
+  # Fails on the rules before 2026-12-02 (world_gdp from 2026-12-01T04:32Z, currency_master from
+  # the reboot at 01:13Z): a success at minute 2, born as a series at 1, then the exporter restarts
+  # at 6 and nothing runs. `_count` never rose and is gone, so the counter rule read no success; the
+  # success is still in the window. Stale once it leaves the window (minute 20, firing from 22).
+  - interval: 1m
+    input_series:
+      - series: 'airflow_dagrun_duration_success_count{dag_id="kraken_trades",run_type="scheduled"}'
+        values: '_x2 1x3 stale'
+      - series: 'airflow_dagrun_duration_success_sum{dag_id="kraken_trades",run_type="scheduled"}'
+        values: '_x2 60x3 stale'
+      - series: 'airflow_dagrun_duration_success{dag_id="kraken_trades",run_type="scheduled",quantile="0.99"}'
+        values: '_x2 60x3 stale'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ProductStale_kraken_trades
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: ProductStale_kraken_trades
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: ProductStale_kraken_trades
+        exp_alerts:
+          - exp_labels: *kraken
+            exp_annotations: *stale
+
+  # Fails on the rules before 2026-12-02: a reset mid-window. No success in the window, then the
+  # exporter restarts at 21 and a run succeeds at 22, so `_count` reads 1 -> 1 across it and it was
+  # there a window ago too: the counter rule stayed stale after the success.
+  - interval: 1m
+    input_series:
+      - series: 'airflow_dagrun_duration_success_count{dag_id="kraken_trades",run_type="scheduled"}'
+        values: '1x20 stale 1x10'
+      - series: 'airflow_dagrun_duration_success{dag_id="kraken_trades",run_type="scheduled",quantile="0.99"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN stale 60x9 NaN'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: ProductStale_kraken_trades
+        exp_alerts:
+          - exp_labels: *kraken
+            exp_annotations: *stale
+      - eval_time: 25m
+        alertname: ProductStale_kraken_trades
+        exp_alerts: []
+
   # ── ProductRunSlow: a long run ───────────────────────────────────────────
-  # A 60 s run ends at minute 6 and a 540 s one at minute 12: only the second is over 480 s, and
-  # the alert clears once no run has ended within the 5m interval.
+  # A 60 s run ends at minute 6 and a 540 s one at minute 12: only the second is over 480 s. The
+  # quantile holds it to minute 21, and the alert clears once that is out of the 5m interval.
   - interval: 1m
     input_series:
       - series: 'airflow_dagrun_duration_success_count{dag_id="kraken_trades",run_type="scheduled"}'
         values: '100x5 101x5 102x30'
       - series: 'airflow_dagrun_duration_success_sum{dag_id="kraken_trades",run_type="scheduled"}'
         values: '6000x5 6060x5 6600x30'
+      - series: 'airflow_dagrun_duration_success{dag_id="kraken_trades",run_type="scheduled",quantile="0.99"}'
+        values: 'NaN NaN NaN NaN NaN NaN 60x5 540x9 NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
     alert_rule_test:
       - eval_time: 8m
         alertname: ProductRunSlow_kraken_trades
@@ -126,10 +184,75 @@ tests:
         alertname: ProductRunSlow_kraken_trades
         exp_alerts:
           - exp_labels: *kraken
-            exp_annotations:
+            exp_annotations: &slow
               summary: "market-capture.kraken-trades: runs of DAG kraken_trades near its 10-minute timeout"
-              description: "The runs of kraken_trades that succeeded in the last 5m took on average over 480 s, 80% of its 10-minute timeout."
+              description: "A run of kraken_trades that succeeded in the last 5m took over 480 s, 80% of its 10-minute timeout."
               runbook: docs/runbooks/airflow-scheduling.md
+      - eval_time: 28m
+        alertname: ProductRunSlow_kraken_trades
+        exp_alerts: []
+
+  # Fails on the rules before 2026-12-02 (calendars, 2026-12-02T04:01Z): a 172 s run, the exporter
+  # restarts at 4, a 75 s run at 5. `_count` reads 1 -> 1 (no increase) while `_sum` drops 172 -> 75
+  # (a reset): the counter rule's mean was 75/0, +Inf. The slowest run in the window is 172 s.
+  - interval: 1m
+    input_series:
+      - series: 'airflow_dagrun_duration_success_count{dag_id="kraken_trades",run_type="scheduled"}'
+        values: '1x3 stale 1x10'
+      - series: 'airflow_dagrun_duration_success_sum{dag_id="kraken_trades",run_type="scheduled"}'
+        values: '172x3 stale 75x10'
+      - series: 'airflow_dagrun_duration_success{dag_id="kraken_trades",run_type="scheduled",quantile="0.99"}'
+        values: '172x3 stale 75x9 NaN'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ProductRunSlow_kraken_trades
+        exp_alerts: []
+
+  # Fails on the rules before 2026-12-02 (world_gdp, 2026-12-01T22:43Z and 2026-12-02T03:44Z): the
+  # same restart with `_sum` rising 46 -> 72 (no reset seen) and `_count` 1 -> 1: 26/0, +Inf.
+  - interval: 1m
+    input_series:
+      - series: 'airflow_dagrun_duration_success_count{dag_id="kraken_trades",run_type="manual"}'
+        values: '1x3 stale 1x10'
+      - series: 'airflow_dagrun_duration_success_sum{dag_id="kraken_trades",run_type="manual"}'
+        values: '46x3 stale 72x10'
+      - series: 'airflow_dagrun_duration_success{dag_id="kraken_trades",run_type="manual",quantile="0.99"}'
+        values: '46x3 stale 72x9 NaN'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ProductRunSlow_kraken_trades
+        exp_alerts: []
+
+  # Fails on the rules before 2026-12-02: a single sample. Ten runs averaging 600 s, Prometheus away
+  # from minute 1 to 19, a 60 s run at 15, one scrape at 20. increase() of a lone sample is nothing,
+  # so the counter rule fell back to the lifetime mean, 6060/11 = 551 s.
+  - interval: 1m
+    input_series:
+      - series: 'airflow_dagrun_duration_success_count{dag_id="kraken_trades",run_type="scheduled"}'
+        values: '10 _x19 11'
+      - series: 'airflow_dagrun_duration_success_sum{dag_id="kraken_trades",run_type="scheduled"}'
+        values: '6000 _x19 6060'
+      - series: 'airflow_dagrun_duration_success{dag_id="kraken_trades",run_type="scheduled",quantile="0.99"}'
+        values: 'NaN _x19 60'
+    alert_rule_test:
       - eval_time: 20m
         alertname: ProductRunSlow_kraken_trades
         exp_alerts: []
+
+  # Fails on the rules before 2026-12-02, the other way: really slow just after a restart. Five
+  # 100 s runs, the exporter restarts at 4, a 540 s run at 5: `_count` 5 -> 1 is a reset (+1) but
+  # `_sum` 500 -> 540 is not (+40), so the counter rule read a 40 s mean and stayed quiet.
+  - interval: 1m
+    input_series:
+      - series: 'airflow_dagrun_duration_success_count{dag_id="kraken_trades",run_type="scheduled"}'
+        values: '5x3 stale 1x10'
+      - series: 'airflow_dagrun_duration_success_sum{dag_id="kraken_trades",run_type="scheduled"}'
+        values: '500x3 stale 540x10'
+      - series: 'airflow_dagrun_duration_success{dag_id="kraken_trades",run_type="scheduled",quantile="0.99"}'
+        values: 'NaN NaN NaN NaN stale 540x9 NaN'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ProductRunSlow_kraken_trades
+        exp_alerts:
+          - exp_labels: *kraken
+            exp_annotations: *slow

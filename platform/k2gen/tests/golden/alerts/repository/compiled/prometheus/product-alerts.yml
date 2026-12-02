@@ -22,12 +22,8 @@ groups:
 
       - alert: ProductStale_ecb_fx_rates
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="ecb_fx_rates"}[9d])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="ecb_fx_rates"} unless airflow_dagrun_duration_success_count{dag_id="ecb_fx_rates"} offset 9d))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="ecb_fx_rates"}[9d])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="ecb_fx_rates",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="ecb_fx_rates",quantile="0.99"}[9d]) >= 0)
+          unless on () (airflow_ti_running{dag_id="ecb_fx_rates",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "critical"
@@ -41,10 +37,7 @@ groups:
 
       - alert: ProductRunSlow_ecb_fx_rates
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="ecb_fx_rates"}[3d]) / increase(airflow_dagrun_duration_success_count{dag_id="ecb_fx_rates"}[3d])
-              or (airflow_dagrun_duration_success_sum{dag_id="ecb_fx_rates"} / airflow_dagrun_duration_success_count{dag_id="ecb_fx_rates"} unless airflow_dagrun_duration_success_count{dag_id="ecb_fx_rates"} offset 3d)
-          ) > 480
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="ecb_fx_rates",quantile="0.99"}[3d])) > 480
         labels:
           severity: "warning"
           product: "fx-reference.ecb-fx-rates"
@@ -52,7 +45,7 @@ groups:
           domain: "fx-reference"
         annotations:
           summary: "fx-reference.ecb-fx-rates: runs of DAG ecb_fx_rates near its 10-minute timeout"
-          description: "The runs of ecb_fx_rates that succeeded in the last 3d took on average over 480 s, 80% of its 10-minute timeout."
+          description: "A run of ecb_fx_rates that succeeded in the last 3d took over 480 s, 80% of its 10-minute timeout."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:fx-reference.fx-crosses"
@@ -76,12 +69,8 @@ groups:
 
       - alert: ProductStale_fx_crosses
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="fx_crosses"}[9d])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="fx_crosses"} unless airflow_dagrun_duration_success_count{dag_id="fx_crosses"} offset 9d))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="fx_crosses"}[9d])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="fx_crosses",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="fx_crosses",quantile="0.99"}[9d]) >= 0)
+          unless on () (airflow_ti_running{dag_id="fx_crosses",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "critical"
@@ -95,10 +84,7 @@ groups:
 
       - alert: ProductRunSlow_fx_crosses
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="fx_crosses"}[3d]) / increase(airflow_dagrun_duration_success_count{dag_id="fx_crosses"}[3d])
-              or (airflow_dagrun_duration_success_sum{dag_id="fx_crosses"} / airflow_dagrun_duration_success_count{dag_id="fx_crosses"} unless airflow_dagrun_duration_success_count{dag_id="fx_crosses"} offset 3d)
-          ) > 207360
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="fx_crosses",quantile="0.99"}[3d])) > 207360
         labels:
           severity: "warning"
           product: "fx-reference.fx-crosses"
@@ -106,7 +92,7 @@ groups:
           domain: "fx-reference"
         annotations:
           summary: "fx-reference.fx-crosses: runs of DAG fx_crosses near its 4320-minute schedule interval (it has no timeout)"
-          description: "The runs of fx_crosses that succeeded in the last 3d took on average over 207360 s, 80% of its 4320-minute schedule interval (it has no timeout)."
+          description: "A run of fx_crosses that succeeded in the last 3d took over 207360 s, 80% of its 4320-minute schedule interval (it has no timeout)."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:governance.access-canary"
@@ -130,12 +116,8 @@ groups:
 
       - alert: ProductStale_access_canary
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="access_canary"}[30m])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="access_canary"} unless airflow_dagrun_duration_success_count{dag_id="access_canary"} offset 30m))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="access_canary"}[30m])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="access_canary",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="access_canary",quantile="0.99"}[30m]) >= 0)
+          unless on () (airflow_ti_running{dag_id="access_canary",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "critical"
@@ -149,10 +131,7 @@ groups:
 
       - alert: ProductRunSlow_access_canary
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="access_canary"}[10m]) / increase(airflow_dagrun_duration_success_count{dag_id="access_canary"}[10m])
-              or (airflow_dagrun_duration_success_sum{dag_id="access_canary"} / airflow_dagrun_duration_success_count{dag_id="access_canary"} unless airflow_dagrun_duration_success_count{dag_id="access_canary"} offset 10m)
-          ) > 480
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="access_canary",quantile="0.99"}[10m])) > 480
         labels:
           severity: "warning"
           product: "governance.access-canary"
@@ -160,7 +139,7 @@ groups:
           domain: "governance"
         annotations:
           summary: "governance.access-canary: runs of DAG access_canary near its 10-minute schedule interval (it has no timeout)"
-          description: "The runs of access_canary that succeeded in the last 10m took on average over 480 s, 80% of its 10-minute schedule interval (it has no timeout)."
+          description: "A run of access_canary that succeeded in the last 10m took over 480 s, 80% of its 10-minute schedule interval (it has no timeout)."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:governance.lineage-events"
@@ -184,12 +163,8 @@ groups:
 
       - alert: ProductStale_lineage_events
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="lineage_events"}[3h])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="lineage_events"} unless airflow_dagrun_duration_success_count{dag_id="lineage_events"} offset 3h))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="lineage_events"}[3h])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="lineage_events",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="lineage_events",quantile="0.99"}[3h]) >= 0)
+          unless on () (airflow_ti_running{dag_id="lineage_events",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "warning"
@@ -203,10 +178,7 @@ groups:
 
       - alert: ProductRunSlow_lineage_events
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="lineage_events"}[1h]) / increase(airflow_dagrun_duration_success_count{dag_id="lineage_events"}[1h])
-              or (airflow_dagrun_duration_success_sum{dag_id="lineage_events"} / airflow_dagrun_duration_success_count{dag_id="lineage_events"} unless airflow_dagrun_duration_success_count{dag_id="lineage_events"} offset 1h)
-          ) > 2880
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="lineage_events",quantile="0.99"}[1h])) > 2880
         labels:
           severity: "warning"
           product: "governance.lineage-events"
@@ -214,7 +186,7 @@ groups:
           domain: "governance"
         annotations:
           summary: "governance.lineage-events: runs of DAG lineage_events near its 60-minute schedule interval (it has no timeout)"
-          description: "The runs of lineage_events that succeeded in the last 1h took on average over 2880 s, 80% of its 60-minute schedule interval (it has no timeout)."
+          description: "A run of lineage_events that succeeded in the last 1h took over 2880 s, 80% of its 60-minute schedule interval (it has no timeout)."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:governance.quality-results"
@@ -238,12 +210,8 @@ groups:
 
       - alert: ProductStale_quality_results
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="quality_results"}[3h])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="quality_results"} unless airflow_dagrun_duration_success_count{dag_id="quality_results"} offset 3h))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="quality_results"}[3h])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="quality_results",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="quality_results",quantile="0.99"}[3h]) >= 0)
+          unless on () (airflow_ti_running{dag_id="quality_results",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "critical"
@@ -257,10 +225,7 @@ groups:
 
       - alert: ProductRunSlow_quality_results
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="quality_results"}[1h]) / increase(airflow_dagrun_duration_success_count{dag_id="quality_results"}[1h])
-              or (airflow_dagrun_duration_success_sum{dag_id="quality_results"} / airflow_dagrun_duration_success_count{dag_id="quality_results"} unless airflow_dagrun_duration_success_count{dag_id="quality_results"} offset 1h)
-          ) > 2880
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="quality_results",quantile="0.99"}[1h])) > 2880
         labels:
           severity: "warning"
           product: "governance.quality-results"
@@ -268,7 +233,7 @@ groups:
           domain: "governance"
         annotations:
           summary: "governance.quality-results: runs of DAG quality_results near its 60-minute schedule interval (it has no timeout)"
-          description: "The runs of quality_results that succeeded in the last 1h took on average over 2880 s, 80% of its 60-minute schedule interval (it has no timeout)."
+          description: "A run of quality_results that succeeded in the last 1h took over 2880 s, 80% of its 60-minute schedule interval (it has no timeout)."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:governance.query-usage"
@@ -292,12 +257,8 @@ groups:
 
       - alert: ProductStale_query_usage
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="query_usage"}[3h])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="query_usage"} unless airflow_dagrun_duration_success_count{dag_id="query_usage"} offset 3h))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="query_usage"}[3h])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="query_usage",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="query_usage",quantile="0.99"}[3h]) >= 0)
+          unless on () (airflow_ti_running{dag_id="query_usage",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "warning"
@@ -311,10 +272,7 @@ groups:
 
       - alert: ProductRunSlow_query_usage
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="query_usage"}[1h]) / increase(airflow_dagrun_duration_success_count{dag_id="query_usage"}[1h])
-              or (airflow_dagrun_duration_success_sum{dag_id="query_usage"} / airflow_dagrun_duration_success_count{dag_id="query_usage"} unless airflow_dagrun_duration_success_count{dag_id="query_usage"} offset 1h)
-          ) > 2880
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="query_usage",quantile="0.99"}[1h])) > 2880
         labels:
           severity: "warning"
           product: "governance.query-usage"
@@ -322,7 +280,7 @@ groups:
           domain: "governance"
         annotations:
           summary: "governance.query-usage: runs of DAG query_usage near its 60-minute schedule interval (it has no timeout)"
-          description: "The runs of query_usage that succeeded in the last 1h took on average over 2880 s, 80% of its 60-minute schedule interval (it has no timeout)."
+          description: "A run of query_usage that succeeded in the last 1h took over 2880 s, 80% of its 60-minute schedule interval (it has no timeout)."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:macro-economy.world-gdp"
@@ -346,12 +304,8 @@ groups:
 
       - alert: ProductStale_world_gdp
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="world_gdp"}[3d])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="world_gdp"} unless airflow_dagrun_duration_success_count{dag_id="world_gdp"} offset 3d))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="world_gdp"}[3d])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="world_gdp",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="world_gdp",quantile="0.99"}[3d]) >= 0)
+          unless on () (airflow_ti_running{dag_id="world_gdp",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "warning"
@@ -365,10 +319,7 @@ groups:
 
       - alert: ProductRunSlow_world_gdp
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="world_gdp"}[1d]) / increase(airflow_dagrun_duration_success_count{dag_id="world_gdp"}[1d])
-              or (airflow_dagrun_duration_success_sum{dag_id="world_gdp"} / airflow_dagrun_duration_success_count{dag_id="world_gdp"} unless airflow_dagrun_duration_success_count{dag_id="world_gdp"} offset 1d)
-          ) > 480
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="world_gdp",quantile="0.99"}[1d])) > 480
         labels:
           severity: "warning"
           product: "macro-economy.world-gdp"
@@ -376,7 +327,7 @@ groups:
           domain: "macro-economy"
         annotations:
           summary: "macro-economy.world-gdp: runs of DAG world_gdp near its 10-minute timeout"
-          description: "The runs of world_gdp that succeeded in the last 1d took on average over 480 s, 80% of its 10-minute timeout."
+          description: "A run of world_gdp that succeeded in the last 1d took over 480 s, 80% of its 10-minute timeout."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:market-analytics.candles"
@@ -400,12 +351,8 @@ groups:
 
       - alert: ProductStale_candles
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="candles"}[15m])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="candles"} unless airflow_dagrun_duration_success_count{dag_id="candles"} offset 15m))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="candles"}[15m])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="candles",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="candles",quantile="0.99"}[15m]) >= 0)
+          unless on () (airflow_ti_running{dag_id="candles",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "critical"
@@ -419,10 +366,7 @@ groups:
 
       - alert: ProductRunSlow_candles
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="candles"}[5m]) / increase(airflow_dagrun_duration_success_count{dag_id="candles"}[5m])
-              or (airflow_dagrun_duration_success_sum{dag_id="candles"} / airflow_dagrun_duration_success_count{dag_id="candles"} unless airflow_dagrun_duration_success_count{dag_id="candles"} offset 5m)
-          ) > 480
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="candles",quantile="0.99"}[5m])) > 480
         labels:
           severity: "warning"
           product: "market-analytics.candles"
@@ -430,7 +374,7 @@ groups:
           domain: "market-analytics"
         annotations:
           summary: "market-analytics.candles: runs of DAG candles near its 10-minute timeout"
-          description: "The runs of candles that succeeded in the last 5m took on average over 480 s, 80% of its 10-minute timeout."
+          description: "A run of candles that succeeded in the last 5m took over 480 s, 80% of its 10-minute timeout."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:market-analytics.candles-eur"
@@ -454,12 +398,8 @@ groups:
 
       - alert: ProductStale_candles_eur
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="candles_eur"}[3d])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="candles_eur"} unless airflow_dagrun_duration_success_count{dag_id="candles_eur"} offset 3d))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="candles_eur"}[3d])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="candles_eur",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="candles_eur",quantile="0.99"}[3d]) >= 0)
+          unless on () (airflow_ti_running{dag_id="candles_eur",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "critical"
@@ -473,10 +413,7 @@ groups:
 
       - alert: ProductRunSlow_candles_eur
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="candles_eur"}[1d]) / increase(airflow_dagrun_duration_success_count{dag_id="candles_eur"}[1d])
-              or (airflow_dagrun_duration_success_sum{dag_id="candles_eur"} / airflow_dagrun_duration_success_count{dag_id="candles_eur"} unless airflow_dagrun_duration_success_count{dag_id="candles_eur"} offset 1d)
-          ) > 69120
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="candles_eur",quantile="0.99"}[1d])) > 69120
         labels:
           severity: "warning"
           product: "market-analytics.candles-eur"
@@ -484,7 +421,7 @@ groups:
           domain: "market-analytics"
         annotations:
           summary: "market-analytics.candles-eur: runs of DAG candles_eur near its 1440-minute schedule interval (it has no timeout)"
-          description: "The runs of candles_eur that succeeded in the last 1d took on average over 69120 s, 80% of its 1440-minute schedule interval (it has no timeout)."
+          description: "A run of candles_eur that succeeded in the last 1d took over 69120 s, 80% of its 1440-minute schedule interval (it has no timeout)."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:market-analytics.canonical-trades"
@@ -508,12 +445,8 @@ groups:
 
       - alert: ProductStale_canonical_trades
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="canonical_trades"}[15m])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="canonical_trades"} unless airflow_dagrun_duration_success_count{dag_id="canonical_trades"} offset 15m))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="canonical_trades"}[15m])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="canonical_trades",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="canonical_trades",quantile="0.99"}[15m]) >= 0)
+          unless on () (airflow_ti_running{dag_id="canonical_trades",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "critical"
@@ -527,10 +460,7 @@ groups:
 
       - alert: ProductRunSlow_canonical_trades
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="canonical_trades"}[5m]) / increase(airflow_dagrun_duration_success_count{dag_id="canonical_trades"}[5m])
-              or (airflow_dagrun_duration_success_sum{dag_id="canonical_trades"} / airflow_dagrun_duration_success_count{dag_id="canonical_trades"} unless airflow_dagrun_duration_success_count{dag_id="canonical_trades"} offset 5m)
-          ) > 480
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="canonical_trades",quantile="0.99"}[5m])) > 480
         labels:
           severity: "warning"
           product: "market-analytics.canonical-trades"
@@ -538,7 +468,7 @@ groups:
           domain: "market-analytics"
         annotations:
           summary: "market-analytics.canonical-trades: runs of DAG canonical_trades near its 10-minute timeout"
-          description: "The runs of canonical_trades that succeeded in the last 5m took on average over 480 s, 80% of its 10-minute timeout."
+          description: "A run of canonical_trades that succeeded in the last 5m took over 480 s, 80% of its 10-minute timeout."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:market-capture.kraken-instruments"
@@ -562,12 +492,8 @@ groups:
 
       - alert: ProductStale_kraken_instruments
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="kraken_instruments"}[3h])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="kraken_instruments"} unless airflow_dagrun_duration_success_count{dag_id="kraken_instruments"} offset 3h))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="kraken_instruments"}[3h])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="kraken_instruments",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="kraken_instruments",quantile="0.99"}[3h]) >= 0)
+          unless on () (airflow_ti_running{dag_id="kraken_instruments",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "warning"
@@ -581,10 +507,7 @@ groups:
 
       - alert: ProductRunSlow_kraken_instruments
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="kraken_instruments"}[1h]) / increase(airflow_dagrun_duration_success_count{dag_id="kraken_instruments"}[1h])
-              or (airflow_dagrun_duration_success_sum{dag_id="kraken_instruments"} / airflow_dagrun_duration_success_count{dag_id="kraken_instruments"} unless airflow_dagrun_duration_success_count{dag_id="kraken_instruments"} offset 1h)
-          ) > 480
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="kraken_instruments",quantile="0.99"}[1h])) > 480
         labels:
           severity: "warning"
           product: "market-capture.kraken-instruments"
@@ -592,7 +515,7 @@ groups:
           domain: "market-capture"
         annotations:
           summary: "market-capture.kraken-instruments: runs of DAG kraken_instruments near its 10-minute timeout"
-          description: "The runs of kraken_instruments that succeeded in the last 1h took on average over 480 s, 80% of its 10-minute timeout."
+          description: "A run of kraken_instruments that succeeded in the last 1h took over 480 s, 80% of its 10-minute timeout."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:market-capture.kraken-trades"
@@ -616,12 +539,8 @@ groups:
 
       - alert: ProductStale_kraken_trades
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="kraken_trades"}[15m])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="kraken_trades"} unless airflow_dagrun_duration_success_count{dag_id="kraken_trades"} offset 15m))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="kraken_trades"}[15m])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="kraken_trades",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="kraken_trades",quantile="0.99"}[15m]) >= 0)
+          unless on () (airflow_ti_running{dag_id="kraken_trades",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "warning"
@@ -635,10 +554,7 @@ groups:
 
       - alert: ProductRunSlow_kraken_trades
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="kraken_trades"}[5m]) / increase(airflow_dagrun_duration_success_count{dag_id="kraken_trades"}[5m])
-              or (airflow_dagrun_duration_success_sum{dag_id="kraken_trades"} / airflow_dagrun_duration_success_count{dag_id="kraken_trades"} unless airflow_dagrun_duration_success_count{dag_id="kraken_trades"} offset 5m)
-          ) > 480
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="kraken_trades",quantile="0.99"}[5m])) > 480
         labels:
           severity: "warning"
           product: "market-capture.kraken-trades"
@@ -646,7 +562,7 @@ groups:
           domain: "market-capture"
         annotations:
           summary: "market-capture.kraken-trades: runs of DAG kraken_trades near its 10-minute timeout"
-          description: "The runs of kraken_trades that succeeded in the last 5m took on average over 480 s, 80% of its 10-minute timeout."
+          description: "A run of kraken_trades that succeeded in the last 5m took over 480 s, 80% of its 10-minute timeout."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:reference-data.calendars"
@@ -670,12 +586,8 @@ groups:
 
       - alert: ProductStale_calendars
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="calendars"}[3d])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="calendars"} unless airflow_dagrun_duration_success_count{dag_id="calendars"} offset 3d))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="calendars"}[3d])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="calendars",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="calendars",quantile="0.99"}[3d]) >= 0)
+          unless on () (airflow_ti_running{dag_id="calendars",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "critical"
@@ -689,10 +601,7 @@ groups:
 
       - alert: ProductRunSlow_calendars
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="calendars"}[1d]) / increase(airflow_dagrun_duration_success_count{dag_id="calendars"}[1d])
-              or (airflow_dagrun_duration_success_sum{dag_id="calendars"} / airflow_dagrun_duration_success_count{dag_id="calendars"} unless airflow_dagrun_duration_success_count{dag_id="calendars"} offset 1d)
-          ) > 69120
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="calendars",quantile="0.99"}[1d])) > 69120
         labels:
           severity: "warning"
           product: "reference-data.calendars"
@@ -700,7 +609,7 @@ groups:
           domain: "reference-data"
         annotations:
           summary: "reference-data.calendars: runs of DAG calendars near its 1440-minute schedule interval (it has no timeout)"
-          description: "The runs of calendars that succeeded in the last 1d took on average over 69120 s, 80% of its 1440-minute schedule interval (it has no timeout)."
+          description: "A run of calendars that succeeded in the last 1d took over 69120 s, 80% of its 1440-minute schedule interval (it has no timeout)."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:reference-data.currency-master"
@@ -724,12 +633,8 @@ groups:
 
       - alert: ProductStale_currency_master
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="currency_master"}[21d])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="currency_master"} unless airflow_dagrun_duration_success_count{dag_id="currency_master"} offset 21d))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="currency_master"}[21d])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="currency_master",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="currency_master",quantile="0.99"}[21d]) >= 0)
+          unless on () (airflow_ti_running{dag_id="currency_master",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "warning"
@@ -743,10 +648,7 @@ groups:
 
       - alert: ProductRunSlow_currency_master
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="currency_master"}[7d]) / increase(airflow_dagrun_duration_success_count{dag_id="currency_master"}[7d])
-              or (airflow_dagrun_duration_success_sum{dag_id="currency_master"} / airflow_dagrun_duration_success_count{dag_id="currency_master"} unless airflow_dagrun_duration_success_count{dag_id="currency_master"} offset 7d)
-          ) > 483840
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="currency_master",quantile="0.99"}[7d])) > 483840
         labels:
           severity: "warning"
           product: "reference-data.currency-master"
@@ -754,7 +656,7 @@ groups:
           domain: "reference-data"
         annotations:
           summary: "reference-data.currency-master: runs of DAG currency_master near its 10080-minute schedule interval (it has no timeout)"
-          description: "The runs of currency_master that succeeded in the last 7d took on average over 483840 s, 80% of its 10080-minute schedule interval (it has no timeout)."
+          description: "A run of currency_master that succeeded in the last 7d took over 483840 s, 80% of its 10080-minute schedule interval (it has no timeout)."
           runbook: docs/runbooks/airflow-scheduling.md
 
   - name: "product:reference-data.security-master"
@@ -778,12 +680,8 @@ groups:
 
       - alert: ProductStale_security_master
         expr: |
-          (
-            (sum by (dag_id) (increase(airflow_dagrun_duration_success_count{dag_id="security_master"}[3h])) == 0
-              unless on (dag_id) (airflow_dagrun_duration_success_count{dag_id="security_master"} unless airflow_dagrun_duration_success_count{dag_id="security_master"} offset 3h))
-            or absent_over_time(airflow_dagrun_duration_success_count{dag_id="security_master"}[3h])
-          )
-          unless on (dag_id) (airflow_ti_running{dag_id="security_master",task_id=~"maintain|compact"} > 0)
+          absent(max_over_time(airflow_dagrun_duration_success{dag_id="security_master",quantile="0.99"}[3h]) >= 0)
+          unless on () (airflow_ti_running{dag_id="security_master",task_id=~"maintain|compact"} > 0)
         for: 2m
         labels:
           severity: "critical"
@@ -797,10 +695,7 @@ groups:
 
       - alert: ProductRunSlow_security_master
         expr: |
-          max by (dag_id) (
-            increase(airflow_dagrun_duration_success_sum{dag_id="security_master"}[1h]) / increase(airflow_dagrun_duration_success_count{dag_id="security_master"}[1h])
-              or (airflow_dagrun_duration_success_sum{dag_id="security_master"} / airflow_dagrun_duration_success_count{dag_id="security_master"} unless airflow_dagrun_duration_success_count{dag_id="security_master"} offset 1h)
-          ) > 2880
+          max by (dag_id) (max_over_time(airflow_dagrun_duration_success{dag_id="security_master",quantile="0.99"}[1h])) > 2880
         labels:
           severity: "warning"
           product: "reference-data.security-master"
@@ -808,5 +703,5 @@ groups:
           domain: "reference-data"
         annotations:
           summary: "reference-data.security-master: runs of DAG security_master near its 60-minute schedule interval (it has no timeout)"
-          description: "The runs of security_master that succeeded in the last 1h took on average over 2880 s, 80% of its 60-minute schedule interval (it has no timeout)."
+          description: "A run of security_master that succeeded in the last 1h took over 2880 s, 80% of its 60-minute schedule interval (it has no timeout)."
           runbook: docs/runbooks/airflow-scheduling.md

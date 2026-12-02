@@ -103,7 +103,9 @@ flowchart TB
   the last 15 minutes), `ProductStale_<dag>` (no successful run within a window the release derives from
   the schedule, 15 minutes for `kraken_trades`, and no `maintain` or `compact` running), both critical for
   a product with a gold or mart table and warning for one that only feeds others, and
-  `ProductRunSlow_<dag>` (warning, successful runs averaging over 80 % of the DAG's timeout).
+  `ProductRunSlow_<dag>` (warning, a successful run over 80 % of the DAG's timeout). The last two read
+  the run-duration summary's quantile series, not its `_sum` and `_count`, which an exporter restart
+  starts again from the next run.
   Each names [airflow-scheduling.md](../runbooks/airflow-scheduling.md) as its runbook; v3.0.0-beta.2
   compiles 45 for its 15 DAGs. They are golden-tested in `make test-k2gen`, and
   `platform/k2gen/tests/promtool/product-alerts_test.yml` is their `promtool` case, run by hand with the
