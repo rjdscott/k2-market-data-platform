@@ -68,8 +68,9 @@ hardened for production use. What is protected, and what is not, plainly:
   throwaway container on the default bridge reached Lakekeeper's loopback-only `18181` that
   way on 2026-11-26. The compose file of 2026-11-27 removed that port: Lakekeeper is now
   reachable only from `k2-catalog`, so this path is closed for it, and still open for every
-  service that publishes a port.
-  <!-- VERIFY: after the live cutover, nothing listens on 18181 (ss -ltnH | grep ':18181$' prints nothing) and make catalog-fence passes -->
+  service that publishes a port. On 2026-12-02 nothing on the host listened on 18181
+  (`ss -ltnH`), `docker ps` showed no published port on `k2-lakekeeper`, and
+  `make catalog-fence` passed all ten checks, `host -> 127.0.0.1:18181` refused among them.
 - **On Docker Engine before 28.0.0, loopback publishing does not stop the LAN either:**
   "hosts within the same L2 segment (for example, hosts connected to the same network
   switch) can reach ports published to localhost" (Docker documentation,
@@ -98,6 +99,12 @@ hardened for production use. What is protected, and what is not, plainly:
   still holds (inside `k2-minio`), and each Lakekeeper warehouse's stored storage credential;
   rotating it is the owner's step once MinIO publishes no port, and is not yet done. Until then, do not edit the pair in `.env` on a stack
   that holds data: each Lakekeeper warehouse keeps its own stored copy.
+- **Two passwords are in the public git history, and are treated as compromised.** A
+  committed `.env.v2` held a non-placeholder ClickHouse password and a non-placeholder Grafana
+  password. It was added on 2026-02-09 (`41566cb7`, `5cf98d83`) and removed from the tree on
+  2026-08-26 (`1ff54d93`), but every clone still receives it with the history. The 2026-12-02
+  audit found it. The history is not rewritten: both passwords are treated as compromised and
+  the owner is rotating them (rotation pending as of 2026-12-02).
 - No TLS between services or on any port except Trino's (HTTPS only, ADR-060).
 - The compose files under `docs/research/2026-08-26-v3-spikes/` are dated research
   snapshots, outside the CI gate, and publish on every interface. Run one only on a trusted
@@ -108,9 +115,9 @@ hardened for production use. What is protected, and what is not, plainly:
   `password.db` (bcrypt lines) and each service's password file are plain files under
   `${K2_SECRETS}`, protected only by the host user's file permissions.
 - Container images are pinned but not rebuilt on a schedule; Dependabot and a Trivy scan in
-  CI surface known CVEs but nothing auto-patches. Trivy scans the repository's lockfiles and
-  fails CI on a CRITICAL with a fix available unless `.trivyignore.yaml` accepts it with a
-  reason and an expiry date. The third-party images compose runs are scanned by nothing yet.
+  CI surface known CVEs but nothing auto-patches. Trivy scans the repository's lockfiles
+  outside `legacy/` and fails CI on a CRITICAL with a fix available unless `.trivyignore.yaml`
+  accepts it with a reason and an expiry date. The third-party images compose runs are scanned by nothing yet.
 
 ## Check the binding
 
@@ -138,15 +145,21 @@ listeners and check 2 printed `lan 200` for MinIO, while Lakekeeper's port, alre
 loopback, printed `000` from the LAN address. After the rollout (2026-11-25 23:50 to 23:54
 UTC), run 2026-11-26 at about 01:30 UTC: check 1 printed `PASS`, check 2 printed
 `loopback 200` and `lan 000`, and the LAN address answered `000` on 9001, 3000, 8080, 8090 and
-18181 as well. Check 3, from another machine, is not yet run. <!-- VERIFY: check 3 from a second machine -->
+18181 as well. Check 3, from another machine, is not yet run (as of 2026-12-02).
 Since the compose file of 2026-11-27, 18181 is not published at all (Lakekeeper is fenced
 onto `k2-catalog`) and Trino's 8088 is replaced by HTTPS on 8443. Since W1-23 neither are
 MinIO's 9000 and 9001: the lake's objects are reached from a container on its networks, and the
-host reaches them through Trino alone, so check 2 prints `loopback 000` too.
-<!-- VERIFY: after the deploy that recreates minio, check 2 prints loopback 000 and lan 000, and make catalog-fence passes its host rows -->
+host reaches them through Trino alone, so check 2 prints `loopback 000` too. On 2026-12-02
+`docker ps` showed no published port on `k2-minio`, every port it listed as published was
+bound to `127.0.0.1` (Trino's 8443 among them), check 2 printed `loopback 000` and `lan 000` on both
+9000 and 9001, and `make catalog-fence` passed its host probes (18181, 9000 and 9001 refused).
 
 ## Reporting
 
-If you find something worth reporting, open a [private security advisory](https://github.com/rjdscott/k2-market-data-platform/security/advisories/new) or an issue. There is no response-time commitment.
+Report a vulnerability privately: GitHub's private vulnerability reporting is enabled on this
+repository, so open a [private security advisory](https://github.com/rjdscott/k2-market-data-platform/security/advisories/new)
+(Security tab, *Report a vulnerability*); only you and the maintainer see it. Do not put a
+vulnerability in a public issue; open an issue for anything else. There is no response-time
+commitment.
 
 Only the `main` branch is maintained. `legacy/v1/` is archived code with [known issues](legacy/v1/README.md#known-issues-left-as-is) and is not deployed anywhere.

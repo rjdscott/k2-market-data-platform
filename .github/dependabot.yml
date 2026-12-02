@@ -17,11 +17,17 @@ updates:
       prefix: "ci"
       include: "scope"
 
+  # Every image the live stack builds (docker-compose.yml build contexts and the CI
+  # docker matrix). legacy/v3-lake-ingest/lake-metrics is built in CI but archived.
   - package-ecosystem: "docker"
     directories:
       - "/docker/airflow"
+      - "/docker/dbt-runner"
+      - "/docker/fetch"
       - "/docker/spark"
+      - "/docker/tools"
       - "/services/capture-rust"
+      - "/services/k2-api"
     schedule:
       interval: "monthly"
     ignore:
