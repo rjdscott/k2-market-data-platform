@@ -194,8 +194,11 @@ Exit 2 is a refusal before anything changed.
 
 **Only what changed is recreated.** The plan is k2gen's own `needs`, the same function CI's
 `k2gen diff` prints, so the plan reviewed in a pull request is the plan deployed (`PLAN=1` prints it
-and stops). Each service named is recreated alone with `docker compose up -d --no-deps` on the
-release's compose file, with an override pinning every image to the manifest's digest. A capture,
+and stops). Each service named is recreated alone with `docker compose up -d --no-deps --force-recreate`
+on the release's compose file, with an override pinning every image to the manifest's digest, and the
+step fails unless compose made a new container: compose recreates only what its config hash sees change,
+and it hashes no `depends_on`, so the `v3.0.0-beta.4` deploy printed three Airflow services recreated that
+compose had left in place (fixed in #294). A capture,
 Redpanda, MinIO, Postgres or Lakekeeper is never recreated unless the release changes it and
 `ALLOW_STATEFUL` names it; a service whose profile is off is never started. A release that changes
 only rules or grants recreates nothing: Trino rereads its rules every 5 s.
