@@ -55,18 +55,8 @@ cover/
 *.mo
 *.pot
 
-# Django stuff:
+# Logs
 *.log
-local_settings.py
-db.sqlite3
-db.sqlite3-journal
-
-# Flask stuff:
-instance/
-.webassets-cache
-
-# Scrapy stuff:
-.scrapy
 
 # Sphinx documentation
 docs/_build/
@@ -96,7 +86,6 @@ ipython_config.py
 
 # UV
 #   uv.lock is TRACKED (not ignored) for reproducible builds.
-#   This is critical for HFT/MFT environments where exact dependency versions matter.
 #   DO NOT uncomment the line below - the lock file should be committed to version control.
 # uv.lock
 
@@ -126,13 +115,6 @@ ipython_config.py
 
 # PEP 582; used by e.g. github.com/David-OConnor/pyflow and github.com/pdm-project/pdm
 __pypackages__/
-
-# Celery stuff
-celerybeat-schedule
-celerybeat.pid
-
-# SageMath parsed files
-*.sage.py
 
 # Environments
 .env
@@ -208,22 +190,15 @@ marimo/_static/
 marimo/_lsp/
 __marimo__/
 
-# Data directories
-# Ignore raw data (too large for GitHub)
+# Data directories: legacy/v1's scripts read and write them, and no real market data is
+# ever committed (NOTICE)
 data/raw/
-
-# Include sample data (curated subset for demos)
-!data/sample/
-
-# Ignore any other data directories
 data/processed/
 data/temp/
 data/*.parquet
 data/*.csv
-spark-jars/
 
-# Flink JARs (large connector files, download locally)
-flink-jars/*.jar
+spark-jars/
 
 # v2's hadoop-catalog Iceberg warehouse. docker/iceberg/ was deleted with the
 # rest of the offload path (ADR-014/ADR-017 Outcome); this stays so a working
@@ -262,3 +237,7 @@ slack-webhook-url
 .env*
 !.env.example
 !scripts/lib/
+
+# Claude Code local state: worktrees and the scheduler lock
+.claude/worktrees/
+.claude/scheduled_tasks.lock

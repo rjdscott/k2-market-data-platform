@@ -1,7 +1,0 @@
-[package]
-name = "s6-rdkafka"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-rdkafka = { version = "0.39", features = ["cmake-build", "libz"] }
