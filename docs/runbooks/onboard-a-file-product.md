@@ -284,7 +284,7 @@ docker exec k2-airflow-scheduler airflow dags trigger <fence>
 docker exec k2-airflow-scheduler airflow dags list-runs <fence>
 docker exec k2-airflow-scheduler airflow tasks states-for-dag-run <fence> <run_id>
 
-# The run record, as svc.catalog (trino_cli: tls-and-passwords.md, NET=${K2_COMPOSE_PROJECT}_k2-net).
+# The run record, as svc.catalog (trino_cli: tls-and-passwords.md, NET=${K2_COMPOSE_PROJECT:-$(basename "$PWD")}_k2-net).
 trino_cli svc.catalog "SELECT task, event, table_name, rows_written, release_id, recorded_at
   FROM governance.run_records.run_record WHERE run_id = '<fence>/<run_id>' ORDER BY recorded_at"
 ```

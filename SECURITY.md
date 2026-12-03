@@ -37,10 +37,10 @@ hardened for production use. What is protected, and what is not, plainly:
   is on the network `k2-catalog` alone, with no host port, and only the platform's own
   services join that network (ADR-059 part 7). `make catalog-fence` dials every probe row of
   `tests/access/expectations.yaml` and fails if the fence is open where it must be refused.
-- **A storage key per engine.** `lake-init` gives Spark, Trino, maintenance, backup and the
+- **A storage key per engine.** `lake-init` gives Spark, Trino, maintenance, backup, restore and the
   tools one-shot each a MinIO user of its own, with one policy file each
   (`docker/lake/minio/policies/`), and switches every warehouse's remote signing off, so
-  Lakekeeper hands out no credential. `make engine-keys` writes the five pairs into `.env`, and
+  Lakekeeper hands out no credential. `make engine-keys` writes the six pairs into `.env`, and
   `scripts/check-env.py` refuses a pair that is the root's or that two engines share. MinIO
   publishes no host port: no port on the host reaches the lake's data but Trino's and k2-api's.
   The catalog's database is the one path to the lake's metadata without Trino: `prefect-db`
@@ -97,7 +97,7 @@ hardened for production use. What is protected, and what is not, plainly:
   its own key (above). The root pair is still held by MinIO, `lake-init`, `make drop` (in a
   throwaway container on MinIO's network), deploy's check for data a dropped backup entry
   still holds (inside `k2-minio`), and each Lakekeeper warehouse's stored storage credential;
-  rotating it is the owner's step once MinIO publishes no port, and is not yet done. Until then, do not edit the pair in `.env` on a stack
+  MinIO publishes no port since W1-23 (below), so the precondition for rotating it is met; the rotation is the owner's step and is not yet done, as of 2026-12-03. Until then, do not edit the pair in `.env` on a stack
   that holds data: each Lakekeeper warehouse keeps its own stored copy.
 - **Two passwords are in the public git history, and are treated as compromised.** A
   committed `.env.v2` held a non-placeholder ClickHouse password and a non-placeholder Grafana

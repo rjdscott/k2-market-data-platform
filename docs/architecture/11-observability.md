@@ -106,15 +106,15 @@ flowchart TB
   `ProductRunSlow_<dag>` (warning, a successful run over 80 % of the DAG's timeout). The last two read
   the run-duration summary's quantile series, not its `_sum` and `_count`, which an exporter restart
   starts again from the next run.
-  Each names [airflow-scheduling.md](../runbooks/airflow-scheduling.md) as its runbook; v3.0.0-beta.2
+  Each names [airflow-scheduling.md](../runbooks/airflow-scheduling.md) as its runbook; v3.0.0-beta.4
   compiles 45 for its 15 DAGs. They are golden-tested in `make test-k2gen`, and
   `platform/k2gen/tests/promtool/product-alerts_test.yml` is their `promtool` case, run by hand with the
   command in its header. A product's state (`complete`, `partial`, `degraded`) is on its catalog page
   only; no series carries it ([chapter 23](23-crypto-as-products.md)).
 - **Rules** are one file per running tier, capture and Airflow, plus `platform-alerts.yml` for the
   disk the Docker volumes share (Redpanda's own disk gauges) and `alertmanager-alerts.yml` for the
-  path to Slack itself, each rule with a severity and, bar `AirflowTaskFailed` and
-  `AlertmanagerNotificationsFailing`, a `for`; the lake and ClickHouse files went with their tiers. Every
+  path to Slack itself, each rule with a severity and, bar `AirflowTaskFailed`,
+  `AlertmanagerNotificationsFailing` and `ContainerRestarted`, a `for`; the lake and ClickHouse files went with their tiers. Every
   rule carries a `runbook` annotation that gate (d) of `check-docs.sh` resolves to a file and
   gate (d2) requires; unit tests sit in `docker/prometheus/tests/*.test.yml` and
   `rules/tests/*_test.yml`, both run by gate (c2).
@@ -157,7 +157,10 @@ flowchart TB
   deliberate for one operator. While Alertmanager or the host is down nothing is routed, and no
   watcher outside the host notices; `AlertmanagerDown` shows only in Prometheus and Grafana.
 - **No SLOs.** Thresholds are per-alert `for` windows sized from measurement, not error
-  budgets; the burn-in that would justify SLOs is a Phase F item.
+  budgets. Per-product objectives with burn-rate alerts, each target citing a benchmark window of
+  at least 24 hours, are phase 002 of the
+  [plan to release](../plans/2026-11-26-unified-product-platform-to-release/002-controls-alerts-release-engineering.md),
+  not built yet.
 - **Scrape gaps during chaos** are part of the record: a stopped broker shows as `up == 0`
   and the FMEA rows state what was lost versus delayed.
 - **Coverage is not uniform.** Not every alert is named by a `promtool` case. Every one

@@ -16,7 +16,7 @@ exists to tell you what "normal recovery" looks like so you can spot when it isn
 > replacement, the lake ingest, retired in turn with the v3 lake ingest pipeline on 2026-11-26
 > ([`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/),
 > [ADR-056](../adr/ADR-056-unified-data-product-platform.md)), so §4 is retired and §5 covers a
-> MinIO that holds no live data until phase 004. The remaining three infrastructure failures are
+> MinIO that now holds the live lake. The remaining three infrastructure failures are
 > unchanged and still measured.
 >
 > **The ClickHouse tables the February measurements read were dropped on 2026-08-27** at
@@ -132,16 +132,16 @@ docker compose start capture-binance
 **Measured**, 30 s from `docker compose start`, on 2026-02-19, **against the Kotlin
 feed handler this replaced**, see the archived
 [feed-handler-crash.md](../../legacy/v2-kotlin/runbooks/feed-handler-crash.md). The Rust
-tier has not been through a fault injection yet; `make chaos` is what fills this row in,
-and until it runs this is an inherited number, not a measurement of what is deployed.
+tier's own number is **3 s** to scrapeable after the start, measured by `scripts/chaos/capture-kill.sh` on 2026-08-26
+([capture-down.md](./capture-down.md) section 1, Measured; `scripts/chaos/results/2026-08-26.tsv`).
 
 ---
 
 ## 4. Spark batch-job failure (the lake ingest)
 
-**Retired** with the v3 lake ingest pipeline on 2026-11-26: no Spark job runs on this stack until
-[phase 002](../plans/2026-11-26-unified-product-platform/002-run-spine-through-ecb-fx.md) of the
-unified platform plan, whose connector-failure runbook covers a failed product run. The section
+**Retired** with the v3 lake ingest pipeline on 2026-11-26. The unified platform's product runs
+([phase 002](../plans/2026-11-26-unified-product-platform/002-run-spine-through-ecb-fx.md) on) are
+Spark tasks of their own DAGs, and [connector-failure.md](./connector-failure.md) covers a failed run. The section
 as it stood is in git history, and the lake recovery it pointed to is archived at
 [`legacy/v3-lake-ingest/docs/runbooks/lake-recovery.md`](../../legacy/v3-lake-ingest/docs/runbooks/lake-recovery.md).
 
@@ -196,7 +196,7 @@ consumers resume from their last committed offset. No corruption.
 **Recovery**
 
 ```bash
-docker network connect k2-net k2-capture-binance    # or whichever container was cut off
+docker network connect "${K2_COMPOSE_PROJECT:-$(basename "$PWD")}_k2-net" k2-capture-binance   # or whichever container was cut off
 docker exec k2-capture-binance /k2-capture healthcheck
 # With the hot-gold profile running, for ClickHouse: the consumer check of §2.
 ```
@@ -417,7 +417,7 @@ container has been at 90 % since it was added.
 ## Re-running these tests
 
 Each mode is induced with a single command, `docker compose restart <svc>`,
-`docker compose stop <svc>`, or `docker network disconnect k2-net <container>`. Check that
+`docker compose stop <svc>`, or `docker network disconnect "${K2_COMPOSE_PROJECT:-$(basename "$PWD")}_k2-net" <container>` (compose prefixes the network with the project name). Check that
 capture delivers before and after (§1's query), and confirm continuity across the outage window
 rather than just "it came back up". `make chaos` scripts the capture inductions; the lake
 inductions retired with the v3 lake.

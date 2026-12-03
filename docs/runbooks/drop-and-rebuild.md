@@ -131,7 +131,9 @@ stack from a throwaway container on the catalog's network, as `scripts/drop.sh` 
 has no published port. Trino is reached with the `trino_cli` helper of
 [tls-and-passwords.md](./tls-and-passwords.md) (HTTPS and a password since 2026-11-27), defined in
 the same shell after the `NET` line below: Trino is on the catalog's network too.
-<!-- VERIFY: the NET line (MinIO is on both networks after the cutover) and both trino_cli lines of this runbook, on the live stack after the cutover; the commands below ran 2026-11-26 in the old shape -->
+The `NET` line and `trino_cli` were rerun on the live stack on 2026-12-03 at `v3.0.0-beta.4`: MinIO and Trino
+are both on `k2-market-data-platform_k2-catalog`, and `trino_cli svc.platform 'SHOW SCHEMAS FROM lake'` answered.
+The `lk` and `mcrun` lines and the outputs quoted here ran on 2026-11-26, before the cutover.
 
 ```bash
 NET=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' k2-minio | grep -o '[^ ]*_k2-catalog')

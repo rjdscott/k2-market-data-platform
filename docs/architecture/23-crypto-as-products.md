@@ -20,8 +20,10 @@ sections.
 
 ```mermaid
 flowchart LR
-  T[("Redpanda<br/>raw.kraken")] -->|Spark, kafka| KT["kraken-trades<br/>landing, bronze_trade,<br/>silver_trade, unresolved"]
-  A(["AssetPairs<br/>api.kraken.com"]) -->|fetch, public-api| KI["kraken-instruments<br/>bronze_pairs, silver_listing"]
+  T[("Redpanda<br/>raw.kraken")] -->|Spark, kafka| KT
+  KT["kraken-trades<br/>landing, bronze_trade,<br/>silver_trade, unresolved,<br/>rejected"]
+  A(["AssetPairs<br/>api.kraken.com"]) -->|fetch, public-api| KI
+  KI["kraken-instruments<br/>bronze_pairs, silver_listing"]
   KI --> SM["security-master<br/>asset, instrument,<br/>venue_symbol"]
   CM["currency-master"] --> SM
   SM --> KT
@@ -36,9 +38,9 @@ tested snapshot (its `audited` tag) at the start of the build and reads nothing 
 
 | Product | Domain | Source | Schedule | Tables (owner: no role offered) |
 |---------|--------|--------|----------|------|
-| `kraken-trades` | `market-capture` | topic `market.crypto.v3.raw.kraken` | every 5 min | `landing`, `bronze_trade` (owner); `silver_trade`; `silver_trade_unresolved` (owner) |
+| `kraken-trades` | `market-capture` | topic `market.crypto.v3.raw.kraken` | every 5 min | `landing`, `bronze_trade` (owner); `silver_trade`; `silver_trade_unresolved`, `silver_trade_rejected` (owner) |
 | `kraken-instruments` | `market-capture` | `https://api.kraken.com/0/public/AssetPairs` | hourly, minute 17 | `bronze_pairs` (owner); `silver_listing` |
-| `security-master` | `reference-data` | `silver_listing`, `currency`, two seeds | hourly, minute 37 | `instrument`, `venue_symbol` (type-2); `asset`, `venue_symbol_claim`, `venue_symbol_held` (owner) |
+| `security-master` | `reference-data` | `silver_listing`, `currency`, two seeds | hourly, minute 37 | `instrument`, `venue_symbol` (type-2), `asset`; `venue_symbol_claim`, `venue_symbol_held` (owner) |
 | `canonical-trades` | `market-analytics` | `silver_trade`, optional | minutes 2, 7, 12 ... | `trades` |
 | `candles` | `market-analytics` | `trades` | minutes 4, 9, 14 ... | `ohlcv_1m`, `ohlcv_5m`, `ohlcv_1h`, `ohlcv_1d` |
 
@@ -59,7 +61,9 @@ that has not published yet is read on the next run.
    `is_duplicate`. Each trade's symbol is resolved through the `venue_symbol` version valid at the
    trade's time; the first version opens at `1970-01-01`, so a trade earlier than its symbol's first
    fetch still resolves. A trade whose symbol resolves to nothing waits in `silver_trade_unresolved`
-   and moves into `silver_trade` once the master resolves it.
+   and moves into `silver_trade` once the master resolves it. A frame the model cannot type (a payload
+   that is not JSON, a trade frame with no data array, or a field that does not cast) is kept, bytes
+   intact, in `silver_trade_rejected` with its reason, and its warn test `rejected_frames_zero` reports it.
 4. **Canonical and candles.** `canonical-trades` unions its venue input ports (Kraken the only one) into
    one incremental table; `candles` recomputes each touched bucket at four timeframes, in the order the
    archived `ohlcv_1m.sql` used.
@@ -91,7 +95,7 @@ grant outside the owning team until they are, on the product and every product u
 | `silver_trade` | every row and column | rows whose `trade_ts` is at least 20 minutes old; `conn_id`, `conn_msg_seq`, `kafka_offset`, `received_at` null |
 | `canonical-trades.trades` | every row and column | `trade_ts` delayed 20 minutes; `kafka_offset` and the delivery counter `load_seq` null |
 | `candles.ohlcv_*` | every row and column | a candle once its `window_end` is 20 minutes old; `through_load_seq` masked |
-| `bronze_trade`, `silver_trade_unresolved`, the landing | denied | denied |
+| `bronze_trade`, `silver_trade_unresolved`, `silver_trade_rejected`, the landing | denied | denied |
 
 The delay hides a row by its trade time, not by when it was delivered, so every column that counts or
 dates deliveries is masked: otherwise an old row delivered late would show the last 20 minutes'

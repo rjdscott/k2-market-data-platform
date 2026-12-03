@@ -19,7 +19,7 @@ of in a prompt. Each reads its surface's `README.md` before writing anything.
 | Skill | Produces |
 |-------|----------|
 | `adr` | `docs/adr/ADR-NNN-*.md` — a decision, immutable once Accepted |
-| `plan` | `docs/plans/<date>-<slug>.md` — design doc with phase exit criteria |
+| `plan` | `docs/plans/<date>-<slug>/` (a README.md plus one file per phase): design doc with phase exit criteria |
 | `audit` | `docs/audits/<date>-<surface>.md` — claims vs reality, verify-or-drop |
 | `runbook` | `docs/runbooks/<slug>.md` — symptom → recovery → measured MTTR |
 | `schema-change` | a checklist, not a file: the five places a data contract lives |

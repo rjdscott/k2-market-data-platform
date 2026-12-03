@@ -21,7 +21,7 @@ docker stats --no-stream                             # live CPU / RAM per contai
 
 `make up` and `make dev-up` refuse on every host (exit 2): the stack starts from a deployed release
 (`make deploy`). On this host `python3 scripts/check-env.py` also fails until its MinIO credential is
-replaced; start or recreate services by name meanwhile, under the pause the operator guide describes
+replaced; start a stopped service with `make start` and recreate a running one with `k2_up` (never the checkout's compose, whose images no release pins), under the pause the operator guide describes
 ([Read this first](./README.md#read-this-first-the-state-of-this-host),
 [section 6](./README.md#6-restart-or-recreate-one-service)). `make test` and `make gates` start
 throwaway containers of their own: not on a host short of memory while the stack runs.
@@ -138,14 +138,14 @@ archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/)
 ([ADR-056](../adr/ADR-056-unified-data-product-platform.md)).
 
 ```bash
-# The DAGs: one per product (15 on release v3.0.0-beta.2, 2026-12-02), each with its pause state
+# The DAGs: one per product (15 on release v3.0.0-beta.4, 2026-12-03), each with its pause state
 docker exec -e PYTHONWARNINGS=ignore k2-airflow-scheduler airflow dags list -o json 2>/dev/null | tail -n 1 \
   | jq -c 'map({dag_id, is_paused})'
 #   [{"dag_id":"access_canary","is_paused":"False"},{"dag_id":"calendars",...},{"dag_id":"kraken_trades",...},...]
 
 # The live release, and a product's lineage, through k2-api (no key: neither route reads data)
 curl -s 127.0.0.1:8095/v1/release
-#   {"release":"v3.0.0-beta.2-af26df3c98c7","tag":"v3.0.0-beta.2","commit":"<sha>","builtAt":"<utc time>"}
+#   {"release":"v3.0.0-beta.4-2107329a4f0d","tag":"v3.0.0-beta.4","commit":"<sha>","builtAt":"<utc time>"}
 curl -s '127.0.0.1:8095/v1/lineage/candles-eur?direction=up' | jq '.nodes | length'
 ```
 
@@ -193,7 +193,7 @@ the network name. The block starts a container, so it was not re-run for this pa
 product's data through its guarded reader view as its grants allow ([ADR-061](../adr/ADR-061-readers-see-dbt-outputs-through-a-view-over-the-tested-tag.md)).
 
 ```bash
-NET=${K2_COMPOSE_PROJECT}_k2-net K2_SECRETS=${K2_SECRETS:-$HOME/k2-secrets}   # with .env loaded
+NET=${K2_COMPOSE_PROJECT:-$(basename "$PWD")}_k2-net K2_SECRETS=${K2_SECRETS:-$HOME/k2-secrets}   # with .env loaded
 trino_cli() {  # trino_cli <svc.* principal> <SQL>: Trino's own CLI, by name, verified against ca.pem
   docker run --rm --network "$NET" --user "$(id -u):$(id -g)" -e K2_USER="$1" -e K2_SQL="$2" \
     -v "$K2_SECRETS/tls/ca.pem:/run/k2-secrets/tls/ca.pem:ro" \

@@ -96,7 +96,7 @@ Kafka connector.
 ## Usage
 
 ```bash
-make deploy RELEASE=<id>   # the stack runs releases: docs/runbooks/deploy-a-release.md (a fresh clone: first-cutover-to-releases.md first)
+make deploy RELEASE=<id>   # the stack runs releases: docs/runbooks/deploy-a-release.md (a fresh clone: docs/runbooks/fresh-install.md; after `make down`: `make start`)
 make down                  # stop and remove the containers (volumes kept)
 make logs                  # tail all service logs
 make ps                    # show service status
@@ -146,13 +146,13 @@ same directory leaves the new container reading the old file as well. Verified
 | Another container still holds the dir | **old contents** |
 | Holder removed, then new container started | new contents |
 
-That is why `docker/lake` looked immune to `--force-recreate`: it is mounted by
-**both** `spark-iceberg` (`/home/iceberg/lake`) and `lake-init` (`/init`), so
-recreating `lake-init` alone leaves `spark-iceberg` pinning the stale copy.
+That is why `docker/lake` looked immune to `--force-recreate`: only
+`spark-iceberg` mounts it (`/home/iceberg/lake`); `lake-init` runs from the release, and re-runs
+through `make lake-init`.
 
 ```bash
-# docker/lake: recreate BOTH holders
-docker compose up -d --force-recreate --no-deps spark-iceberg lake-init
+# docker/lake: only spark-iceberg mounts it
+docker compose up -d --force-recreate --no-deps spark-iceberg
 
 # docker/redpanda: only redpanda-init mounts it, so one service is enough
 docker compose up -d --force-recreate --no-deps redpanda-init

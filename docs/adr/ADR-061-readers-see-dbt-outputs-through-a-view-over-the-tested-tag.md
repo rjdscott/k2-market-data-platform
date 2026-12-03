@@ -1,6 +1,6 @@
 # ADR-061: Readers see dbt outputs only through a view over the tested tag
 
-**Status:** Accepted, Implemented: live from the first release deployed, `v3.0.0-alpha.3-rc.1` on 2026-11-27, and every release since; still flagged to the owner for confirmation; see Outcome (2026-12)
+**Status:** Accepted, Implemented: live from the first release deployed, `v3.0.0-alpha.3-rc.1` on 2026-11-27, and every release since; confirmed by the owner on 2026-12-03; see Outcome (2026-12)
 **Date:** 2026-11-26
 **Author:** Platform
 **Category:** Access / Storage

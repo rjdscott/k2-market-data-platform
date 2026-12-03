@@ -3,8 +3,8 @@
 **Status:** Accepted. The identity model is the owner's decision O3 of 2026-11-26
 ([`DECISIONS-FINAL.md`](../research/2026-11-26-unified-platform-architecture/DECISIONS-FINAL.md)); its mechanisms
 here were decided 2026-11-26 by the build's orchestrator under the owner's standing delegation, on the same
-footing as [ADR-061](ADR-061-readers-see-dbt-outputs-through-a-view-over-the-tested-tag.md), and are
-**flagged to the owner for confirmation**. Built and tested from phase 001 step S13; live with step S22. Implemented: live
+footing as [ADR-061](ADR-061-readers-see-dbt-outputs-through-a-view-over-the-tested-tag.md), and were
+**confirmed by the owner on 2026-12-03**. Built and tested from phase 001 step S13; live with step S22. Implemented: live
 from the first release deployed, `v3.0.0-alpha.3-rc.1` on 2026-11-27, and every release since; see Outcome (2026-12)
 **Date:** 2026-11-26
 **Author:** Platform

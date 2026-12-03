@@ -15,10 +15,13 @@ last section of the k2gen page). The interfaces A1 to A13 are those of
 [IMPLEMENTATION-N0-N1.md](../research/2026-11-26-unified-platform-architecture/IMPLEMENTATION-N0-N1.md)
 section A, as revised for phase 001.
 
-Everything here is **target state**. Nothing in the running stack reads these files yet: the
-compose stubs are behind profiles nothing starts, the new `.env.example` names are commented
-out, the macros are called by no model, and each `make` stub says `NOT BUILT` and exits 2. Each
-step that makes one real updates the documents describing the running system in that same change.
+**Status:** these interfaces are built and live. They were frozen at the start of phase 001 as
+target state, and phases 001 to 007 made each real: releases are deployed by pointer swap, the
+`tools`, `fetch` and `dbt-runner` profiles are started by the scheduler and by deploy, and the
+macros are used by every running product's dbt build. The running stack is release `v3.0.0-beta.4`, and no `make` target
+says `NOT BUILT` any more. The text below is the frozen interface as written, kept as the
+reference for each file's shape; where it says a thing is future, it was then. The documents
+describing the running system are the operator guide and the architecture chapters.
 
 **The rule.** A frozen file changes only through the step that owns it (the tables below). A
 change to a frozen interface itself goes through the orchestrator, and every step that depends

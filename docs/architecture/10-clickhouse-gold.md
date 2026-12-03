@@ -73,8 +73,9 @@ flowchart TB
   QT -->|MV| TR["gold.trades<br/>ReplacingMergeTree(first_seen)<br/>earliest delivery wins"]
   QB -->|MV| BK["gold.book_top20<br/>ReplacingMergeTree(ver)<br/>latest sample in the second wins"]
   QT & QB -.->|"undecodable"| FE["gold.feed_errors"]
-  TR --> LV["ohlcv_live(bucket) · bbo_live<br/>views over FINAL"]
-  LK[("lake gold, retired")] -.->|"iceberg() pull"| PR["ohlcv_* · bars · bbo_1s<br/>Replacing(computed_at)"]
+  TR & BK --> LV["ohlcv_live(bucket) · bbo_live<br/>views over FINAL"]
+  LK[("lake gold, retired")] -.->|"iceberg() pull"| PR
+  PR["ohlcv_* · bars: Replacing(computed_at)<br/>bbo_1s: Replacing(src_snapshot_id)"]
   U["quant profile<br/>readonly · 3 GiB · 2 threads"] --- LV & PR
 ```
 
@@ -99,7 +100,7 @@ flowchart TB
   [Iceberg snapshot](03-data-engineering-concepts.md#iceberg-snapshots) they were read from
   recorded in `src_snapshot_id`; the whole lake gold trades table in 4.4 s
   ([runbook, archived](../../legacy/v3-lake-ingest/docs/runbooks/clickhouse-rebuild-from-lake.md)). The
-  pull has no source until the target's gold exists. Never computed here. A re-pull
+  pull has no source today: the products' gold (`canonical-trades`, `candles`) is in the lake again, but nothing pulls it into ClickHouse yet. Never computed here. A re-pull
   is versioned on the lake's `computed_at`, not on that snapshot id, which is a random
   64-bit number and would keep an arbitrary row; `bbo_1s` is the exception, it has no
   `computed_at` in the lake.
@@ -119,7 +120,7 @@ flowchart TB
 |---|---|
 | Schema is a tested contract | `make test-clickhouse` (CI `clickhouse` job): 10 assertions incl. the two-block OHLCV regression |
 | Idempotent ingestion | `ReplacingMergeTree` keys on the logical trade; `FINAL` count == distinct count asserted |
-| Deterministic aggregates | total order in `ohlcv_live`; three-way parity `make parity-ohlcv` at a pinned snapshot, 0 differ until the lake gold it read retired; since phase 004 the target compares the lake's `candles` with DuckDB alone, no ClickHouse leg |
+| Deterministic aggregates | total order in `ohlcv_live`; three-way parity `make parity-ohlcv` at a pinned snapshot, 0 differ until the lake gold it read retired; since phase 004 it compares the lake's `candles` with DuckDB alone, no ClickHouse leg |
 | Poison records isolated | `kafka_handle_error_mode='stream'` → `feed_errors`; until the pause, `ClickHouseKafkaMessagesFailed` and chaos `clickhouse-corrupt-record.sh` (4 s), both removed with it (ADR-057) |
 | Least privilege | `quant` readonly profile in `users.xml`; the notebooks and the three-way `make parity-ohlcv` used it until they retired with the lake ingest (archived) |
 | Memory bounded below the container | `config.xml` server cap 6.5 GiB under an 8 GiB limit |

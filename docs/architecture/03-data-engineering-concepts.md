@@ -30,7 +30,7 @@ ordering. Put the position inside the same atomic commit as the data.
 **K2.** The consumed Kafka offsets were properties on the Iceberg snapshot that held the
 rows. One metadata swap committed both or neither; the next run read its start from the last
 snapshot. There was no second store to disagree. `docker/lake/offsets.py`, which does this, is
-kept for the target's Kafka connector. See [08](08-lake-ingest.md#stage-1-offsets-in-the-snapshot),
+the offset arithmetic the Kafka connector's landing runs on today ([23](23-crypto-as-products.md)). See [08](../../legacy/v3-lake-ingest/docs/architecture/08-lake-ingest.md#stage-1-offsets-in-the-snapshot),
 [ADR-022](../adr/ADR-022-exactly-once-via-snapshot-offsets.md).
 
 ## Idempotency
@@ -46,8 +46,8 @@ engine's merge rule the dedup rule.
 **K2.** The retired lake committed by snapshot id, so re-running a stage added nothing.
 ClickHouse tables (paused) are `ReplacingMergeTree` keyed on the logical event with a version
 that makes the earliest delivery win; reload from the lake over the topic head collapsed to one
-row under `FINAL`. `make lake-verify` proved a second run added zero rows; it now prints a SKIP
-naming phase 004. See [10](10-clickhouse-gold.md).
+row under `FINAL`. `make lake-verify` proved a second run added zero rows; it now prints a SKIP that
+points to `make product-verify`. See [10](10-clickhouse-gold.md).
 
 ## Iceberg snapshots
 
@@ -77,8 +77,8 @@ before it can be inspected). Four layers: verbatim, per-venue vendor schema, per
 typed and flagged, canonical.
 
 **K2.** The retired lake was raw / bronze-per-venue / silver-per-venue / gold-canonical, each
-derived only from the one above, the boundary where the question changes. The target keeps
-only the layers that add a guarantee, per product ([20](20-target-data-product-platform.md)). See [09](09-lake-layers.md),
+derived only from the one above, the boundary where the question changes. Today's products keep
+only the layers that add a guarantee, per product ([23](23-crypto-as-products.md)). See [09](09-lake-layers.md),
 [ADR-026](../adr/ADR-026-four-layer-lake-and-gold-served-from-clickhouse.md).
 
 ## Lineage and identifiers
@@ -165,7 +165,7 @@ whose exit code is the product and whose results are a table.
 identifiers, schema drift, checksum pass rates and product parity every night; any failure
 exited non-zero and fired `LakeAuditFailed`; every check, pass or fail, was a row in the lake's
 audit table. All three retired with the ingest.
-See [08](08-lake-ingest.md#proof), [11](11-observability.md).
+See [08](../../legacy/v3-lake-ingest/docs/architecture/08-lake-ingest.md#proof), [11](11-observability.md).
 
 ## Backpressure and loss
 
@@ -178,8 +178,8 @@ past it, count every drop, and prove the hole later.
 
 **K2.** Capture has one bounded buffer (librdkafka, 32 MiB) and drops past it with a
 counter per reason; Redpanda retention is the buffer below that; the retired lake's
-offset-continuity audit was the proof of what was lost, and the target's Kafka connector audits
-continuity on its landing ([20](20-target-data-product-platform.md)). See [05](05-capture.md), [16](16-failure-modes.md).
+offset-continuity audit was the proof of what was lost, and the Kafka connector audits
+continuity on its landing today (`accounting`, `parses`, `keys_unique`; [23](23-crypto-as-products.md)). See [05](05-capture.md), [16](16-failure-modes.md).
 
 ## Rebuildability
 

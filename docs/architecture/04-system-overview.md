@@ -6,7 +6,7 @@
 
 The target the platform is being rebuilt toward is in [chapter 20](20-target-data-product-platform.md); this chapter describes what runs today.
 
-**What runs.** The live release is `v3.0.0-beta.2`: 15 data products in six domains, one Airflow DAG each,
+**What runs.** The live release is `v3.0.0-beta.4`: 15 data products in six domains, one Airflow DAG each,
 compiled from their contracts into a sealed release ([chapter 21](21-releases-and-deploy.md)). Since phase 004
 (2026-11-29) Kraken's trades land from Redpanda every five minutes and build into a security master, canonical
 trades and candles ([chapter 23](23-crypto-as-products.md)); readers query by SQL through Trino and by REST through
@@ -45,7 +45,7 @@ flowchart TB
     PUB["Publishers over HTTPS<br/>ECB · Kraken AssetPairs · World Bank · SIX"]
     CAP["Capture · Rust k2-capture<br/>one container per venue"]
     RP[("Redpanda v25.3.4 + schema registry<br/>11 topics: 9 market, 2 governance")]
-    subgraph RUN["Airflow 3 · one DAG per product · 15 in v3.0.0-beta.2"]
+    subgraph RUN["Airflow 3 · one DAG per product · 15 in v3.0.0-beta.4"]
         CON["Connectors: kafka · public-api · https-file<br/>fetch one-shot on k2-egress, Spark load"]
         BR["Spark 3.5.9: landing, then bronze<br/>audited, then published"]
         DBT["dbt-runner one-shot: silver, gold<br/>tested, rolled back on failure"]
@@ -60,7 +60,10 @@ flowchart TB
         GR["Grafana 11.5 · dashboards"]
     end
 
-    VEN --> CAP -->|"raw · trades · book"| RP
+    VEN --> CAP -->|"raw · trades"| RP
+    CAP -.->|"book, paused · ADR-050"| RP
+    TR -->|"completed-query events"| RP
+    RUN -->|"OpenLineage via HTTP proxy"| RP
     RP -->|"raw.kraken, governance topics"| CON
     PUB --> CON --> BR -->|"landing, bronze"| ICE
     DBT -->|"SQL as the product's builder"| TR
@@ -115,7 +118,7 @@ Three invariants hold the shape together:
    bronze batch before it publishes, dbt tests that roll a failed build back, `make product-verify` and
    `make parity-ohlcv` on the live products, and chaos scripts with timed recovery run today
    ([chapter 16](16-failure-modes.md)). The nightly per-layer audits of the retired lake went with it, and
-   `make lake-verify` prints a SKIP naming phase 004.
+   `make lake-verify` prints a SKIP that points to `make product-verify`.
 
 ## The data path
 
@@ -127,12 +130,15 @@ archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/).
    together, and stamps `recv_ts_ns` as the first statement after the frame leaves the socket, before
    anything is parsed ([capture.md](05-capture.md)). The L2 book is paused on every venue while the
    platform is built, so today the socket carries trades only ([ADR-050](../adr/ADR-050-order-book-capture-paused-during-platform-build.md)).
-2. **Continuity is checked in the venue's own terms.** Binance's `lastUpdateId`, Kraken's CRC32,
-   Coinbase's connection-wide `sequence_num`; a broken signal drops that book and resubscribes rather
-   than publishing a stale one ([capture-venues.md](06-capture-venues.md)).
-3. **Three records leave capture,** Avro against the registry, keyed by canonical symbol: the frame
-   verbatim to `raw.<venue>`, the trade to `trades.<venue>` as fixed-point `int64` at 1e-8, the
-   symbol's top-20 book at the next 1 Hz tick to `book.<venue>` ([wire-contracts.md](07-wire-contracts.md)).
+2. **Continuity is checked in the venue's own terms.** Binance's `lastUpdateId`,
+   Kraken's CRC32, Coinbase's connection-wide `sequence_num`; a broken signal drops that book and
+   resubscribes rather than publishing a stale one ([capture-venues.md](06-capture-venues.md)). With the
+   books paused, Binance's and Kraken's checks do not run; Coinbase's `sequence_num` still spans its
+   trade and heartbeat frames, and a gap reconnects.
+3. **Two records leave capture today,** Avro against the registry: the frame verbatim to `raw.<venue>`,
+   keyed by the venue's native symbol, and the trade to `trades.<venue>` as fixed-point `int64` at 1e-8,
+   keyed by canonical symbol. The third, the symbol's top-20 book at the next 1 Hz tick to `book.<venue>`,
+   is paused ([wire-contracts.md](07-wire-contracts.md)).
 4. **Every 5 minutes `kraken-trades` lands it.** Its `load`, in the Spark container, plans the next offset
    range per partition of `market.crypto.v3.raw.kraken` from its landing's newest connector snapshot and
    commits every record of it, byte for byte, with the end offsets in the same commit, made `main` only if
@@ -165,7 +171,7 @@ archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/).
 
 Research read the lake, not the database: the `notebooks/` uv project, where DuckDB queried the
 Parquet under MinIO directly over gold for research and silver for forensics, is archived in
-`legacy/v3-lake-ingest/notebooks/`, and its gate prints a SKIP naming phase 004.
+`legacy/v3-lake-ingest/notebooks/`, and its gate prints that no notebook ships today.
 
 ## Decisions that shaped it
 

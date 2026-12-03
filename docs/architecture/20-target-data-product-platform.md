@@ -2,7 +2,7 @@
 
 > **This chapter is the TARGET, not what runs today.** It describes the platform the owner decided on
 > 2026-11-26 UTC, recorded in ADR-056 ([`ADR-056-unified-data-product-platform.md`](../adr/ADR-056-unified-data-product-platform.md)). Chapters
-> 21 to 26 describe what runs today, product by product, and chapters 04 to 19 the platform under them, each
+> 21 to 23, 25 and 26 (24 is reserved for the widen-crypto chapter of the plan to release) describe what runs today, product by product, and chapters 04 to 19 the platform under them, each
 > saying in a dated note where it is the record of the retired v3 lake; they stay true to what runs. Each phase
 > of the plan moves one piece from this chapter into those chapters, in the same pull request that makes the
 > piece real. Where this chapter and chapters 04 to 26 disagree, those chapters say what runs and this one says
@@ -248,7 +248,8 @@ flowchart TB
     REL[("Release R, immutable, deployed in diagram 9")]:::gen
     PREV[("Previous release R-1")]:::gen
   end
-  DOC -.->|"opened as"| PR -.->|"merged, then tagged"| TAG -.->|"git archive of the tag"| SET
+  DOC -.->|"opened as"| PR -.->|"merged, then tagged"| TAG
+  TAG -.->|"read from the tag:<br/>git ls-tree, cat-file"| SET
   PR -.->|"CI runs it on the pull request's documents"| VAL
   PREV -.->|"previous documents, for comparison"| VAL
   VAL -.->|"results and diff, for the reviewers"| PR
@@ -261,8 +262,8 @@ flowchart TB
 **Reading guide, section 4.3.** All design time; every arrow moves documents or results, or starts a check. In the box
 **"in 3.0"** a person writes the **product documents** and opens a **pull request**, reviewed by the owners that
 **CODEOWNERS** (a GitHub file) names; CI runs the **validation runner** on them, compared with the **previous
-release**, and posts results and the difference; the merge and the **release tag** become an **approved document set**
-by `git archive`. In the box **"after 3.0"** the **registry UI** submits the same documents to the **registry API**,
+release**, and posts results and the difference; the merge and the **release tag** become an **approved document set**,
+read from the tag by `git ls-tree` and `git cat-file` (chapter 21). In the box **"after 3.0"** the **registry UI** submits the same documents to the **registry API**,
 which runs the same runner before approval, keeps versions in the **registry database**, hands an approved version to
 the same document set and **exports to git** for audit. In the box **"Unchanged"** the approved document set is the
 **compiler's** only input, and it writes **release R**.
@@ -423,9 +424,10 @@ Policies are named and comparable, never free-form: `delay` hides rows younger t
 columns as null, `rowScope` keeps rows whose column is in a list. One role per principal per product keeps rules from
 overlapping; no matching rule means no access; a product built from others offers no role weaker than an input's.
 Expectations are not generated from the rules they test, and include probes that must fail, such as the metadata table
-`t$files`, whose column bounds a spike on 2026-11-26 showed would reveal hidden values. Nothing goes around Trino:
-notebooks query it as a named principal, Lakekeeper sits on a network of its own with a drift check and MinIO is no
-longer published on the host, and each engine has its own storage key. Phase 001 built the SQL half: [chapter
+`t$files`, whose column bounds a spike on 2026-11-26 showed would reveal hidden values. In the target nothing goes
+around Trino. Today Lakekeeper sits on a network of its own with a drift check, MinIO is no
+longer published on the host and each engine has its own storage key, but Spark still bypasses Trino's rules inside
+its own part of the lake (chapter 22, known limits). Phase 001 built the SQL half: [chapter
 22](22-access-and-identity.md).
 
 ### 4.7 Crypto as products
@@ -551,7 +553,7 @@ flowchart TB
 ```
 
 **Reading guide, section 4.9.** All deploy time, run by `make deploy`: only configuration moves, so every arrow is a
-dashed step, in order. The **approved document set** (a `git archive` of a tag, never the working tree, or later a
+dashed step, in order. The **approved document set** (read from a tag with `git ls-tree` and `git cat-file`, never the working tree, or later a
 registry version) is compiled into a **release directory** that pins every image by digest. **Preflight** runs the
 access test (by password over TLS and by API key, against one group per product and role), a dbt parse, a DAG import
 and a storage plan (a dry run of every table and bucket change); a failed check **stops** with nothing moved.
@@ -760,7 +762,7 @@ landings are kept (needed by the Kraken phase).
 
 ### 6.1 By layer
 
-Today is the live release `v3.0.0-beta.2`, after phases 000 to 007 of the plan to the demo tag. **Matches** in the
+Today is the live release (`/v1/release` on k2-api names it), after phases 000 to 007 of the plan to the demo tag. **Matches** in the
 last column means the row is the target's for what has been built so far.
 
 | Layer | Today, as chapters 04 to 26 describe it | Target, in this chapter | Moves in phase |

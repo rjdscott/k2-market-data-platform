@@ -8,8 +8,8 @@ What this platform costs to run, and what the architecture decisions bought.
 
 ## What it costs today
 
-The stack is one Docker Compose deployment: **15.20 CPU / 27.188 GiB across 17
-long-running services**, rising to 16.70 CPU / 28.688 GiB across all 21 while the four
+The stack is one Docker Compose deployment: **15.80 CPU / 30.000 GiB across 19
+long-running services**, rising to 17.30 CPU / 31.625 GiB across all 23 while the four
 one-shot init containers overlap at bootstrap, with the ClickHouse hot tier paused and outside
 both (see [docker-resources.md](./docker-resources.md), which says how the figures were
 computed, and the Outcome addenda to [ADR-010](../adr/ADR-010-resource-budget.md)). It runs on
@@ -78,9 +78,9 @@ Scaling levers, in the order they would bite:
 
 | | v1 | today | Saving |
 |---|----|----|--------|
-| CPU (limits) | 35–40 | 15.20 | ~60% |
-| RAM (limits) | 45–50 GB | 27.188 GiB | ~40% |
-| Services | 18–20 | 17 (+4 one-shot) | ~10% |
+| CPU (limits) | 35–40 | 15.80 | ~55–60% |
+| RAM (limits) | 45–50 GB | 30.000 GiB | ~33–40% |
+| Services | 18–20 | 19 (+4 one-shot) | about the same |
 | Always-on Spark | 14 CPU / 20 GB | 0 (batch only) | 100% |
 
 Almost all of that saving is v1 → v2 and belongs to ADR-004; the v3 changes since are
@@ -88,11 +88,14 @@ close to a wash, Lakekeeper added 0.25 CPU / 256 MB and the lake tier's exporter
 0.1 CPU / 128 MB (retired with the v3 lake on 2026-11-26), swapping the three Kotlin feed handlers for three Rust capture
 containers gave back 0.75 CPU / 0.5 GiB, and deleting the v2 offload took its own exporter
 (0.1 CPU / 128 MB) with it
-([ADR-010](../adr/ADR-010-resource-budget.md) Outcome addenda).
+([ADR-010](../adr/ADR-010-resource-budget.md) Outcome addenda). Memory limits have since grown
+by more than that: Lakekeeper to 512M (the ADR-010 Outcome of 2026-11-29) and Trino to 7G (pull
+request #266, 2026-12-01), which is why the RAM
+saving is smaller than the CPU one.
 
-On the reserved-instance estimate above, roughly 60% less compute is roughly 60% less
-compute bill, call it **$500–700/month avoided at this scale**, and proportionally more
-at any larger one. The saving comes from deleting a distributed compute framework that a
+Compute scales with the declared limits, so roughly 55–60% less compute is a smaller compute
+bill by about that share on the estimate above; no dollar figure is claimed for it, because the
+v1 deployment was never priced. The saving comes from deleting a distributed compute framework that a
 stateless per-record transform never needed, which is a design decision rather than a
 procurement one.
 

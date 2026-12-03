@@ -486,9 +486,19 @@ B=${K2_BACKUP_DIR:-$HOME/k2-backup}
 RUN=$(python3 -c "import json, sys; print(json.load(open(sys.argv[1]))['restore_point']['run'])" "$B/STATUS.json")
 R=${K2_RELEASES:-$HOME/k2-releases}
 [ ! -e "$R" ] && tar -xf "$B/$RUN/releases.tar" -C "$(dirname "$R")" && ls "$(dirname "$R")/k2-releases/pointers"
-docker compose up -d --force-recreate --no-deps prometheus airflow-scheduler airflow-dag-processor spark-iceberg trino k2-api
+make start
+k2_up --force-recreate prometheus airflow-scheduler airflow-dag-processor spark-iceberg trino k2-api
 make release-verify
 ```
+
+`make start` starts what does not run, from the restored releases root, every image pinned to the
+restored release's manifest; it recreates nothing that runs. The six long-running services that mount
+the root (the line after it) still see the lost directory until they are recreated, so `k2_up`
+(the function in [operator guide, section 6](../operations/README.md#6-restart-or-recreate-one-service))
+recreates them on the same pinned images. Do not recreate them from the
+checkout's compose (`docker compose up --force-recreate ...`): its images are not the ones the release
+pins (`k2-airflow:3.3.2`, `k2-spark-iceberg:3.5.9_1.8.1`, and a `k2-api:local` it builds), so
+`make release-verify` would fail on every one.
 
 The tar's top directory is `k2-releases`; a `K2_RELEASES` of another name takes a rename after the
 extract.

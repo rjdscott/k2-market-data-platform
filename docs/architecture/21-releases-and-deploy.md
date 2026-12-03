@@ -26,10 +26,10 @@ tag's compose file and every image by digest. Services read their configuration 
 **pointer**, a symbolic link per service, and a deploy moves the pointers.
 
 ```mermaid
-flowchart LR
-  SET["document set<br/>contracts, expectations, compose"]
+flowchart TB
+  SET["document set<br/>contracts, expectations,<br/>compose, run code"]
   TAG["annotated tag v*"] -->|"git ls-tree, cat-file"| SET
-  SET --> CHK["k2gen checks<br/>docs, versions, access, sql"]
+  SET --> CHK["k2gen checks<br/>docs, versions, access, sql,<br/>connectors, refresh"]
   CHK -->|"no error finding"| EMIT["k2gen emitters<br/>pure: emit(model)"]
   EMIT --> REL[("sealed release<br/>tag-sha12, read-only")]
   IMG["images: registry by digest,<br/>local builds reproducible"] --> REL
@@ -39,7 +39,7 @@ flowchart LR
   VER -->|"no"| RB["rollback to R-1, exit 1"]
 ```
 
-*Reading guide.* Left to right is one change's path. The checks refuse before anything is made; the
+*Reading guide.* Top to bottom is one change's path. The checks refuse before anything is made; the
 release is made whole or not at all; only the pointers move at deploy, and verification decides
 whether the release stays.
 
@@ -60,7 +60,7 @@ No document holds a credential or a hash of one. Passwords and keys are generate
 
 ## The checks
 
-`k2gen check` runs four modules as pure functions of the set and, when given, the previous release's
+`k2gen check` runs six modules as pure functions of the set and, when given, the previous release's
 set. Each finding has a code (`<module>.<kebab-case>`) and a pointer into the document.
 
 | Check | Refuses, for example |
@@ -68,6 +68,8 @@ set. Each finding has a code (`<module>.<kebab-case>`) and a pointer into the do
 | `docs` | a document its schema rejects (`docs.schema-invalid`); an output port named twice; an incremental key without the partition column; a quality rule no dbt test expresses (`docs.quality-unsupported`) |
 | `versions` | a lifecycle move ADR-055 does not allow (`versions.transition-not-allowed`); a breaking change without a major version (`versions.major-bump-missing`), against the previous release |
 | `access` | a role with a policy and no expectation row; two roles for one principal on one product; a delay on a column that is not `timestamp(6) with time zone`; a role on a bronze table; a row scope on a column that is not an identity partition field |
+| `connectors` | a Kafka topic claimed twice (`connectors.topic-claimed-twice`) or not owned by the product's domain (`connectors.topic-not-owned`); a fetch URL whose host is not allowed (`connectors.url-host-not-allowed`); an unsupported pagination or authentication |
+| `refresh` | a refresh target that is not upstream of the product (`refresh.target-not-upstream`), that chains to another (`refresh.target-chains`), or is unscheduled |
 | `sql` | a product's own definer or materialized view; `env_var`; a read of another product outside its declared inputs; `incremental_predicates`; time travel in model SQL |
 
 `k2gen release` runs the same checks first and refuses on any error, so a release never depends on
@@ -82,13 +84,14 @@ or previous release, so one set compiles to one tree on any machine.
 
 | Emitter | Writes | Read by |
 |---|---|---|
-| `trino_etc` | `compiled/trino/etc/`: HTTPS only, the Web UI off, a read-only reader catalog without statistics and a writable `<domain>_build` per domain | Trino, at start |
+| `trino_etc` | `compiled/trino/etc/`: HTTPS only, the Web UI off, a read-only reader catalog without statistics and a writable `<domain>_build` per domain; `event-listener.properties` and `kafka-event-listener-client.properties`, the usage path of chapter 26 | Trino, at start |
 | `trino_rules` | `compiled/trino/rules.json`, `groups.txt`: default deny, exact names (chapter 22) | Trino, every 5 s |
 | `trino_identity` | `password-authenticator.properties`, pointing at the password file | Trino, at start |
 | `api` | `compiled/api/principals.json`, the principals k2-api may act as | k2-api, at every request |
 | `lake` | DDL per table, each reader view's SQL, retention, the storage plan, the backup set | deploy; `lake-init`; the dbt wrapper; `make backup` |
 | `pipeline` | one `pipeline.json` per product, the DAG list, the one-shot kinds | the DAG factory and the one-shot operator in Airflow |
 | `dbt` | one compiled dbt project of every dbt product, a selector per product | the dbt wrapper (ADR-062) |
+| `alerts` | `compiled/prometheus/product-alerts.yml`, three rules per scheduled product | Prometheus, through its pointer, reread on the SIGHUP deploy sends after the swap |
 | `catalog` | one catalog JSON per product and an index | k2-api's metadata routes and the catalog site (chapter 22) |
 
 ## The sealed release and its manifest
@@ -132,8 +135,8 @@ configuration together and a run never reads the checkout.
 ```mermaid
 flowchart TB
   subgraph ROOT["releases root on the host, created once, never recreated"]
-    R1[("v3.0.0-alpha.2-...<br/>R-1, kept")]
-    R2[("v3.0.0-alpha.3-...<br/>R, sealed")]
+    R1[("v3.0.0-beta.3-...<br/>R-1, kept")]
+    R2[("v3.0.0-beta.4-...<br/>R, sealed")]
     P["pointers/trino, airflow, spark, prometheus, k2-api"]
     LOG["deploy-log.jsonl, one record per step"]
   end
@@ -173,19 +176,20 @@ sequenceDiagram
   participant S as services
   participant Q as Trino
   D->>D: preflight: sealed, hashes, secrets named, lock, access suite on a throwaway lake
-  D->>D: images by digest; plan from k2gen needs; dump a database a migration touches
+  D->>D: images by digest, plan from k2gen needs, dump a database a migration touches
   D->>A: drain: pause the affected DAGs, wait for their running tasks (300 s)
   D->>S: one-shots: lake-init from the release's own script and policies
   D->>Q: DDL: compare every table, create Spark's missing ones
   D->>Q: views lose the columns the new contracts drop
-  D->>T: canary line; move every pointer to R
-  D->>S: remove what R puts behind a profile; recreate only what changed
+  D->>D: canary line in password.db, on the host
+  D->>T: move every pointer to R
+  D->>S: remove what R puts behind a profile, recreate only what changed
   Q-->>D: canary admitted: the new rules are loaded
-  D->>Q: late DDL; views gain the new columns; verify every part
-  D->>T: done; site: the catalog site and dbt docs of R
+  D->>Q: late DDL, views gain the new columns, verify every part
+  D->>T: done, then site: the catalog site and dbt docs of R
   D->>A: unpause what the drain paused
   alt any failure from the views step on
-    D->>T: the same steps toward R-1, images included; exit 1, or 3
+    D->>T: the same steps toward R-1, images included, then exit 1, or 3
   end
 ```
 

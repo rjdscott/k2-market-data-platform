@@ -103,10 +103,12 @@ instruments, not two spellings of one.
 
 - [ ] Update the instrument count in the file header, `tests/test_contracts.py` asserts it
 
-> **Bind-mount gotcha:** `instruments.yaml` is mounted file-by-file, which pins the inode.
-> Editors that write-then-rename produce a new inode and the container keeps reading the
-> old file. After editing, run
-> `docker compose up -d --force-recreate --no-deps capture-{exchange}` , 
+> **Bind-mount gotcha:** the captures mount `./config` as a directory, and a capture reads
+> `instruments.yaml` once, at start, so a running capture needs recreating after an edit; the
+> file-level mount (which pins the inode, so a write-then-rename editor leaves the old file
+> visible) is `spark-iceberg`'s. Recreate a capture through the release with
+> `k2_up --force-recreate capture-{exchange}`
+> ([operator guide, section 6](./README.md#6-restart-or-recreate-one-service));
 > `docker restart` will **not** pick up the change.
 
 ---
@@ -173,6 +175,7 @@ capture-{exchange}:
     retries: 3
     start_period: 60s
   restart: unless-stopped
+  logging: *k2-logging
   labels:
     com.k2.service: "capture"
     com.k2.exchange: "{exchange}"
@@ -259,8 +262,16 @@ throwaway server); the re-attach applies only while the `hot-gold` profile runs.
 
 ```bash
 make test-rust                                        # the replay test first
-docker compose up -d --build capture-binance capture-{exchange}   # binance owns the build
 ```
+
+Shipping a new capture to the live stack is not yet a written or tested procedure
+([operator guide, section 7](./README.md#7-roll-out-a-merged-change), the `services/capture-rust/`
+row). Two rules in `scripts/deploy.py` shape it: deploy never recreates a capture without
+`ALLOW_STATEFUL=capture-{exchange}`, and while `capture-binance` runs, `make release` pins the
+image it runs and builds no `k2-capture` from the tag, so a new service that names `k2-capture:v3`
+with no `build:` of its own is refused (`build_images`). Do not run `docker compose up -d --build`
+against the live checkout: it recreates `capture-binance` (a data gap for an unrelated venue)
+on an image no release pins. A throwaway stack is the place for the build loop.
 
 ### 2. Verify capture
 

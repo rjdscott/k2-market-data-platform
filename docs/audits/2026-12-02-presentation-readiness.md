@@ -233,3 +233,4 @@ Appended 2026-12-02, after the "Open after v3.0.0-beta.4" note above.
   carries no "Run-time facts unavailable" banner, and every product row shows its state, its newest tested publish
   and "tests passing". The row's second fix, `make site-install` for a daily refresh, is not run, so P-23 stays open
   for it.
+- Correction, 2026-12-03: the line "Resolved in #278 (`5e79b8ed`): P-06, P-28, P-57" was wrong for P-57. Row 063 of `docs/adr/README.md` and ADR-011's status line were corrected in the change that carries [2026-12-03-beta-polish.md](2026-12-03-beta-polish.md) (B-57).

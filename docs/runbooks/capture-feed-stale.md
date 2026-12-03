@@ -328,7 +328,7 @@ docker logs --tail 5 k2-capture-coinbase 2>&1 | sed 's/\x1b\[[0-9;]*m//g'
 **Recovery used**, at 18:17:59Z:
 
 ```bash
-docker compose up -d --force-recreate --no-deps capture-coinbase
+docker compose up -d --force-recreate --no-deps capture-coinbase   # as run then; today `k2_up --force-recreate capture-coinbase` (operator guide, section 6)
 ```
 
 The new container logged `connected` at 18:18:02Z, its gauges were fresh at the next

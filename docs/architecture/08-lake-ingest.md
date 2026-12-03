@@ -1,5 +1,9 @@
 # 08. Lake ingest (retired)
 
+> **You will learn** where the retired v3 lake ingest chapter is archived and what replaced it.
+> **Read this if** an older link or ADR sends you here.
+> **Before this** nothing.
+
 This chapter described the v3 lake ingest: one Spark job, started by Airflow every 5 minutes, read
 Redpanda by explicit offset range, appended every record verbatim to the lake's raw table with the
 consumed offsets committed in the same Iceberg snapshot, and derived bronze, silver and gold from

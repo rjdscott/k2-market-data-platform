@@ -1,6 +1,6 @@
 # Architecture: the book
 
-Numbered chapters, in reading order. Start at [00](00-start-here.md). Chapters 21 to 26 describe
+Numbered chapters, in reading order. Start at [00](00-start-here.md). Chapters 21 to 23, 25 and 26 describe
 what runs today, product by product; 00 says how the rest relate to it. Number 24 is held for the
 chapter the [plan to release](../plans/2026-11-26-unified-product-platform-to-release/001-widen-crypto.md)
 names, today beside the target.
@@ -20,8 +20,8 @@ names, today beside the target.
 | 10 | [ClickHouse gold](10-clickhouse-gold.md) | paused: dedup contract, candles on read, reload from the lake |
 | 11 | [Observability](11-observability.md) | metrics, rules as code with runbooks and promtool tests, chaos with timed recovery |
 | 12 | [Data strategy](12-data-strategy.md) | the v3 strategy, retired: why four layers; what ClickHouse keeps; retention vs disk |
-| 13 | [Schema design](13-schema-design.md) | every column, every layer, the wire contracts |
-| 14 | [Partitioning strategy](14-partitioning-strategy.md) | partitions, sort orders, file sizes, ClickHouse keys |
+| 13 | [Schema design](13-schema-design.md) | the retired lake layers' columns (record); the wire contracts (live) |
+| 14 | [Partitioning strategy](14-partitioning-strategy.md) | Redpanda partitions (live); the retired lake and paused ClickHouse layouts (record) |
 | 15 | [Capacity model](15-capacity-model.md) | predicted vs measured bytes/day, CPU, disk runway |
 | 16 | [Failure modes](16-failure-modes.md) | FMEA with detection, blast radius, recovery, proof |
 | 17 | [Scale-out path](17-scale-out-path.md) | HA, DR and cost on AWS at TB/PB, designed, not exercised |

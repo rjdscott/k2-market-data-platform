@@ -176,8 +176,9 @@ regulatory replay need; latency is measured and reported, never optimised for
 > `qty_precision`, `venue_status`) populated from the Kraken instrument bronze table for Kraken and
 > left NULL for Binance and Coinbase, which publish them over REST that K2 does not capture.
 > The trigger for the surrogate row fired retroactively: the Kraken `XBT`→`BTC` rename had
-> already happened, in the file, on 2026-08-26. `dim_asset` and exposure families are still
-> deferred on their original triggers. The reasoning is
+> already happened, in the file, on 2026-08-26. The asset dimension
+> landed with the security-master product in phase 004 (`security_master.asset`, one row per canonical asset
+> code with its kind); exposure families are still deferred on their original triggers. The reasoning is
 > [`docs/research/2026-08-29-scd2-security-master.md`](../research/2026-08-29-scd2-security-master.md);
 > the table below is left as written on 2026-08-27.
 

@@ -4,7 +4,7 @@
 > **Read this if** you read nothing else; everyone, first.
 > **Before this** nothing.
 
-**What runs.** The live release is `v3.0.0-beta.2`, the demo point of the
+**What runs.** The live release is `v3.0.0-beta.4`, the demo point of the
 [platform plan](../plans/2026-11-26-unified-product-platform/README.md) ([ADR-056](../adr/ADR-056-unified-data-product-platform.md)):
 15 data products in six domains, one Airflow DAG each. Since phase 004 (2026-11-29) live crypto data reaches the
 lake again as products: Kraken's trades land from Redpanda every five minutes, its listing from the venue's public
@@ -43,7 +43,7 @@ Three properties define it, and the rest of the book is their consequences:
    of every bronze batch before it publishes, dbt tests that roll a failed build back,
    `make product-verify` and `make parity-ohlcv` on the live products, and chaos scripts with
    measured recovery run today; the nightly per-layer audits retired with the ingest, and
-   `make lake-verify` prints a SKIP naming phase 004 ([11](11-observability.md), [16](16-failure-modes.md)).
+   `make lake-verify` prints a SKIP that points to `make product-verify` ([11](11-observability.md), [16](16-failure-modes.md)).
 3. **Every number has a provenance.** Anything quoted in these pages cites the benchmark
    file and the command that produced it ([benchmarks](../benchmarks/README.md)).
 
@@ -72,7 +72,7 @@ is [ADR-028](../adr/ADR-028-non-goals-and-honest-limits.md).
 |---|---|---|---|
 | Capture (Rust, one process per venue) | receiving, stamping, publishing | live | the venue only |
 | Redpanda | 48 h raw buffer, 7 d derived | live | the venue only |
-| Iceberg lake | 15 products: each connector's landing and bronze, dbt's silver and gold ([23](23-crypto-as-products.md)) | Kraken trades and candles every 5 min; listings, security master and governance hourly; file and API products daily or weekly | a Kafka product's bronze from its landing, every dbt output from its inputs (`make rebuild`); a landing from its source only |
+| Iceberg lake | 15 products: each connector's landing and bronze, dbt's silver and gold ([23](23-crypto-as-products.md)) | Kraken trades and candles every 5 min; listings and security master hourly; governance hourly (the access canary every 10 min); file and API products daily or weekly | a Kafka product's bronze from its landing, every dbt output from its inputs (`make rebuild`); a landing from its source only |
 | Trino and k2-api | SQL and REST over each output's tested snapshot ([22](22-access-and-identity.md)) | the newest tested build | n/a, they hold no data |
 | ClickHouse `gold` | paused ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)) | n/a | n/a while paused |
 | Notebooks (DuckDB) | archived in `legacy/v3-lake-ingest/notebooks/` | n/a | n/a |

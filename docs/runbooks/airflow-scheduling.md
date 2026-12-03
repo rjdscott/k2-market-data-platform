@@ -45,7 +45,11 @@ What the sections below act on, from
   whose status is not `active` starts paused.
 - **The task chain**, of which a product's entry is a subset in this order:
   `resolve >> fetch >> load >> audit >> publish >> build >> expire >> record`, and
-  `expire >> maintain >> record`. A seed-only product such as `calendars` has
+  `expire >> maintain >> record`. A Kafka product has no `fetch` and adds `compact` after `maintain`
+  (`resolve >> load >> audit >> publish >> build >> expire >> maintain >> compact >> record`:
+  `kraken_trades`, `query_usage`, `lineage_events`; `docker/airflow/dags/factory.py`). A product
+  whose pipeline names a refresh target adds `build >> refresh`, which starts the target's DAG only when the
+  build degraded on one of the named rules. A seed-only product such as `calendars` has
   `resolve >> build >> expire >> record` and `maintain`.
   - `resolve` reads the pointer once and hands `{release, releasePath}` on by XCom: every later
     task uses that release, so a deploy during a run leaves the run on its release.
@@ -61,7 +65,7 @@ What the sections below act on, from
   and Airflow's default is 0. `build` is set to 0 explicitly. The exits the code marks as never
   worth retrying (fetch 20; the connector's 2 and 3) fail with `AirflowFailException` even if
   retries are added.
-- **Where each task runs.** `load`, `audit`, `publish`, `expire` and `maintain` are `docker exec`
+- **Where each task runs.** `load`, `audit`, `publish`, `expire`, `maintain` and `compact` are `docker exec`
   into `k2-spark-iceberg`, running the pinned release's `platform/docker/lake/` scripts; `fetch`
   and `build` are one-shot containers the scheduler starts through the Docker socket, named
   `k2-<kind>-<dagId>-<try>` (on the live stack on 2026-11-27, `k2-fetch-currency_master-1` and
@@ -117,8 +121,11 @@ docker compose ps airflow-scheduler airflow-statsd
 docker compose ps -a airflow-scheduler
 docker logs --tail 100 k2-airflow-scheduler
 
-# 3. Bring back whichever one is down.
-docker compose up -d --no-deps airflow-scheduler airflow-statsd
+# 3. Bring back whichever one is down. `make start` starts what does not run on the good
+#    release's pinned images and recreates nothing that runs. Never `docker compose up` from
+#    the checkout here: its Airflow image (`k2-airflow:3.3.2`) is not the release's, so the
+#    scheduler would run an image no release names and `make release-verify` would fail.
+make start
 
 # 4. Confirm: heartbeats again (about 0.2 a second), and the scheduler job is alive.
 curl -s --get localhost:9090/api/v1/query \
@@ -140,7 +147,7 @@ old address. `AirflowSchedulerHeartbeatLost` fired within minutes (its absent-se
 kills nothing:
 
 ```bash
-docker compose up -d --force-recreate --no-deps airflow-statsd
+k2_up --force-recreate airflow-statsd     # section 6 of the operator guide: the release's compose, pinned images
 docker compose restart airflow-scheduler airflow-dag-processor airflow-api-server
 ```
 
@@ -216,7 +223,7 @@ is in the result line as `"transientLeft"`, the build's own exit unchanged, and 
 check still refuses it. On a release built before that fix, drop the one view the DRIFT line names,
 as the product's builder, between two runs, and let the next scheduled run build. The line names the
 warehouse; Trino writes through its build catalog, `<warehouse>_build`. With `trino_cli` of
-[tls-and-passwords.md](./tls-and-passwords.md), `NET=${K2_COMPOSE_PROJECT}_k2-net` and
+[tls-and-passwords.md](./tls-and-passwords.md), `NET=${K2_COMPOSE_PROJECT:-$(basename "$PWD")}_k2-net` and
 `K2_SECRETS=${K2_SECRETS:-$HOME/k2-secrets}`:
 
 ```bash
@@ -310,8 +317,9 @@ docker exec k2-airflow-scheduler airflow dags unpause <dag> -y
 docker exec k2-airflow-scheduler airflow dags trigger <dag>
 
 # 3. A stale mount (the pointer reads on the host and not in the container): recreate both
-#    holders of the root.
-docker compose up -d --force-recreate --no-deps airflow-scheduler airflow-dag-processor
+#    holders of the root, through the release (`k2_up`, [operator guide, section 6](../operations/README.md#6-restart-or-recreate-one-service): the checkout's compose
+#    would start an Airflow image no release pins).
+k2_up --force-recreate airflow-scheduler airflow-dag-processor
 ```
 
 No pointer, or a pointer at a release without run code: deploy a release that has it
@@ -357,7 +365,7 @@ docker ps --filter name=k2-fetch-ecb_fx_rates --filter name=k2-dbt-runner-ecb_fx
 
 # 3. The run record: one row per step, written as svc.runs, read here as svc.catalog through the
 #    reader catalog (its one exact table rule). trino_cli is the helper of tls-and-passwords.md,
-#    defined in this shell with NET=${K2_COMPOSE_PROJECT}_k2-net.
+#    defined in this shell with NET=${K2_COMPOSE_PROJECT:-$(basename "$PWD")}_k2-net.
 trino_cli svc.catalog "SELECT task, event, table_name, rows_written, release_id, recorded_at
   FROM governance.run_records.run_record WHERE run_id = 'ecb_fx_rates/<run_id>' ORDER BY recorded_at"
 ```
@@ -414,7 +422,7 @@ docker exec k2-airflow-scheduler airflow dags list-runs <dag_id> --state success
 docker exec k2-airflow-scheduler airflow tasks states-for-dag-run <dag_id> <run_id>
 
 # 2. Pool contention: a task waits queued while another holds the slot. `lake_spark` has one slot,
-#    so every product's load, audit, publish, expire and maintain queue behind one driver.
+#    so every product's load, audit, publish, expire, maintain and compact queue behind one driver.
 docker exec k2-airflow-scheduler airflow pools list
 ```
 

@@ -36,13 +36,19 @@ annotation every rule carries); the design is in
 
 ```mermaid
 flowchart LR
-  R["rule<br/>docker/prometheus/rules/*.yml"] --> P["Prometheus<br/>evaluates, holds for:"]
+  R1["static rules<br/>in the release"] --> P["Prometheus<br/>evaluates, holds for:"]
+  R2["per-product rules<br/>compiled in the release"] --> P
   P -->|"firing, again every 1 min"| A["Alertmanager :9093<br/>group · inhibit · silence"]
+  H["k2-hostmem timer<br/>every minute"] -->|"POST /api/v2/alerts<br/>HostMemory alerts"| A
   W[("K2_SECRETS/alertmanager/<br/>slack-webhook-url")] -.->|"read per notification"| A
   A -->|"one message per group"| S["Slack channel"]
 ```
 
-1. **Prometheus** evaluates each rule group at its interval (30 s or 1 min for the capture,
+1. **Prometheus** reads its rules from the deployed release, through the `prometheus` pointer: the
+   static files under `platform/docker/prometheus/rules/` and the per-product file `compiled/prometheus/product-alerts.yml`
+   (three rules for each scheduled product). Two alerts never pass through it:
+   `HostMemoryLow` and `HostMemoryPressure` are posted to Alertmanager by the host's `k2-hostmem` timer
+   ([docker-vm-oom-kill.md](./docker-vm-oom-kill.md)). Prometheus evaluates each rule group at its interval (30 s or 1 min for the capture,
    Airflow and disk groups; the global 15 s for the Alertmanager group). Past its `for:`
    the alert is firing, and Prometheus sends it to `alertmanager:9093` (the `alerting:` block of
    [`prometheus.yml`](../../docker/prometheus/prometheus.yml)), and again every minute while it
@@ -142,7 +148,8 @@ It checks, in order, and exits 1 on any `FAIL`, 0 on `PASS` or `SKIP`:
 1. `k2-alertmanager` is running.
 2. Prometheus lists it among its Alertmanagers (`/api/v1/alertmanagers`, retried for 30 s
    after a Prometheus start). An empty list after an edit of `prometheus.yml` is the file mount
-   (CLAUDE.md): `docker compose up -d --force-recreate --no-deps prometheus`.
+   (CLAUDE.md): `k2_up --force-recreate prometheus`
+   ([operator guide, section 6](../operations/README.md#6-restart-or-recreate-one-service)), when idle.
 3. The webhook file exists. If not: `SKIP`, nothing sent.
 4. It sends one `K2TestAlert` (severity `info`, component `alert-test`, a unique `test_id`,
    ending after a minute) and waits for Alertmanager's attempt: `PASS` when
@@ -152,7 +159,7 @@ What each state prints, as run on 2026-11-26:
 
 ```
 # live stack, on 2026-11-26 before Alertmanager was started (it runs live now)
-FAIL alertmanager: k2-alertmanager is not running (docker compose up -d --no-deps alertmanager)
+FAIL alertmanager: k2-alertmanager is not running (make start)
 
 # running, no webhook
 PASS prometheus to alertmanager: k2-prometheus sends to 1 Alertmanager
@@ -239,7 +246,7 @@ curl -s 127.0.0.1:9093/metrics | grep -E '^alertmanager_notifications(_failed)?_
 |---|---|---|
 | `SKIP ... webhook not installed`; log `open /run/k2-secrets/slack-webhook-url: no such file or directory`; `failed_total{...,reason="other"}` | no webhook file | section 1 |
 | log `unexpected status code 404`; `failed_total{...,reason="clientError"}` | the URL is wrong or revoked | section 1, with a new URL |
-| `{"activeAlertmanagers":[],...}` (what the *live* Prometheus printed on 2026-11-26, before its recreate) | Prometheus runs an older `prometheus.yml` | `docker compose up -d --force-recreate --no-deps prometheus` |
+| `{"activeAlertmanagers":[],...}` (what the *live* Prometheus printed on 2026-11-26, before its recreate) | Prometheus runs an older `prometheus.yml` | `k2_up --force-recreate prometheus` ([operator guide, section 6](../operations/README.md#6-restart-or-recreate-one-service)) |
 | the alert listed as `suppressed` | a silence or the disk inhibition | section 3, or expected |
 | `FAIL alertmanager: k2-alertmanager is not running` | Alertmanager is down | section 5 |
 
@@ -272,7 +279,7 @@ curl -sG localhost:9090/api/v1/query --data-urlencode 'query=max_over_time(ALERT
 ```bash
 docker compose ps alertmanager
 docker logs --tail 50 k2-alertmanager
-docker compose up -d --no-deps alertmanager          # not run by the step that wrote this: it starts the live service
+make start                                           # starts it on the release's pinned image, touching nothing that runs
 docker inspect -f '{{.State.Health.Status}}' k2-alertmanager    # healthy
 make alert-test
 ```

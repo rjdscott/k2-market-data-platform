@@ -2,7 +2,7 @@
 
 **Status:** Accepted, decided 2026-11-26 by the build's orchestrator under the owner's standing delegation,
 on the same footing as [ADR-061](ADR-061-readers-see-dbt-outputs-through-a-view-over-the-tested-tag.md);
-**flagged to the owner for confirmation**. The rules are compiled and tested from phase 001 step S12; they and
+**confirmed by the owner on 2026-12-03**. The rules are compiled and tested from phase 001 step S12; they and
 the `k2-catalog` network go live with step S22. Implemented: live from the first release deployed, `v3.0.0-alpha.3-rc.1`
 on 2026-11-27, and every release since; see Outcome (2026-12)
 **Date:** 2026-11-26

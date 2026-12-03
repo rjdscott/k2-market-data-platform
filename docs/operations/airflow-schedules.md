@@ -5,6 +5,6 @@ rebuild and the hourly dbt marts), with their crons, limits and runbooks. It was
 2026-11-26 with the v3 lake ingest pipeline those DAGs ran, and is kept unchanged at
 [`legacy/v3-lake-ingest/docs/operations/airflow-schedules.md`](../../legacy/v3-lake-ingest/docs/operations/airflow-schedules.md).
 What replaces the four is one DAG per product, generated from
-its contract and pinned to one release (15 on `v3.0.0-beta.2`), built in
+its contract and pinned to one release (15 on `v3.0.0-beta.4`), built in
 [phase 002](../plans/2026-11-26-unified-product-platform/002-run-spine-through-ecb-fx.md) of the
 unified platform plan ([ADR-056](../adr/ADR-056-unified-data-product-platform.md)).

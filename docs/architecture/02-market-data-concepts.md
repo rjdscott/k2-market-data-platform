@@ -49,7 +49,7 @@ Check the venue's own signal and repair at the smallest scope it allows.
 complete partial (ADR-027 wrote reconnect; the adapter resubscribes the symbol and takes the
 next partial as its snapshot); Coinbase gap drops every book and reconnects, because the gap cannot be
 attributed to one product; Kraken has no sequence, so it relies on the checksum below.
-Every gap is counted (`k2_capture_gaps_total`) and alerted. See [06](06-capture-venues.md).
+Every gap the checks see is counted (`k2_capture_gaps_total`) and alerted. With books paused ([ADR-050](../adr/ADR-050-order-book-capture-paused-during-platform-build.md)) the Binance and Kraken checks do not run today; Coinbase's `sequence_num` check still does, over its trade and heartbeat frames. See [06](06-capture-venues.md).
 
 ## Checksums
 
@@ -173,8 +173,8 @@ large). Top N at a fixed cadence (small, joinable; intra-second moves are not in
 
 **K2.** Top 20 at 1 Hz, sampled at the end of each second from the replayed book (book
 capture is paused). The retired raw archive kept every delta, so a deeper or faster product
-could be rebuilt without touching capture; the target keeps the property with a verbatim
-landing per product ([20](20-target-data-product-platform.md)). See [09](09-lake-layers.md), [ADR-027](../adr/ADR-027-book-snapshot-and-sequencing.md).
+could be rebuilt without touching capture; a Kafka product's landing keeps the property today, a verbatim
+record per frame ([23](23-crypto-as-products.md)). See [09](09-lake-layers.md), [ADR-027](../adr/ADR-027-book-snapshot-and-sequencing.md).
 
 ## Latency and what it means
 
@@ -200,7 +200,7 @@ before ingest, or a consumer bug.
 **K2.** Capture counts frames, records produced and records dropped; the retired lake's audits
 asserted offset continuity per partition, raw-to-bronze parity per venue, bronze-to-silver parity,
 one row per identifier in gold, and checksum pass rates, and every acknowledged hole was a row in
-its audit table, retired with it. See [08](08-lake-ingest.md#proof), [11](11-observability.md).
+its audit table, retired with it. See [08](../../legacy/v3-lake-ingest/docs/architecture/08-lake-ingest.md#proof), [11](11-observability.md).
 
 ## Key points
 

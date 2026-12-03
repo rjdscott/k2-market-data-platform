@@ -65,6 +65,8 @@ Changes to `3.0.0-beta.4`'s list:
   until Prometheus has scraped it and evaluated the rule.
 - Still unproven: a cold image cache, `make site-install`, the second-machine probe, and a fresh install on a host
   with no K2 state at all.
+- Still open: the MinIO root credential, declared compromised in SECURITY.md, is not yet rotated. MinIO publishes no
+  host port, so the owner's rotation (each Lakekeeper warehouse's stored copy included) is unblocked.
 
 ## [3.0.0-beta.4] - 2026-12-02
 
@@ -1027,6 +1029,26 @@ once its tests passed. Each engine holds its own storage key.
 - k2-api caches the key file by its inode, modification time and size, so a rewrite that keeps all
   three is not read until it restarts (`services/k2-api/k2api/keys.py`).
 
+## [3.0.0-alpha.3.2] - 2026-11-27
+
+Since `3.0.0-alpha.3.1` (`31e7ba4e`): one fix (#252).
+
+### Fixed
+
+- The MinIO mirror is pinned by digest alone, `<repo>@sha256:<digest>`, the form every other digest pin in the
+  stack and the release manifest's schema take. A reference with both a tag and a digest is not a form that
+  schema takes, so `make release` refused `v3.0.0-alpha.3.1` on the live host before any change.
+
+## [3.0.0-alpha.3.1] - 2026-11-27
+
+Since `3.0.0-alpha.3` (`a66c6ef1`): one fix (#251).
+
+### Fixed
+
+- `make release` refused `v3.0.0-alpha.3` on the live host: the mirror's pin was `<repo>:<tag>@sha256:<digest>`, and
+  the repository name was cut at the last colon before the digest was removed, so no recorded digest matched. The
+  digest comes off first. Nothing on the stack had changed.
+
 ## [3.0.0-alpha.3] - 2026-11-27
 
 Phase 001 of the unified product platform plan, "the release and rules spine": the platform runs only sealed releases compiled from documents, and Trino
@@ -1275,6 +1297,8 @@ v3 lake-first stack (tag `v3-phase-e`).
 [3.0.0-alpha.5.1]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.5...v3.0.0-alpha.5.1
 [3.0.0-alpha.5]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.4...v3.0.0-alpha.5
 [3.0.0-alpha.4]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.3...v3.0.0-alpha.4
+[3.0.0-alpha.3.2]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.3.1...v3.0.0-alpha.3.2
+[3.0.0-alpha.3.1]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.3...v3.0.0-alpha.3.1
 [3.0.0-alpha.3]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.2...v3.0.0-alpha.3
 [3.0.0-alpha.2]: https://github.com/rjdscott/k2-market-data-platform/compare/v3.0.0-alpha.1...v3.0.0-alpha.2
 [3.0.0-alpha.1]: https://github.com/rjdscott/k2-market-data-platform/releases/tag/v3.0.0-alpha.1

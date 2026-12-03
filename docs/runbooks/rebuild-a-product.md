@@ -230,10 +230,11 @@ still open (...); its runs fail in resolve until make rebuild PRODUCT=<product> 
 
 ## Known limits
 
-- **Not on rc.1.** The live release `v3.0.0-alpha.6-rc.1` (`8df5be3`) predates `--full-refresh`, so
+- **Not on a release that predates `--full-refresh`.** `v3.0.0-alpha.6-rc.1` (`8df5be3`) was one, so
   `make rebuild` refuses it before the lock (section 0; finding E2 of the phase 004 audit, resolved in
   `145a81a`). The refusal is proven by `tests/test_rebuild.py` against fakes; on a throwaway lake the
   check has only met this tree's dbt-runner image, which passes.
+  `145a81a` is an ancestor of `v3.0.0-beta.4` (`git merge-base --is-ancestor`, exit 0), the live release.
 - **Unmeasured at live size.** A Kafka product's restage reads the whole landing in one Spark batch
   ([ADR-063](../adr/ADR-063-kafka-product-landing-per-product-bronze-staged-by-offset.md): the landing
   is never expired, by the owner's decision of 2026-11-28, so it only grows). Its time and memory are

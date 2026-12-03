@@ -180,49 +180,60 @@ they went with the `k2` database.
 
 ### Redpanda Container Not Starting
 
-**Symptoms**: `docker compose ps` shows `k2-redpanda` in `Exited` or `Restarting` state.
+**Symptom**, `docker compose ps` shows `k2-redpanda` in `Exited` or `Restarting` state.
 
-**Diagnosis**:
+**Detection**, `make health` step (1) (`FAIL (not running: redpanda ...)`); `CaptureProduceErrors` follows
+once the captures' queues fill ([capture-down.md](./capture-down.md) section 2).
+
 ```bash
 docker compose logs redpanda --tail=50
 ```
+
+**Expected behaviour**, `restart: unless-stopped` brings it back after a crash; the captures keep
+their records in the librdkafka queue and produce again once it answers, and records past the queue
+are lost permanently (the feeds do not replay).
 
 **Common causes**:
 - Port 9092 or 19092 already in use: `lsof -i :9092`, stop the conflicting process
 - Volume corruption: inspect the `redpanda-data` named volume (`docker volume inspect k2-market-data-platform_redpanda-data`)
 - Insufficient disk: `df -h`, Redpanda needs at least 5GB free
 
-**Resolution**:
+**Recovery**:
 ```bash
-# Restart cleanly
-docker compose up -d redpanda
+# Start it again on the good release's pinned image
+make start
 ```
 
-*Not yet run, verify at the Phase C burn-in.* The failure has not been induced against
-the current stack.
+**Measured**, a broker stop and a broker pause are in [Measured MTTR](#measured-mttr) below; a
+container that will not start has not been induced against the current stack.
 
 ---
 
 ### Topics Missing After Restart
 
-**Symptoms**: `rpk topic list` shows no topics; capture containers log produce errors and
+**Symptom**, `rpk topic list` shows no topics; capture containers log produce errors and
 `k2_capture_produce_errors_total` climbs.
 
-**Cause**: Redpanda's data volume was wiped, so the topics are gone. `redpanda-init` is a
-`restart: "no"` one-shot: `docker compose up` starts it again and it is idempotent, but it
-does not re-run on its own while the stack is already up.
+**Detection**, `CaptureProduceErrors`.
 
-**Resolution**:
+**Expected behaviour**, nothing recreates a topic on its own: `redpanda-init` is a one-shot that
+ran at bring-up, so produces fail until it is run again.
+
+**Cause**: Redpanda's data volume was wiped, so the topics are gone. `redpanda-init` is a
+`restart: "no"` one-shot: it is idempotent, but it does not re-run on its own while the stack is already up.
+
+**Recovery**:
 ```bash
-# Force redpanda-init to re-run: it is idempotent by design
-docker compose up --force-recreate redpanda-init
+# Run redpanda-init once more: it is idempotent by design. --no-deps keeps compose from
+# touching the running redpanda, which the checkout's definition differs from.
+docker compose run --rm --no-deps redpanda-init
 ```
 
-It re-creates the nine v3 topics and re-registers the nine v3 Avro subjects, and exits 0
+It re-creates the eleven application topics (nine capture, two governance) and re-registers the nine v3 Avro subjects, and exits 0
 on a cluster that already has them. The `gold.q_*` Kafka-engine tables error on a missing
 topic, so run it before restarting ClickHouse.
 
-*Not yet run against the current stack, verify at the Phase C burn-in.*
+**Measured**, not yet induced against the current stack.
 
 ---
 
@@ -260,15 +271,20 @@ docker exec k2-clickhouse clickhouse-client --password "$CLICKHOUSE_PASSWORD" -q
 
 ### Disk Full
 
-**Symptoms**: producers fail with "disk full" or producer error codes; on the capture side
+**Symptom**, producers fail with "disk full" or producer error codes; on the capture side
 this surfaces as `k2_capture_produce_errors_total` and `CaptureProduceStalled`.
 
-**Diagnosis**:
+**Detection**, `CaptureProduceErrors` and `CaptureProduceStalled`; the Docker VM's own disk fills
+first as `DockerDiskUsageHigh` and `DockerDiskUsageCritical` ([docker-desktop-disk.md](./docker-desktop-disk.md) section 2).
+
+**Expected behaviour**, not induced: producers fail, and the captures queue and then lose records
+as in the broker-down case ([capture-down.md](./capture-down.md) section 2).
+
 ```bash
 docker exec k2-redpanda df -h /var/lib/redpanda/data
 ```
 
-**Resolution**:
+**Recovery**:
 1. Check retention settings, the v3 `raw.*` topics cap at 2 GiB per partition
    (`retention.bytes`) as well as 48 h, so they are bounded by design. Confirm with
    `rpk topic describe market.crypto.v3.raw.binance`.
@@ -277,7 +293,7 @@ docker exec k2-redpanda df -h /var/lib/redpanda/data
    resume of ClickHouse can read; it is the cheap lever only if that is acceptable.
 3. If persistent, expand the Docker volume or add disk.
 
-*Step 1 is read-only and verified; 2 and 3 are not yet run.* (The six v2 topics, 160
+**Measured**, not induced; step 1 is read-only and verified, 2 and 3 are not yet run. (The six v2 topics, 160
 partitions of retained trade JSON, were the first thing reclaimed, deleted 2026-08-27.)
 
 ---
@@ -287,12 +303,13 @@ partitions of retained trade JSON, were the first thing reclaimed, deleted 2026-
 Applies only while the compose profile `hot-gold` runs (ClickHouse is paused,
 [ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)); `ClickHouseGoldFeedStale` is removed with the pause.
 
-**Symptoms**: lag grows on `k2-gold-trades` / `k2-gold-book` while capture is delivering;
+**Symptom**, lag grows on `k2-gold-trades` / `k2-gold-book` while capture is delivering;
 `gold.trades` stops advancing. Detection is manual while the pause lasts: the lag check in
 "Consumer Lag Inspection" above shows it, and no alert fires (`ClickHouseGoldFeedStale`, which fired
 after 10 minutes of that, is removed with the pause).
 
-**Diagnosis**:
+**Detection**, manual while the pause lasts (above).
+
 ```bash
 docker exec -it k2-clickhouse clickhouse-client --password "$CLICKHOUSE_PASSWORD" --query \
   "SELECT table, num_messages_read, num_commits, last_poll_time, exceptions.text
@@ -309,13 +326,13 @@ docker exec -it k2-clickhouse clickhouse-client --password "$CLICKHOUSE_PASSWORD
 The first query was run on 2026-08-27 (two consumers per table, `exceptions.text: []`).
 The equivalent without ClickHouse auth is `rpk group describe <group>`.
 
-**Common resolution**:
+**Recovery**:
 ```bash
 docker exec -it k2-clickhouse clickhouse-client --password "$CLICKHOUSE_PASSWORD" --multiquery --query \
   "DETACH TABLE gold.q_trades; ATTACH TABLE gold.q_trades"
 ```
 
-*Not yet run.* `gold.q_book` is the other feed table; both are in
+**Measured**, not yet run. `gold.q_book` is the other feed table; both are in
 [`20-gold-kafka.sql`](../../docker/clickhouse/ddl/20-gold-kafka.sql).
 
 ---

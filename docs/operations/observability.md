@@ -97,11 +97,11 @@ other service: [dashboards.md](./dashboards.md).
 | K2 Airflow | `k2-airflow` | Airflow's statsd series: run duration and lateness per DAG, task failures and skips, scheduler heartbeat and DAG parse time. |
 | K2 Resources | `k2-resources` | Every running container against its compose limit: CPU and process memory in use against the 25 CPU / 48 GiB ceiling, a table of each container's use, limit and share of it (with file cache, working set and OOM kills columns), the top five consumers, and the share of time each was CPU-throttled. Limits come from the cgroups, not from the dashboard |
 
-![Redpanda topics](../images/redpanda-console-topics.jpg)
+![Redpanda Console, Topics page: the v3 topics, captured at v3.0.0-beta.3 (docs/images/dashboards/manifest.json)](../images/dashboards/03-redpanda-topics.png)
 
 ## Alert rules
 
-18 static alert rules across four files, 3 more for each scheduled product from a fifth (below), and no recording rules. **Prometheus loads rule files at start and on SIGHUP only**, after editing anything under `docker/prometheus/rules/`, `docker kill -s HUP k2-prometheus` (or a restart); the rules dir is a mount and the file changing is not enough. Found 2026-08-27 when a ClickHouse rule (since removed, ADR-057) could not fire because its group had never been loaded (`curl -s localhost:9090/api/v1/rules | grep -c <AlertName>` is the check). Every annotation carries the diagnostic commands and a
+18 static alert rules across four files, 3 more for each scheduled product from a fifth (below), and no recording rules. **Prometheus loads rule files at start and on SIGHUP only**, and it reads them from the deployed release (`/k2/releases/pointers/prometheus/platform/docker/prometheus/rules/` and `.../compiled/prometheus/`, `docker/prometheus/prometheus.yml`), not from the checkout. A change to a rule ships by tag, `make release` and `make deploy`, and deploy sends the SIGHUP; editing the checkout's file and sending `docker kill -s HUP k2-prometheus` changes nothing (`make check-alerts` checks the checkout's copy). Found 2026-08-27 when a ClickHouse rule (since removed, ADR-057) could not fire because its group had never been loaded (`curl -s localhost:9090/api/v1/rules | grep -c <AlertName>` is the check). Every annotation carries the diagnostic commands and a
 `runbook:` annotation — enforced by `scripts/check-docs.sh` gate (d2), added
 2026-09-03 after the 6 ClickHouse rules were found carrying none while gate (d),
 which only checks that the paths present resolve, passed them. The tables below are the index. The three `FeedHandler*` rules retired with

@@ -100,20 +100,29 @@ Coinbase. Each row carries a `native` (exactly the bytes on the wire, `BTCUSDT`,
 key). Nothing translates a symbol in code; a native the file does not list is a loud
 failure, not a guess.
 
-> **Bind-mount inode gotcha.** The file is mounted file-by-file, which pins its inode. Most
-> editors save by writing a temp file and renaming it, which produces a *new* inode, the
-> container keeps reading the old one. After editing:
+> **Bind-mount inode gotcha.** The captures mount `./config` as a directory, which sees files
+> changed inside it; `spark-iceberg` mounts `instruments.yaml` file-by-file, which pins its inode.
+> Most editors save by writing a temp file and renaming it, which produces a *new* inode, and a
+> file mount keeps reading the old one. A capture reads the registry once, at start, so after
+> editing it recreate the capture through the release, not with the checkout's compose
+> ([operator guide, section 6](../operations/README.md#6-restart-or-recreate-one-service) and
+> [section 7](../operations/README.md#7-roll-out-a-merged-change)):
 >
 > ```bash
-> docker compose up -d --force-recreate --no-deps capture-binance
+> k2_up --force-recreate capture-binance
 > ```
 >
-> `docker restart` will **not** pick up the change. This costs an hour the first time it
+> `docker restart` will **not** pick up a file mount. This costs an hour the first time it
 > bites you.
 
 ## Rust inner loop
 
-Rebuild one capture container after a code change:
+Rebuild one capture container after a code change. This is the loop for a scratch project or a
+stopped stack, **not for the live checkout**: it retags `k2-capture:v3` and runs a capture image
+no release pins, so the next `make release-verify` fails, and a recreate loses that venue's data
+while it is down. On the live stack a capture change ships as a tag, but deploy never recreates
+a running capture: it needs `ALLOW_STATEFUL=capture-<venue>`
+([operator guide, section 7](../operations/README.md#7-roll-out-a-merged-change)).
 
 ```bash
 docker compose up -d --build capture-binance

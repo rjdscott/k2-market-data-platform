@@ -13,16 +13,16 @@ the dominant segment is transit plus the venue's clock skew, and it is published
 | 2 | Frame → parsed records | < 1 ms, single-threaded, no allocation on the hot path | [`handle_frame`](../../services/capture-rust/README.md) |
 | 3 | Record → Redpanda acked | < 2 ms; queue is the only buffer | [`sink.rs`](../../services/capture-rust/src/sink.rs), settings below |
 | 4a | Redpanda → ClickHouse `gold.trades` visible, **paused** ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)) | ≤ 5 s while it runs | `kafka_flush_interval_ms = 5000` <!-- counts-ok: a setting in milliseconds --> in [`20-gold-kafka.sql`](../../docker/clickhouse/ddl/20-gold-kafka.sql) |
-| 4b | Redpanda → lake | `kraken_trades` lands Kraken's raw topic every five minutes: a record reaches the lake within one interval plus one run, which took about 113 s on average over the hour to 2026-12-02 (below); no bound is published for the other venues, which stop at Redpanda | the product's schedule and `timeoutMinutes` in its contract; before it, the v3 lake ingest and its 5-minute DAG, retired in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/) |
+| 4b | Redpanda → lake | `kraken_trades` lands Kraken's raw topic every five minutes: a record reaches the lake within one interval plus one run (the mean run duration is a live query, below, not a published figure); no bound is published for the other venues, which stop at Redpanda | the product's schedule and `timeoutMinutes` in its contract; before it, the v3 lake ingest and its 5-minute DAG, retired in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/) |
 | 5 | Lake → ClickHouse | none: the reload from the lake's gold retired with it | [pause-and-resume-a-serving-product.md](../runbooks/pause-and-resume-a-serving-product.md) |
 
 Two read paths followed these segments. **Live** (ClickHouse's views computed on read over `FINAL`,
 after segments 1 to 4a) is paused. **Research** over the v3 lake was retired, and the lake path
 returned as products ([phase 004](../plans/2026-11-26-unified-product-platform/004-kraken-trades-instruments-security-master.md),
-landed 2026-11-29), which set the segment 4b figure above. Mean run duration of `kraken_trades`:
+landed 2026-11-29), which set the segment 4b bound above. Mean run duration of `kraken_trades` over the last hour, in seconds, read live (no benchmark file publishes it):
 
 ```bash
-curl -sG localhost:9090/api/v1/query --data-urlencode 'query=sum(increase(airflow_dagrun_duration_success_sum{dag_id="kraken_trades"}[1h]))/sum(increase(airflow_dagrun_duration_success_count{dag_id="kraken_trades"}[1h]))' | jq -r '.data.result[0].value[1]'   # 112.6 on 2026-12-02
+curl -sG localhost:9090/api/v1/query --data-urlencode 'query=sum(increase(airflow_dagrun_duration_success_sum{dag_id="kraken_trades"}[1h]))/sum(increase(airflow_dagrun_duration_success_count{dag_id="kraken_trades"}[1h]))' | jq -r '.data.result[0].value[1]'
 ```
 
 ## Measured: segment 1, 2026-08-27

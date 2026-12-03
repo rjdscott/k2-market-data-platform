@@ -51,29 +51,29 @@ out of space, at which point every write in every container fails at once.
 pgrep -af 'qemu|Docker.raw'          # must print nothing before continuing
 
 # 2. Attach the image as a loop device with its partitions exposed.
-sudo losetup -fP --show ~/.docker/desktop/vms/0/data/Docker.raw
-# -> /dev/loop48
+L=$(sudo losetup -fP --show ~/.docker/desktop/vms/0/data/Docker.raw)
+echo "$L"   # -> /dev/loop48 on the maintainer's host; the first free device elsewhere
 
 # 3. Check the filesystem read-only first. Do not skip this; if it is dirty, stop
 #    and start Docker Desktop again to let the VM replay its journal.
-sudo fsck.ext4 -n /dev/loop48p1
+sudo fsck.ext4 -n "${L}p1"
 
 # 4. Mount and trim. This is the step that returns space to the host.
 sudo mkdir -p /mnt/dockervm
-sudo mount /dev/loop48p1 /mnt/dockervm
+sudo mount "${L}p1" /mnt/dockervm
 sudo fstrim -v /mnt/dockervm
 # -> /mnt/dockervm: 891.3 GiB trimmed
 
 # 5. Detach cleanly.
 sudo umount /mnt/dockervm
-sudo losetup -d /dev/loop48
+sudo losetup -d "$L"
 
 # 6. Verify the host got it back, then start Docker Desktop.
 du -sh ~/.docker/desktop/vms/0/data/Docker.raw
 ```
 
-Substitute the loop device that step 2 actually printed; it will not be `loop48` on your
-host. The trimmed figure exceeds the file size because `fstrim` reports the free extents it
+`$L` holds the loop device step 2 attached, so run steps 2 to 5 in one shell; it will not be
+`loop48` on your host. The trimmed figure exceeds the file size because `fstrim` reports the free extents it
 discarded across the filesystem, not the bytes reclaimed.
 
 **Measured**, 2026-08-28: `fsck.ext4 -n` reported the filesystem clean, `fstrim` discarded
