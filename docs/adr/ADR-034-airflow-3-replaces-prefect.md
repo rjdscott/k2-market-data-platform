@@ -264,7 +264,7 @@ holds. What landed differently from the text above and from the plan:
 and `prefect-worker` moved behind a compose `legacy` profile, which a plain
 `docker compose up -d` does not start, and their containers were removed: the rollback
 creates them again from that profile, with Prefect's state still in `prefect-db`
-([airflow-scheduling.md](../runbooks/airflow-scheduling.md#rollback-to-prefect)). So the
+([airflow-scheduling.md](../../legacy/prefect/README.md)). So the
 Prefect pair's 1.5 CPU / 1.5 GiB left the default sums at the cutover, not at the archive,
 and the archive changes none of them. Declared limits after it, with cAdvisor (0.10 CPU /
 128 MiB, merged after this ADR) included (`python3 scripts/check-budget.py`, 2026-11-25):
@@ -303,7 +303,7 @@ mount stale: both Airflow containers saw it empty, the DAGs were marked stale, a
 and every Airflow series but the task counters looked normal. A recreate of the scheduler
 and the dag-processor fixed it within a minute, with one run for the latest slot and no
 replay. `AirflowLakeIngestNotRunning` now covers it
-([airflow-scheduling.md §5](../runbooks/airflow-scheduling.md#5-lake_ingest-not-running-a-stale-dag-folder-or-a-forgotten-pause)),
+([airflow-scheduling.md §5](../../legacy/v3-lake-ingest/README.md)),
 and `airflow-scheduler` waits for `lake-ddl`, so the unpaused `lake_maintenance` cannot
 run before the tables exist on a fresh clone.
 

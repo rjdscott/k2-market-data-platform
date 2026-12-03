@@ -37,7 +37,7 @@ catalog site and the dbt docs on `127.0.0.1:${K2_API_PORT:-8095}`, each data req
 Trino as its caller. Lakekeeper has no authentication, so it is on network `k2-catalog` alone
 with no host port (ADR-059 part 7; `make catalog-fence` probes it); MinIO publishes no host port
 either, and each engine, Trino included, signs with its own MinIO key (`make engine-keys`
-writes the five pairs into `.env`). A fresh clone does not start
+writes the six pairs into `.env`). A fresh clone does not start
 with `docker compose up`: `docs/runbooks/first-cutover-to-releases.md` and
 `deploy-a-release.md` give the order.
 The v2 ClickHouse medallion is **gone**: the Kotlin handlers that fed it retired

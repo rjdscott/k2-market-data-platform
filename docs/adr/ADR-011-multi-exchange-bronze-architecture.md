@@ -1,6 +1,6 @@
 # ADR-011: Multi-Exchange Bronze Architecture
 
-**Status:** Accepted — **superseded by [ADR-024](ADR-024-unified-bronze-tables-in-the-lake.md) for the lake only**; still in force for ClickHouse until Phase E
+**Status:** Accepted, **superseded by [ADR-024](ADR-024-unified-bronze-tables-in-the-lake.md) for the lake only**; the ClickHouse tables it governed went with v2's `k2.*` database at the Phase E cutover, 2026-08-27
 **Date:** 2026-02-10
 **Context:** Platform v2 - Kraken Exchange Integration
 

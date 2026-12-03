@@ -676,7 +676,7 @@ Where: `legacy/v3-lake-ingest/contracts/market-analytics/candles/product.yaml`; 
 A selector is a named set of dbt nodes. A release's dbt project holds `compiled/dbt/selectors.yml`,
 which k2gen compiles from the documents: one selector per product, holding its seeds and models with
 their tests, so `dbt build --selector <product>`, run as that product's builder `dbt_<fence>`, builds
-and tests exactly what that builder may write. The dbt wrapper that runs it arrives in phase 002.
+and tests exactly what that builder may write. The dbt wrapper that runs it is [`docker/dbt-runner/k2_dbt.py`](../../docker/dbt-runner/k2_dbt.py).
 Until 2026-11-27 a generator wrote one per domain into the checkout as `dbt/selectors.yml`, and
 Airflow rendered one task group per selector in the retired `dbt_marts` DAG.
 Where: [`emit/dbt.py`](../../platform/k2gen/k2gen/emit/dbt.py); [`dbt/README.md`](../../dbt/README.md).
