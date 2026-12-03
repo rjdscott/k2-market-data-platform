@@ -104,7 +104,9 @@ hardened for production use. What is protected, and what is not, plainly:
   password. It was added on 2026-02-09 (`41566cb7`, `5cf98d83`) and removed from the tree on
   2026-08-26 (`1ff54d93`), but every clone still receives it with the history. The 2026-12-02
   audit found it. The history is not rewritten: both passwords are treated as compromised and
-  the owner is rotating them (rotation pending as of 2026-12-02).
+  the owner rotated both on 2026-12-03. Grafana's stored admin password was reset, and the old one
+  was verified refused (HTTP 401) while the new one logs in. ClickHouse is paused (ADR-057) and takes its
+  new password from `.env` when it next starts.
 - No TLS between services or on any port except Trino's (HTTPS only, ADR-060).
 - The compose files under `docs/research/2026-08-26-v3-spikes/` are dated research
   snapshots, outside the CI gate, and publish on every interface. Run one only on a trusted
