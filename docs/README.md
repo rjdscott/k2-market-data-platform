@@ -1,6 +1,6 @@
 # K2 Documentation
 
-Everything here describes the system as built. Where intent and reality diverge, the docs
+Reference docs describe the system as built; chapter 20, plans/ and research/ describe intent, and say so. Where intent and reality diverge, the docs
 say so, the divergence is usually the interesting part.
 
 ## Ten-minute review path
@@ -56,10 +56,9 @@ The system as built, for readers who want the detail rather than the argument.
 
 | Doc | What's in it |
 |---|---|
-| [architecture/](architecture/README.md) | The book: numbered chapters from purpose to scale-out, one per component, each with a practices table; 21 to 26 describe what runs as products |
+| [architecture/](architecture/README.md) | The book: numbered chapters from purpose to scale-out, one per component, each with a practices table; 21 to 23, 25 and 26 describe what runs as products (24 is reserved, not yet written) |
 | [architecture/20-target-data-product-platform.md](architecture/20-target-data-product-platform.md) | **The target**: the domain-agnostic data product platform K2 is being rebuilt into ([ADR-056](adr/ADR-056-unified-data-product-platform.md); plans [to the demo tag](plans/2026-11-26-unified-product-platform/README.md) and [to release](plans/2026-11-26-unified-product-platform-to-release/README.md)). Chapters 21 to 26 describe what runs today, product by product; chapters 04 to 19 describe the platform under them, and where one describes the v3 lake ingest retired in phase 000 (all of 08 and 09, most of 10 and 12 to 15) a dated note says it is the record of what ran |
 | [architecture/A1-technology-stack.md](architecture/A1-technology-stack.md) | Every component, its version, its job, and the ADR that chose it |
-| products/ | Gone since 2026-11-27, with `k2gen generate`: each release now carries its product catalog in `compiled/catalog/` (`contracts/schema/catalog-product.schema.json`), outside git. [architecture/18-data-mesh.md](architecture/18-data-mesh.md) explains the domains and contracts |
 | [architecture/19-lakehouse-and-domain-warehouses.md](architecture/19-lakehouse-and-domain-warehouses.md) | How a lakehouse table, the catalog and a warehouse work; the producer lake beside one mart warehouse per domain, and who may read or write each |
 | [adr/glossary.md](adr/glossary.md) | Every internal label and technical term the ADRs use, from the ingest's stage numbers to snapshots, selectors and the resource ceiling, each explained with a pointer to where it lives. Read an older ADR with it open |
 | [legacy/v3-lake-ingest/](../legacy/v3-lake-ingest/) | The retired lake ingest, its marts, labs and notebooks, archived in phase 000 ([ADR-056](adr/ADR-056-unified-data-product-platform.md)); its tables were dropped. The old [data catalog](../legacy/v3-lake-ingest/docs/operations/data-catalog.md), [Airflow schedules](../legacy/v3-lake-ingest/docs/operations/airflow-schedules.md), [data inspection](../legacy/v3-lake-ingest/docs/operations/data-inspection.md) and [lakehouse labs](../legacy/v3-lake-ingest/docs/development/lakehouse-labs.md) are there |
@@ -76,8 +75,8 @@ The system as built, for readers who want the detail rather than the argument.
 ## Migration journey
 
 [MIGRATION-JOURNEY.md](MIGRATION-JOURNEY.md), why v1 was replaced, what each phase
-shipped, the measured resource / latency / MTTR results, a scorecard of predictions
-against reality, and what is still unfinished.
+shipped from v1 to v2, the measured v2 resource / latency / MTTR results to 2026-08-27, a scorecard of predictions
+against reality, what was unfinished then, and a short map of the v3 rebuild.
 
 The v1 platform itself is archived at [`legacy/v1/`](../legacy/v1/README.md), including
 its 14 runbooks. They describe an architecture that no longer exists. Every archive is indexed in [`legacy/README.md`](../legacy/README.md).

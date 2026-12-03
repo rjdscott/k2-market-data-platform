@@ -130,7 +130,7 @@ docker exec k2-alertmanager amtool --alertmanager.url=http://localhost:9093 sile
   neither. Its run records carry each input's `lagMinutes`, which grows while the hold lasts.
 
 To see the open holds (as `svc.catalog`, `trino_cli` from [tls-and-passwords.md](./tls-and-passwords.md),
-`NET=${K2_COMPOSE_PROJECT}_k2-net`), not yet run:
+`NET=${K2_COMPOSE_PROJECT:-$(basename "$PWD")}_k2-net`), not yet run:
 
 ```bash
 trino_cli svc.catalog "SELECT product_id, kind, reason, held_by, held_at, released_at, released_by

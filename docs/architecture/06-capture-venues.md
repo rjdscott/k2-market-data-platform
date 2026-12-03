@@ -56,14 +56,14 @@ research subject.
 | On failure | drop that book; `Resubscribe`, the next partial is a complete top-20 | emit one last snapshot with `checksum_ok=false`, drop the book, unsubscribe + subscribe that symbol | drop every book; `Reconnect`, a gap cannot be attributed to one product |
 | Trade id | venue `t` | venue `trade_id` (WS v1 published none and the Kotlin tier synthesised one; WS v2's integer id is part of why the tier moved, [ADR-019](../adr/ADR-019-rust-capture-tier.md)) | venue `trade_id`; the subscribe-time snapshot carries history, excluded from the latency histogram |
 | `native` / `canonical` | `BTCUSDT` / `BTC/USDT` | `BTC/USD` / `BTC/USD` | `BTC-USD` / `BTC/USD` |
-| Connection lifetime | venue closes at 24 h; capture reconnects at 23 h (`reason="scheduled"`) | none published (`main.rs:123-130`: only Binance gets a max age) | none published (`main.rs:123-130`: only Binance gets a max age) |
+| Connection lifetime | venue closes at 24 h; capture reconnects at 23 h (`reason="scheduled"`) | none published (`BINANCE_MAX_CONNECTION_AGE` in `main.rs`: only Binance gets a max age) | none published (`BINANCE_MAX_CONNECTION_AGE` in `main.rs`: only Binance gets a max age) |
 | With `book_capture: false` ([ADR-050](../adr/ADR-050-order-book-capture-paused-during-platform-build.md), all three today) | `<sym>@trade` only | `instrument`, `trade`; heartbeats still arrive | `market_trades`, `heartbeats` |
 | Watched at 60 s with books off | `pong`: the Pong answering a client Ping sent every 15 s, books on or off | `heartbeat` | `heartbeats` |
 
 With books off the continuity column narrows. Binance's only sequence was `lastUpdateId`, and
-Kraken's only check the book checksum, so neither has a capture-side gap signal left; their
-trades are still checked in silver, where trade ids are sequential per symbol (`seq_gap`,
-`missing_before`). Coinbase keeps its rule unchanged: `sequence_num` is connection-wide, so a gap
+Kraken's only check the book checksum, so neither has a capture-side gap signal left, and no running silver restores one: Kraken's silver flags
+duplicates (`is_duplicate`) but not gaps, Binance has no silver, and the retired silver's `seq_gap` and
+`missing_before` return only if a product adds them. Coinbase keeps its rule unchanged: `sequence_num` is connection-wide, so a gap
 is now a lost trade or heartbeat frame, and the reconnect may still help, because the
 `market_trades` subscribe resends recent trades. That refill is not verified; the rollout checks
 it ([ADR-050](../adr/ADR-050-order-book-capture-paused-during-platform-build.md) section 1).
@@ -109,7 +109,7 @@ top-20, so the adapter keeps only the last frame's top-20 and its `lastUpdateId`
 (`binance.rs:47-56`), never applies a delta, and recovers from a regression with the next
 frame. That id means nothing across a connection boundary, so it is reset on reconnect
 rather than compared. Binance closes a connection at 24 h; `BINANCE_MAX_CONNECTION_AGE`
-pre-empts that at 23 h (`main.rs:124`), turning an involuntary disconnect into a scheduled
+pre-empts that at 23 h (`BINANCE_MAX_CONNECTION_AGE`), turning an involuntary disconnect into a scheduled
 one, and `k2_capture_reconnects_total{reason}` keeps the two distinguishable in a
 postmortem.
 
@@ -129,7 +129,7 @@ measured at 5,195,904 bytes / 43,974 levels for `BTC-USD`, which is what sized t
 local `BTreeMap` holds full depth, top-20 is a truncation at sample time, and
 `k2_capture_book_levels_total` is updated after every apply so memory is watched rather than
 assumed. That snapshot also replays trade history hours old by construction, so frames
-flagged `history` are excluded from the latency histogram (`main.rs:442`). A snapshot's
+flagged `history` are excluded from the latency histogram (the history filter in `main.rs`). A snapshot's
 `exchange_ts` is the latest per-level `event_time` in that book, the last instant the venue
 vouches for its state
 ([timestamps and clocks](02-market-data-concepts.md#timestamps-and-clocks)).
@@ -143,9 +143,9 @@ procedure is [operations/adding-new-exchanges.md](../operations/adding-new-excha
 |---|---|
 | Registry | venue and instruments in [`config/instruments.yaml`](../../config/instruments.yaml), `native` exactly as the venue spells it on the wire, `canonical` as `BASE/QUOTE` |
 | Code | an `Exchange` variant plus default URL in `src/config.rs`, and `src/exchanges/<venue>.rs` implementing `handle_frame`, `subscribe_messages`, `snapshot` and the venue's own continuity check, wired into `exchanges/mod.rs` |
-| Test | a fixture from `k2-capture record --exchange <venue>` and a `tests/replay_<venue>.rs` (Kraken's is `tests/replay.rs`) hashing two passes against a committed golden value |
+| Test | a synthetic session for the venue in `scripts/make-synthetic-fixtures.py` (and its entry in `tests/fixtures/SHA256SUMS`), replayed by `tests/replay_<venue>.rs` (Kraken's is `tests/replay.rs`) hashing two passes against a committed golden value; `make record-fixtures` writes real sessions to the git-ignored `tests/recorded/` for a local check only |
 | Topics | the three v3 topics and their Avro subjects in [`docker/redpanda/init.sh`](../../docker/redpanda/init.sh) |
-| Runtime | a `capture-<venue>` service in `docker-compose.yml` (0.25 CPU / 256M; Coinbase's full-depth book gets 512M, `docker-compose.yml:959-960`), and a scrape job with no `exchange` target label (`prometheus.yml:87`). Nothing else: the alerts select `up{job=~"capture-.*"}` and read `$labels.exchange`, and the dashboard's `$exchange` variable is `label_values(k2_capture_messages_total, exchange)`, so both pick the venue up from its first scrape |
+| Runtime | a `capture-<venue>` service in `docker-compose.yml` (0.25 CPU / 256M; Coinbase's full-depth book gets 512M, the `capture-coinbase` service), and a scrape job with no `exchange` target label (the `capture-*` jobs in `docker/prometheus/prometheus.yml`). Nothing else: the alerts select `up{job=~"capture-.*"}` and read `$labels.exchange`, and the dashboard's `$exchange` variable is `label_values(k2_capture_messages_total, exchange)`, so both pick the venue up from its first scrape |
 | Lake | **retired, 2026-11-26.** The v3 ingest's per-venue stage code (a table per stream in bronze, a decoder in silver, a book depth in gold, the lake DDL, the freshness metrics) is archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/) ([08-lake-ingest.md](08-lake-ingest.md)). Since phase 004 a venue reaches the lake as products: a Kafka product on its raw topic and a product for its listing, each with its own connector and landing, and a port on `canonical-trades` ([chapter 23](23-crypto-as-products.md), [onboard-a-kafka-product.md](../runbooks/onboard-a-kafka-product.md)). Kraken is the only one so far; nothing reads a new venue's topics until it has its products |
 
 Two traps, both hit for real. `config/instruments.yaml` is a file-level bind mount, so the
@@ -153,14 +153,14 @@ container pins the inode and a write-then-rename edit leaves it reading the old 
 `docker compose up -d --force-recreate --no-deps <service>` fixes it, `docker restart` does
 not. And the registry race: capture containers gate on `redpanda-init` with
 `service_completed_successfully`, then the sink warms one subject per record kind before the
-first WebSocket connect and fails the process if it cannot (`main.rs:304-310`); any registry
+first WebSocket connect and fails the process if it cannot (`Sink::warm_up`); any registry
 fetch that still happens on the frame path is capped at 5 s (`sink.rs:70`).
 
 ## What is measured
 
 Per venue series, all on `:8082/metrics` and prefixed `k2_capture_`: counters `gaps_total`,
 `checksum_failures_total` (Kraken only; no series is seeded for the other two,
-`main.rs:267-273`), `resyncs_total`, `reconnects_total{reason}`,
+`seeded()` in `main.rs`), `resyncs_total`, `reconnects_total{reason}`,
 `produce_errors_total{reason}`, `precision_loss_total`, `unknown_frames_total`; gauges
 `last_message_ts_seconds{stream}`, `book_depth{symbol}`, `book_levels_total`; histogram
 `exchange_to_recv_seconds`. Every series carries the venue's own `exchange` label, so
@@ -173,11 +173,11 @@ the scrape jobs set none ([11-observability.md](11-observability.md)). The 6.5 h
 | Practice | Where it is enforced |
 |---|---|
 | Continuity checked on every frame | `lastUpdateId` / CRC32 / `sequence_num` in each adapter; `CaptureSequenceGaps`, `CaptureChecksumFailure` alerts |
-| Failure is visible before it is repaired | Kraken marked snapshot emitted **before** the book is dropped (`kraken.rs:410-418`); consumers can filter `checksum_ok = false` |
+| Failure is visible before it is repaired | Kraken marked snapshot emitted **before** the book is dropped (the `checksum_ok = Some(false)` emission in `kraken.rs`); consumers can filter `checksum_ok = false` |
 | Resync is the venue's job, not ours | no book is rebuilt from guesses; a fresh venue snapshot is the only repair |
 | Venue example is a test | `decimal.rs` / `kraken.rs` tests against Kraken's published checksum example |
 | Sessions replay | synthetic sessions in each venue's wire format in `services/capture-rust/tests/fixtures/` (`scripts/make-synthetic-fixtures.py`), sha256-pinned, run by `cargo test --locked` in CI; real sessions recorded by `make record-fixtures` into a git-ignored directory, never committed |
-| Pre-empt known limits | Binance 23 h scheduled reconnect (`main.rs:124`); Coinbase snapshot size measured before the frame cap was set (`ws.rs:28`, `init.sh:128`) |
+| Pre-empt known limits | Binance 23 h scheduled reconnect (`BINANCE_MAX_CONNECTION_AGE`); Coinbase snapshot size measured before the frame cap was set (`ws.rs:28`, `RAW_MAX_MESSAGE_BYTES` in `init.sh`) |
 
 ## Trade-offs
 
@@ -191,7 +191,7 @@ connections is the upgrade path, not taken yet.
 Loss policy is chapter [05](05-capture.md#trade-offs): drop-on-full, counted, no spill and
 no dead-letter queue (a side topic for records that could not be delivered). Venue dialect
 adds one thing: a frame no adapter recognises is still archived verbatim to `raw` and
-counted in `k2_capture_unknown_frames_total` (`exchanges/mod.rs:229-235`), so a
+counted in `k2_capture_unknown_frames_total` (`count_unknown` in `exchanges/mod.rs`), so a
 normalisation bug stays [rebuildable](03-data-engineering-concepts.md#rebuildability). At 34
 instruments this has cost nothing; a second venue with a connection-wide sequence is the
 trigger to add a dead-letter topic.

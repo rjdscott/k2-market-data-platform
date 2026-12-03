@@ -1,4 +1,4 @@
-# Migration Journey: v1 to v2
+# Migration Journey: v1 to v2 to v3
 
 This is the honest version: what was predicted, what shipped, what was quietly abandoned, and what the numbers actually came out as. The as-built system is described in [architecture/README.md](architecture/README.md); the reasoning behind each move is in [decisions/](adr/).
 
@@ -125,18 +125,20 @@ Pattern in the misses: **every prediction that was wrong was wrong in the direct
 
 ---
 
-## What is left
+## What was left at the end of v2 (as of 2026-08)
 
-**Phase 7, hardening (in progress)**
+This section is the state when v2 shipped, kept as written in spirit and not the state today; the v3 section at the end says what became of each item.
+
+**Phase 7, hardening (in progress then)**
 - 24-hour resource burn-in: sampling loop ran, results never collected. Without it the latency figures stay caveated and the resource numbers stay limits-on-paper rather than observed steady state.
-- Alert fire test: 17 rules are loaded and none has been triggered on purpose.
+- Alert fire test: 17 rules were loaded and none had been triggered on purpose.
 - 5 operational runbooks and doc finalisation.
 
-**Phase 8, query API (not started)**
-No read interface exists beyond `clickhouse-client`, the HTTP interface on `:8123`, and Spark SQL over Iceberg. This is the largest honest gap: the "2–5 ms query latency" claim cannot be tested until something serves queries.
+**Phase 8, query API (not started then)**
+No read interface existed beyond `clickhouse-client`, the HTTP interface on `:8123`, and Spark SQL over Iceberg. This was the largest honest gap: the "2-5 ms query latency" claim could not be tested until something served queries.
 
 **Structural, unscheduled**
-Single broker, single ClickHouse node, single host, no replication. Iceberg on a bind mount rather than MinIO. Both are correct for a single-host demonstrator and both are the first thing to change if this ever needed to survive a disk.
+Single broker, single ClickHouse node, single host, no replication. Iceberg on a bind mount rather than MinIO. Both were correct for a single-host demonstrator and both were the first thing to change if this ever needed to survive a disk.
 
 ---
 
@@ -262,3 +264,17 @@ all of them in a day, for a fraction of the cost.
 
 Budget after the day: **14.60 CPU / 25.625 GiB across 15 long-running services**, bootstrap
 peak 16.10 CPU / 27.125 GiB across 19 (`docker compose config`, limits summed, 2026-08-27).
+
+---
+
+## v3: from a pipeline to a product platform (2026-08 onward)
+
+v3 replaced v2's shape rather than tuning it. This section is a map to where each part is recorded, and carries no measurements of its own: the numbers live in [docs/benchmarks/](benchmarks/README.md) and the [CHANGELOG](../CHANGELOG.md), per release.
+
+- **Capture and the lake.** The Kotlin feed handlers retired for a Rust capture tier ([ADR-019](adr/ADR-019-rust-capture-tier.md)); the Iceberg lake moved from a bind mount to MinIO, catalogued by Lakekeeper, which closes the "Iceberg on a bind mount" item above ([chapter 19](architecture/19-lakehouse-and-domain-warehouses.md)). The ClickHouse medallion of v2 is gone and its gold hot tier is paused ([ADR-057](adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)).
+- **Orchestration.** Airflow 3 replaced Prefect ([ADR-034](adr/ADR-034-airflow-3-replaces-prefect.md)); there is one DAG per product, generated from its contract.
+- **The read interface.** The v2 gap of "no read interface" is closed by Trino over the lake ([ADR-035](adr/ADR-035-trino-and-dbt-for-marts.md)) and `k2-api`, both services in `docker-compose.yml`; access is default-deny rules over password logins on TLS ([ADR-059](adr/ADR-059-access-rules-compiled-default-deny-over-two-catalogs-per-domain.md), [ADR-060](adr/ADR-060-trino-logins-by-password-over-tls-under-a-local-ca.md)).
+- **Products and releases.** A product is defined once in its contract and crosses one ingestion, storage, catalog and service layer ([ADR-056](adr/ADR-056-unified-data-product-platform.md), [chapter 20](architecture/20-target-data-product-platform.md)); the platform runs only sealed releases swapped in by pointer ([ADR-058](adr/ADR-058-deploy-sealed-releases-by-pointer-swap.md), [chapter 21](architecture/21-releases-and-deploy.md)). Live crypto data returns to the lake as products ([chapter 23](architecture/23-crypto-as-products.md)).
+- **Versions.** `3.0.0-alpha.1` (2026-11-26) is the first numbered version and `3.0.0-beta.1` (2026-12-01) the first beta; the live release is `v3.0.0-beta.4`. Each entry of the [CHANGELOG](../CHANGELOG.md) says what changed and what stays open.
+
+What v2 listed as unfinished and v3 has not closed: the stack is still one host with no replication ([chapter 17](architecture/17-scale-out-path.md)), and `3.0.0` is reserved for the release gate that ends the [plan to release](plans/2026-11-26-unified-product-platform-to-release/README.md).

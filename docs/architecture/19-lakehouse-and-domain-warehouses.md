@@ -4,9 +4,9 @@
 > **Read this if** you are new to Iceberg or Trino, you will query through Trino, or you will build a mart.
 > **Before this** chapter 09; chapter 18 helps.
 
-**Retired, 2026-11-26.** The structure this chapter describes still runs: MinIO, Lakekeeper with
+**Current structure; retired contents.** The structure this chapter describes runs today: MinIO, Lakekeeper with
 warehouse `k2` and one warehouse per domain, Trino's read-only `lake` catalog and a writable catalog
-per domain fenced by `rules.json`. What retired is what filled it: the v3 lake ingest and its
+per domain fenced by `rules.json`. What retired on 2026-11-26 is what filled it: the v3 lake ingest and its
 namespaces in `k2`, the dbt marts and their DAG, and the notebooks
 ([ADR-056](../adr/ADR-056-unified-data-product-platform.md); archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/)),
 dropped or archived after a backup. Since phase 004 (2026-11-29) of the
@@ -56,6 +56,7 @@ flowchart TB
   AF["Airflow: one DAG per product"]
   SP["Spark tasks, docker/lake/"]
   DBT["dbt, in a dbt-runner one-shot"]
+  FE["fetch one-shot on k2-egress"]
   TR["Trino, one node"]
   DK["DuckDB, in the tools image"]
   subgraph LK ["Lakekeeper, the catalog service: network k2-catalog only, no host port"]
@@ -63,12 +64,16 @@ flowchart TB
     WD["six domain warehouses, one per<br/>entry of contracts/domains.yaml"]
   end
   S3[("MinIO bucket k2-lake<br/>warehouse/k2/ and warehouse/&lt;domain&gt;/")]
+  LD[("MinIO bucket k2-landing<br/>files and API responses, by content hash")]
+  AF -.-> FE
+  FE -->|"spool volume: raw file, parsed rows"| SP
+  SP -->|"writes once, conditional PUT"| LD
   AF -.-> SP
   AF -.-> DBT
   SP -->|"writes"| WK
   DBT -->|"sends SQL"| TR
   TR -->|"reads, as catalog lake"| WK
-  TR -->|"writes, through catalog &lt;domain&gt;_build"| WD
+  TR -->|"reads through &lt;domain&gt;,<br/>writes through &lt;domain&gt;_build"| WD
   DK -.->|"reads, parity checks"| WK & WD
   WK & WD -.->|"point at files in"| S3
 ```
@@ -205,10 +210,11 @@ release, the deploy and the pointer swap are [chapter 21](21-releases-and-deploy
 
 Inside a domain catalog there is one schema per data product, for example the retired
 `market_analytics.delayed_candles.ohlcv_delayed_20m`. A product rebuild can then drop one
-schema without touching its siblings. The platform adds two schemas that are not products, in
-every domain catalog: `staging`, dbt's views over the lake tables the domain's marts read, and
-`dq`, where the domain's own writer records its dbt test results ([`dbt/`](../../dbt/)); the
-checks refuse a product named `dq` or another of the platform's names
+schema without touching its siblings. Until the cutover (2026-11-27) the platform added two schemas that were not products, in every
+domain catalog: `staging`, dbt's views over the lake tables the domain's marts read, and `dq`, where
+the domain's own writer recorded its dbt test results. Today a product's builder owns `<fence>__base`
+in the domain's build catalog and records its test results in `<fence>__base.dq_test_results`; no
+`staging` schema exists. The checks refuse a product named `dq` or another of the platform's names
 (`model.RESERVED_PRODUCT_NAMES`). A mart that joins two domains belongs
 to the domain that consumes it, and lives in that domain's warehouse; nobody writes into a
 producer's warehouse. The retired scorecard was one: it joined market-capture's audit table with
@@ -217,10 +223,10 @@ market-analytics' gold trades, and lived in `market_analytics`, which read both.
 Governance is a domain stored the same way, owned by the platform team
 ([ADR-046](../adr/ADR-046-governance-domain-and-quality-results.md)). Its quality results show
 how the fences shape a cross-domain product: every dbt invocation that runs a test writes the
-results into `dq.dbt_test_results` of its own catalog, as its own writer, through an
-`on-run-end` hook, failed tests included. The retired `governance.quality_results.dq_results` was
-a view over those tables and the lake's audit table, built by `dbt_governance` after every other
-domain in each run of the retired `dbt_marts` DAG. Nothing crosses a fence but a read, and a definer view lets any reader see
+results into `<fence>__base.dq_test_results` of its product's base schema, as that product's builder
+`dbt_<fence>`, through the `k2_results` `on-run-end` hook, failed tests included. The retired `governance.quality_results.dq_results` was
+a view over the per-domain `dq` tables and the lake's audit table, built by `dbt_governance` after every other
+domain in each run of the retired `dbt_marts` DAG. Today `governance.quality-results` unions every product's `dq_test_results` through the `k2_test_results` macro. Nothing crosses a fence but a read, and a definer view lets any reader see
 it through its owner.
 
 ## Who can do what
@@ -298,7 +304,7 @@ at minute 10, each domain as its own writer. A build was a `CREATE OR REPLACE`, 
 snapshot; once a day the same writer expired snapshots and removed orphan files older than 7 days.
 Seven days is the Iceberg connector's floor, and nobody may set the session properties that lower it
 (ADR-044; [the runbook, archived](../../legacy/v3-lake-ingest/docs/runbooks/dbt-marts.md)). The same daily step compacted each
-domain's `dq.dbt_test_results`, which grew by an append per tested node per run, before expiring it.
+domain's `dq.dbt_test_results` (before the cutover), which grew by an append per tested node per run, before expiring it.
 
 ## Views
 
@@ -352,19 +358,16 @@ table, or a scheduled table if one is ever declared.
    scratch table's snapshots at `0s`, and `rules.json` now denies them. That is acceptable for
    now: the lake is not exposed, and a mart is rebuilt from the lake. `make test-trino` asserts
    the gap, so a Trino release that closes it fails there first (ADR-044).
-3. **One set of storage keys.** Trino (as `K2_TRINO_S3_*`), Spark and DuckDB all hold the MinIO
-   root keys, and Lakekeeper is unauthenticated. Spark and DuckDB reach both directly, so Trino's
-   rules bind only Trino clients. Since 2026-11-27 Lakekeeper is on the network `k2-catalog`
-   alone, with no host port, so only the platform's own services reach it (ADR-059 part 7;
-   `make catalog-fence` probes it); the network is the fence, not a login. A MinIO key per identity, scoped to its own prefix, comes with the
-   entitlements phase, P5 ([ADR-031](../adr/ADR-031-governed-self-serve-platform.md), ADR-044).
-   Until 2026-11-26 MinIO's API and console also listened on every interface and Trino's
-   startup log printed the access key, so any machine on the local network holding that key
-   could rewrite the lake without going through Trino. Every port is on `127.0.0.1` now and
-   the log is silent ([SECURITY.md](../../SECURITY.md)); loopback keeps other machines out,
-   not other users of the host. The scoped keys, and the root rotation that must come with
-   them, came in phase 002 (2026-11-27): each engine holds its own key since
-   ([chapter 22](22-access-and-identity.md#storage-keys)).
+3. **One set of storage keys (resolved).** Until 2026-11-27 Trino, Spark and DuckDB all held the
+   MinIO root keys, so Spark and DuckDB, which reach storage directly, bypassed Trino's rules. Since
+   phase 002 each engine holds its own key, written by `make engine-keys`
+   ([ADR-054](../adr/ADR-054-a-storage-key-per-engine-with-catalog-signing-off.md),
+   [chapter 22](22-access-and-identity.md#storage-keys)). Lakekeeper is unauthenticated, and since
+   2026-11-27 it is on the network `k2-catalog` alone, with no host port, so only the platform's own
+   services reach it (ADR-059 part 7; `make catalog-fence` probes it): the network is the fence, not a
+   login. Until 2026-11-26 MinIO's API and console also listened on every interface and Trino's
+   startup log printed the access key. Every port is on `127.0.0.1` now and the log is silent
+   ([SECURITY.md](../../SECURITY.md)); loopback keeps other machines out, not other users of the host.
 
 ## On a cloud
 
@@ -382,53 +385,21 @@ environment.
 The step-by-step version, with every write on a throwaway Trino, was the
 [lakehouse labs](../../legacy/v3-lake-ingest/docs/development/lakehouse-labs.md), archived with the ingest.
 
-Read-only, against the running stack, on 2026-11-25; the two catalog listings re-run on
-2026-11-26, after the governance domain's rollout. Counts grew with every commit. Every command
-reads a namespace or table the retirement dropped, or ran in the layout before the cutover, and is
-the record of what it printed. Since 2026-11-27 the `docker exec k2-trino trino` lines no longer run
-as written: the CLI there asks plain HTTP on 8080, which is off, so a query logs in over HTTPS with
-a password, through the `trino_cli` helper of [the TLS runbook](../runbooks/tls-and-passwords.md). The
-catalog is asked from a throwaway container on its network, as
-[`scripts/backup-lake.sh`](../../scripts/backup-lake.sh) does; those three lines are written for the
-release shape and not yet run on it.
-
-<!-- VERIFY: run the net=, lk() and three lk lines below on the live stack after the cutover and paste what they print -->
+Read-only, against the running stack, on 2026-12-03, through k2-api's metadata routes on loopback,
+which read the release's catalog, need no key and send nothing to Trino:
 
 ```bash
-docker exec k2-trino trino --execute 'SHOW CATALOGS'
-#   "fx_reference" "governance" "lake" "market_analytics" "market_capture" "reference_data" "system"
-docker exec k2-trino trino --execute 'SHOW SCHEMAS FROM lake'
-#   "audit" "bronze" "gold" "information_schema" "raw" "silver" "system"
-docker exec k2-trino trino --execute 'SHOW SCHEMAS FROM market_analytics'
-#   "candles" "delayed_candles" "dq" "information_schema" "staging" "system" "venue_quality"
-#                                     one schema per mart product, dbt's staging views, the test results
-docker exec k2-trino trino --execute \
-  "SELECT max(close_time) <= current_timestamp - INTERVAL '20' MINUTE FROM market_analytics.delayed_candles.ohlcv_delayed_20m"
-#   "true"                                            the delay holds
-docker exec k2-trino trino --execute \
-  'SELECT (SELECT count(*) FROM lake.gold."ohlcv_1m$files"), (SELECT count(*) FROM lake.gold."ohlcv_1m$snapshots")'
-#   "19","196"                                        data files, snapshots
-docker exec k2-trino trino --execute 'SELECT file_path FROM lake.gold."ohlcv_1m$files" LIMIT 1'
-#   "s3://k2-lake/warehouse/k2/<uuid>/data/exchange=<exchange>/window_start_month=2026-11/<file>.parquet"
-docker exec k2-trino trino --execute \
-  "SELECT summary['engine-name'] FROM lake.raw.\"messages\$snapshots\" ORDER BY committed_at DESC LIMIT 1"
-#   "spark"
-docker exec k2-trino trino --execute \
-  "SELECT count(*) > 0 FROM lake.gold.ohlcv_1m FOR TIMESTAMP AS OF current_timestamp - INTERVAL '1' HOUR"  # retired table
-#   "true"                                            time travel
-net=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' k2-minio | grep -o '[^ ]*_k2-catalog')
-lk() { docker run --rm --network "$net" --cpus 0.5 --memory 128m \
-  --entrypoint curl ghcr.io/rjdscott/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2 -fsS "http://lakekeeper:8181/$1"; }
-lk 'management/v1/warehouse?project-id=00000000-0000-0000-0000-000000000000' \
-  | jq -r '.warehouses[] | [.name, ."storage-profile"."key-prefix"] | @tsv'
-#   k2  warehouse/k2, then one line per domain warehouse              the catalog's five (2026-11-26)
-p=$(lk 'catalog/v1/config?warehouse=k2' | jq -r .defaults.prefix)
-lk "catalog/v1/$p/namespaces/gold/tables/ohlcv_1m" | jq -r '."metadata-location"'   # retired table
-#   s3://k2-lake/warehouse/k2/<uuid>/metadata/00399-<uuid>.metadata.json   higher after each commit
+curl -s 127.0.0.1:8095/v1/release | jq -r .release
+#   v3.0.0-beta.4-2107329a4f0d
+curl -s 127.0.0.1:8095/v1/products | jq -r '.[] | [.id, .status] | @tsv' | head -3
+#   fx-reference.ecb-fx-rates	active
+#   fx-reference.fx-crosses	active
+#   governance.access-canary	active
 ```
 
-The read, the write and the view above were run for this chapter as `dbt_market_analytics` in
-`market_analytics.chapter_check`, then dropped; nothing of theirs remains.
+A query through Trino logs in over HTTPS with a password, through the `trino_cli` helper of
+[the TLS runbook](../runbooks/tls-and-passwords.md). The catalog is reached only from the network
+`k2-catalog`, as [`scripts/backup-lake.sh`](../../scripts/backup-lake.sh) does.
 
 ## Common mistakes and what you will see
 
@@ -482,9 +453,9 @@ tables since retired; the errors are the same for any table.
 | Time travel, snapshot expiry | reading an older snapshot; dropping snapshots past seven days, ten kept at least |
 | Producer lake | warehouse `k2`, written by Spark only; its `raw` to `gold` namespaces retired on 2026-11-26 |
 | Mart | a table for consumers, built from lake tables, in a domain warehouse |
-| Test results, `dq` | one row per dbt test per run, in each domain catalog's `dq.dbt_test_results`, written by its own writer |
+| Test results, `dq_test_results` | one row per dbt test per run, in each product's `<fence>__base.dq_test_results`, written by its builder; before the cutover, `dq.dbt_test_results` per domain |
 | Data domain, data product | a body of data one team owns; one owned unit in it, one schema per mart product |
-| Writer identity, `X-Trino-User` | `dbt_<domain>`, the only user whose SQL statements may change its catalog; the unchecked header naming a user |
+| Writer identity, `X-Trino-User` | `dbt_<fence>`, one per product, the only user whose SQL statements may change that product's base schema; before the cutover `dbt_<domain>` for a whole catalog; the unchecked header naming a user |
 | Fence | a boundary software enforces, not one people promise to respect |
 | Read-only connector | `iceberg.security=read_only` on catalog `lake`: no statement that would commit, and no table procedure |
 | File-based access control | Trino's rules in `rules.json`: lists of rules, first match wins |

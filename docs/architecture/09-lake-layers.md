@@ -1,5 +1,9 @@
 # 09. Lake layers (retired)
 
+> **You will learn** where the retired v3 lake layers chapter is archived and what replaced it.
+> **Read this if** an older link or ADR sends you here.
+> **Before this** nothing.
+
 This chapter described the four layers of the v3 lake: raw, every frame verbatim with its Kafka
 coordinates; bronze, one table per venue and message in the venue's own vocabulary; silver, typed
 and flagged per venue with every delivery kept; and gold, canonical and cross-venue, one row per

@@ -137,7 +137,8 @@ The test pyramid of this repository as it is:
 flowchart TB
   A["After a deploy, on the live stack<br/>make release-verify, make health"]
   B["At merge points and before a tag<br/>make spine-e2e: throwaway containers, nine stages"]
-  C["Per pull request, in CI<br/>validation runner, rules suite, access-verify,<br/>dbt trees, pytest, compose, docs"]
+  C["Per pull request, in CI<br/>validation runner, rules suite, access-verify,
+  dbt trees, pytest, compose, docs"]
   D["Per step, by the author<br/>the unit gates of what the step touches"]
   D --> C --> B --> A
 ```

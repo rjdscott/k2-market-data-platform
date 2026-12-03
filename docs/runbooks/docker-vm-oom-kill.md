@@ -118,9 +118,12 @@ docker info --format '{{.ServerVersion}}'
 comm -23 <(docker compose config --services | grep -v -x -E 'airflow-migrate|lakekeeper-migrate|lake-init|redpanda-init' | sort) \
          <(docker compose ps --services --status running | sort)
 
-# Start each one it lists, by name. As run on 2026-11-25 for Prometheus. `make up` is not
-# the tool here: it refuses on every host since the stack starts from a deployed release (ADR-058).
-docker compose up -d --no-deps prometheus
+# Start what it lists. `make start` starts each default service that does not run, on the good
+# release's pinned images, and recreates nothing that runs (`docker compose up -d --no-deps <service>`
+# from the checkout, as run for Prometheus on 2026-11-25, would start the checkout's image,
+# which `make release-verify` then fails on). `make up` refuses on every host since the stack
+# starts from a deployed release (ADR-058).
+make start
 ```
 
 ```bash
@@ -260,7 +263,7 @@ The reasoning behind the original sizing, and why it was wrong, is
   (`qemu-system-x86`); `systemctl --user status docker-desktop` showed `Result: oom-kill`.
   Recovered with `systemctl --user reset-failed docker-desktop; systemctl --user start
   docker-desktop` at 22:39:18. Every container restarted by itself except Prometheus, which
-  stayed `Exited (255)` and was started with `docker compose up -d --no-deps prometheus`. The
+  stayed `Exited (255)` and was started by name (`docker compose up -d --no-deps prometheus`, before `make start` existed). The
   interrupted run of the v3 lake ingest (since retired) was retried by Airflow and succeeded;
   `make health` PASS at 22:43:56 UTC. Capture was off 343 s (22:33:43 to 22:39:26); that market
   data is not recoverable. Minute 22:33: the hot tier and the v3 lake held different partial sets

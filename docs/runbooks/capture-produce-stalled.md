@@ -3,7 +3,7 @@
 Covers `CaptureProduceStalled`, capture is still reading the exchange but nothing is
 reaching the broker, so librdkafka's queue is filling with no counter moving yet. It
 does **not** cover the queue actually dropping records, that is
-[capture-down.md §2](./capture-down.md#2-produce-errors--records-built-broker-rejecting),
+[capture-down.md §2](./capture-down.md#2-produce-errors-records-built-broker-rejecting),
 which `CaptureProduceErrors` fires for once the queue is full.
 
 **Run every command from the repo root with `set -a && . ./.env && set +a` loaded.**
@@ -64,7 +64,7 @@ docker exec k2-redpanda rpk cluster health                              # ✅ ve
 
 # 2. Is the schema registry reachable? The capture image has no shell/curl, so use
 #    the one-shot curl sidecar on the compose network, same pattern as capture-down.md.
-docker run --rm --network k2-market-data-platform_k2-net \
+docker run --rm --network "${K2_COMPOSE_PROJECT:-$(basename "$PWD")}_k2-net" \
   curlimages/curl:8.11.1 -s http://redpanda:8081/subjects | \
   jq -r '.[] | select(startswith("market.crypto.v3"))'                  # ✅ verified pattern (v2)
 
@@ -94,24 +94,24 @@ permanent and unrecoverable, public WebSocket feeds do not replay
 
 ```bash
 # Broker down is the common cause: bring it back
-docker compose up -d redpanda                                           # ✅ verified pattern (v2)
+make start                                                              # starts it on the pinned image; recreates nothing that runs
 docker exec k2-redpanda rpk cluster health                              # confirm healthy
 
 # Capture needs no restart: the queue drains and production resumes on its own
 # once produce succeeds again.
-docker run --rm --network k2-market-data-platform_k2-net \
+docker run --rm --network "${K2_COMPOSE_PROJECT:-$(basename "$PWD")}_k2-net" \
   curlimages/curl:8.11.1 -s http://capture-kraken:8082/metrics | \
   grep -E '^k2_capture_records_(produced|delivered)_total'              # ✅ rates converge again
 
 # Verify nothing actually dropped while it was stalled
-docker run --rm --network k2-market-data-platform_k2-net \
+docker run --rm --network "${K2_COMPOSE_PROJECT:-$(basename "$PWD")}_k2-net" \
   curlimages/curl:8.11.1 -s http://capture-kraken:8082/metrics | \
   grep 'k2_capture_produce_errors_total{.*reason="queue_full"'
 ```
 
 If `produce_errors_total{reason="queue_full"}` did not increment, the recovery landed
 inside the clock above and nothing was lost, close it out. If it did increment, this
-became a [capture-down.md §2](./capture-down.md#2-produce-errors--records-built-broker-rejecting)
+became a [capture-down.md §2](./capture-down.md#2-produce-errors-records-built-broker-rejecting)
 incident partway through; record the loss window in the completeness audit before
 closing.
 

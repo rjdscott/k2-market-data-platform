@@ -38,11 +38,15 @@ is parsed, because receive-timestamp-before-parse, exact fixed-point arithmetic 
 replay determinism are properties of the frame path, and that path had to be rewritten to get
 them in any language ([ADR-019](../adr/ADR-019-rust-capture-tier.md)).**
 
-The consequence downstream: the raw topic is the system of record and the trades and book topics
+The consequence downstream: the raw topic carries every frame verbatim and the trades and book topics
 derive from it, so a normalisation bug is repaired by
-[reprocessing](03-data-engineering-concepts.md#rebuildability), not by losing the day. The same
-`handle_frame` runs in production and in the replay tests over synthetic fixtures; the `k2-replay`
-subcommand ADR-019 describes is not built.
+[reprocessing](03-data-engineering-concepts.md#rebuildability), not by losing the day. The topic is a
+48 h replay buffer, though, not the archive: the record is the lake landing, which exists for Kraken
+since phase 004 ([chapter 23](23-crypto-as-products.md)). Binance and Coinbase raw frames are kept
+nowhere else, so reprocessing them is possible only inside retention. The same `handle_frame` runs in
+production and in the replay tests over synthetic fixtures; ADR-019's replay ships as `k2-capture replay`
+(`src/replay.rs`, [ADR-029](../adr/ADR-029-research-production-parity-contract.md)): recorded frames through the same
+`handle_frame`, the clock taken from the recording.
 The cost: anything on the frame path is now Rust, and each venue is a hand-written adapter
 ([capture-venues.md](06-capture-venues.md)).
 
@@ -131,8 +135,9 @@ flowchart TB
 
 - **Stamp, then parse.** `recv_ts_ns` is taken before the parser sees the frame, the one property
   that cannot be added credibly later and the reason the tier was rewritten.
-- **Raw is the system of record.** Trades and book snapshots derive from a verbatim copy of every
-  frame, failed parses included, so a parser bug is a reprocessing job rather than a lost day.
+- **Raw is the verbatim source.** Trades and book snapshots derive from a verbatim copy of every
+  frame, failed parses included, so a parser bug is a reprocessing job rather than a lost day, within
+  the raw topic's retention (the lake keeps it for Kraken only).
 - **Loss is counted, never silent.** Drop-on-full plus a resync once the queue drains beats
   blocking the socket; `produce_errors_total` sees the hole, as the retired lake's parity audit did.
 - **Rust for determinism, not speed.** Transit over the public internet dominates the process ([latency](02-market-data-concepts.md#latency-and-what-it-means));

@@ -33,6 +33,11 @@ container, the pull request, the catalog page) apply here unchanged. Why the pat
 ## 1. Write the documents
 
 **When**, the topic exists, its domain lists it, and its envelope is a schema the registry serves.
+A product on a topic that is new gets that topic before its release is deployed: deploy creates no
+Kafka topic. Add it to `docker/redpanda/init.sh` (and to the domain's `topics` in
+`contracts/domains.yaml`), merge, then from the live checkout at the release's tag run
+`docker compose run --rm --no-deps redpanda-init` before `make deploy`
+([deploy-a-release.md](./deploy-a-release.md) section 9).
 
 **Expected behaviour**, the product's directory under `contracts/<domain>/<product>/` holds what a file
 product's does ([onboard-a-file-product.md](./onboard-a-file-product.md) section 1: the names follow
@@ -161,7 +166,7 @@ build finds its inputs tested: instruments, security master, trades, canonical t
 `kraken_trades`' build requires `venue_symbol` tested (else its build exits 4), and
 `security_master`'s requires `silver_listing`.
 
-**Recovery**, not yet run:
+**Recovery**, as run for rc.1 (see Measured):
 
 ```bash
 make deploy RELEASE=<release id> PLAN=1

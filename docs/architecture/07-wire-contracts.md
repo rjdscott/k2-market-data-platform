@@ -69,9 +69,15 @@ flowchart TB
     RAW[("market.crypto.v3.raw.&lt;venue&gt;<br/>RawMessage · 48 h · 8 MiB frames")]
     TRD[("market.crypto.v3.trades.&lt;venue&gt;<br/>Trade · 7 d")]
     BK[("market.crypto.v3.book.&lt;venue&gt;<br/>BookSnapshotL2 · 7 d")]
+    GOV[("k2.governance.query-usage, openlineage<br/>JSON · 48 h · 1 partition each")]
     REG["registry · BACKWARD_TRANSITIVE<br/>subject per topic"]
   end
-  CAP -->|"key = canonical symbol · 12 partitions"| RAW & TRD & BK
+  TRN["Trino<br/>event listener"] -->|"completed queries"| GOV
+  AFL["Airflow DAG runs"] -->|"OpenLineage, HTTP proxy"| GOV
+  GOV -->|"query-usage, lineage-events"| GC["governance connectors<br/>Spark, by offset range"]
+  CAP -->|"key = native symbol, none for control frames · 12 partitions"| RAW
+  CAP -->|"key = canonical symbol · 12 partitions"| TRD
+  CAP -.->|"paused, ADR-050"| BK
   CAP -.->|"schema id at start"| REG
   RAW -->|"raw.kraken only"| KT["kraken-trades connector<br/>Spark, by offset range"]
   TRD & BK -.-> CH["ClickHouse Kafka engines, paused"]
@@ -81,11 +87,14 @@ flowchart TB
 
 - **Created, not auto-created.** `redpanda-init` runs `rpk topic create` for the nine
   `market.crypto.v3.{raw,trades,book}.<venue>` topics at 12 partitions each, then applies retention
-  explicitly so a topic that already exists with the wrong value is corrected. 108 partitions on one broker;
+  explicitly so a topic that already exists with the wrong value is corrected. 108 partitions on one broker
+  for the market topics, plus the two governance topics at 1 partition each (110);
   partition counts are deterministic across clones.
-- **Keyed by canonical symbol**, `BASE/QUOTE` uppercase, the venue-independent name for an instrument
-  ([symbols and venues](02-market-data-concepts.md#symbols-and-venues)). One symbol's records stay ordered
-  within a partition, and three venues' BTC/USD land on the same key. Twelve partitions because at most 12
+- **Trades and books keyed by canonical symbol**, `BASE/QUOTE` uppercase, the venue-independent name for an
+  instrument ([symbols and venues](02-market-data-concepts.md#symbols-and-venues)). One symbol's records stay
+  ordered within a partition, and three venues' BTC/USD land on the same key. Raw frames are keyed on the
+  venue-native symbol (`BTCUSDT`, `BTC-USD`) and frames that belong to no instrument carry no key
+  (`OutRecord::key` in `record.rs`; [chapter 14](14-partitioning-strategy.md)). Twelve partitions because at most 12
   instruments per venue and the ClickHouse feeds ran 2 consumers.
 - **Retention is a per-partition budget.** `retention.ms` 48 h and `retention.bytes` 2 GiB per partition
   on `raw.*` (raised from 512 MiB on 2026-11-25, arithmetic in `init.sh`), 7 d on the derived topics.
@@ -117,7 +126,7 @@ and are compiled into the capture binary (`include_str!`), so the producer canno
 | Schema compatibility gated | registry level `BACKWARD_TRANSITIVE`; `init.sh` documents the `/compatibility` probe that rejects an incompatible record |
 | One wire format, tested | `tests/test_wire_format.py` decodes fixtures against the `.avsc` files; CI `python` job |
 | Producer-side durability | `enable.idempotence`, `acks=all` in `sink.rs`; drops are counted, never silent |
-| Retention budgeted, then measured | `init.sh`: 20 GB slice arithmetic plus the 2026-08-26 measurement; `15-capacity-model.md` scores it |
+| Retention budgeted, then measured | `init.sh`: 2 GiB per partition since 2026-11-25 (72 GiB ceiling), the 20 GB arithmetic it replaced, and the 2026-08-26 measurement; `15-capacity-model.md` scores it |
 | Broker health alerted from the producer side | `CaptureProduceErrors`; the consumer-side alerts (lake ingest lag, ClickHouse feed staleness) were removed with their consumers. Since phase 004 a Kafka product's reader is watched through its DAG: `ProductRunFailed_kraken_trades` and `ProductStale_kraken_trades`, compiled into each release ([11](11-observability.md)) |
 
 ## Trade-offs
@@ -137,6 +146,6 @@ and are compiled into the capture binary (`include_str!`), so the producer canno
 - Nine market topics, three records, one format, registry on the only path: a schema mistake fails the capture at
   boot (`warm_up` resolves every subject before the first frame); `redpanda-init` only warns.
 - `int64` at 1e-8 is the numeric contract; >8 decimal places is rejected and counted at capture.
-- The canonical-symbol key makes ordering a property, not a coincidence; it also makes partitions uneven.
+- The symbol key (canonical on trades and books, native on raw) makes ordering a property, not a coincidence; it also makes partitions uneven.
 - Redpanda is a 48 h / 7 d buffer, not the archive. The lake's raw table was the archive until the v3
   ingest retired; since phase 004, each Kafka product's landing is, for the topic it reads.

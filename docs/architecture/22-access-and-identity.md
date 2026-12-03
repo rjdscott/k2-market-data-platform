@@ -36,11 +36,13 @@ connector, and a **build catalog** `<domain>_build`, which only that domain's bu
 ```mermaid
 flowchart LR
   RC["domain<br/>reader catalog, read-only"]
-  R["reader p.* or svc.consumer<br/>group fence__role"] -->|"SELECT on the view,<br/>its policy as rules"| RC
+  R["reader p.* or a partner svc.*<br/>group fence__role"]
+  R -->|"SELECT on the view,<br/>its policy as rules"| RC
   B["builder dbt_fence"] -->|"owns fence__base;<br/>no GRANT_SELECT"| BC["domain_build<br/>build catalog"]
   P["publisher pub_fence"] -->|"owns the views"| BC
   P -->|"SELECT, GRANT_SELECT on its base<br/>and the base's $refs"| RC
   OP["svc.platform, operator"] -->|"maintenance, DDL,<br/>query history"| BC
+  RUN["svc.runs"] -->|"SELECT, INSERT on the<br/>run record, governance only"| BC
   RC & BC --> LK[("Lakekeeper<br/>network k2-catalog, no host port")]
   X["any name no rule lists"] -.-x|"refused at SELECT 1"| RC
 ```
@@ -61,15 +63,20 @@ contract; `grants.yaml` gives a principal a role on a product.
 | Reader, a member of `<fence>__<role>` | a person, or a consumer service | `SELECT` on the exact view names offering its role, with that role's policy |
 | `svc.platform` | the operator; a person operates through the `tools` container as it | `all` on every build catalog, deploy DDL, table maintenance, `system`, query history; nothing in a reader namespace |
 | `svc.runs`, `svc.catalog`, `svc.api` | the run-record writer (the dbt wrapper and the DAG's `record` task), the catalog site's reader, and k2-api's one Trino identity | `<table>$refs` of lake tables by exact name; `svc.runs` writes `governance.run_records.run_record`; `svc.catalog` reads it and the quality results by exact name; `svc.api` may impersonate declared `p.*` people and nobody else |
+| `svc.operator` | the operator's own login, the only writer of the holds | `INSERT` on `governance_build.run_records.holds` alone, from the host only; its password file is mounted into no container |
+| Partner, e.g. `svc.partner-dashboard` | another organisation's service logging in to Trino over SQL | reader roles only, once terms are recorded; its credential is never held by the platform |
 | Release canary `k2_release_<setSha256[:12]>` | one per release, not declared | may execute `SELECT 1` and reach nothing (chapter 21) |
 
-The release carries six products: `governance.access-canary`, whose three made-up readers
-(`p.canary-full`, `p.canary-delayed`, `p.canary-scoped`) hold one role each so every policy is exercised
-on the live stack; `reference-data.calendars` and `reference-data.currency-master`;
-`fx-reference.ecb-fx-rates`, whose one reader, `p.analyst-a`, holds `full_reader` on its gold table
-only, granted after the ECB's terms were read on 2026-11-27; `governance.quality-results`; and
-`market-analytics.hot-gold`, the paused ClickHouse serving product (ADR-057), which has no lake table
-and so no rule.
+The grants that exist today are read from `contracts/*/*/grants.yaml`:
+
+| Principal | Role | On |
+|---|---|---|
+| `p.canary-full`, `p.canary-delayed`, `p.canary-scoped` | `full_reader`, `delayed_reader`, `public_reader` | `governance.access-canary`, so every policy is exercised on the live stack |
+| `p.analyst-a` | `full_reader` | `fx-reference.ecb-fx-rates` gold table (granted after the ECB's terms were read on 2026-11-27), `fx-reference.fx-crosses` and `macro-economy.world-gdp` |
+
+Kraken-derived products hold no grant until the owner records the venue's terms. The paused
+`market-analytics.hot-gold` (ADR-057) has no lake table and so no rule. `GET /v1/products` on k2-api
+lists every product of the live release.
 
 ## Passwords over TLS, under a local CA
 

@@ -28,7 +28,7 @@ deployed at 11:47 UTC after `make soak-diff` printed `soak-diff: data path SAME`
 serving CHANGED`. `make demo` on the live stack printed `demo: PASS 4 of 4 moments in 314 s`.
 
 ```mermaid
-flowchart LR
+flowchart TB
   T["Trino<br/>Kafka event listener"]
   AF["Airflow provider<br/>and the dbt wrapper"]
   REC["record task<br/>posts the spool"]

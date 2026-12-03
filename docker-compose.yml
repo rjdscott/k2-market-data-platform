@@ -1,5 +1,5 @@
 # K2 Market Data Platform v3 - capture, the lake, Airflow, Trino and k2-api, run from sealed releases (ADR-058)
-# Version: the deployed release (v3.0.0-beta.2 at 2026-12-02); this file is the stack's shape, not its version
+# Version: the deployed release (v3.0.0-beta.4 at 2026-12-03); this file is the stack's shape, not its version
 # Last Updated: 2026-12-02
 # Target: 25 CPU / 48 GiB at the bootstrap peak (ADR-045; was 20 CPU / 36 GiB, ADR-034, and 16 CPU / 40 GB, ADR-010)
 #

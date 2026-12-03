@@ -24,7 +24,7 @@ up and scrapeable but whose feed has gone quiet, that is
 ## 1. Capture container down
 
 **Symptom**, no data from one exchange. Grafana's capture panels flatline for that
-venue; `hot.trades` stops receiving rows for it while the other two carry on.
+venue; Redpanda stops receiving that venue's records (and `gold.trades` its rows, while the paused `hot-gold` tier runs) while the other two carry on.
 
 **Detection**, `CaptureDown` from
 [`docker/prometheus/rules/capture-alerts.yml`](../../docker/prometheus/rules/capture-alerts.yml):
@@ -67,7 +67,7 @@ Read the exit code before restarting anything:
 
 | Exit | Meaning | Next step |
 |------|---------|-----------|
-| `0` | Clean SIGTERM shutdown, someone or something stopped it | `docker compose up -d capture-kraken` |
+| `0` | Clean SIGTERM shutdown, someone or something stopped it | `make start` (step 5) |
 | `137` | OOM-killed | Go to [capture-checksum-failure.md §2](./capture-checksum-failure.md#2-book-depth-degraded) for the Coinbase book memory bound, then raise the limit in `docker-compose.yml` |
 | `101` | Rust panic, the message is the last log line | Do not restart into a loop; the panic will repeat |
 | `1` | Startup failure, usually config, registry or broker | Step 4 |
@@ -80,12 +80,15 @@ curl -s localhost:8081/subjects | jq -r '.[] | select(startswith("market.crypto.
 #    9 subjects expected; an Avro encode cannot proceed without a schema id (ADR-020)
 docker exec k2-redpanda rpk topic list | grep 'market.crypto.v3'      # ✅ verified (v2)
 
-# 5. Bring it back
-docker compose up -d capture-kraken
+# 5. Bring it back. `make start` starts what does not run, on the good release's pinned images,
+#    and recreates nothing that runs. A bare `docker compose up -d capture-kraken` from the checkout
+#    also recreates its diverged dependencies (redpanda-init, redpanda) and cuts produce for all
+#    three venues; if you must use compose, name the service and add --no-deps.
+make start
 docker exec k2-capture-kraken /k2-capture healthcheck                 # exit 0 when serving
 
 # 6. Confirm records are flowing again
-docker run --rm --network k2-market-data-platform_k2-net \
+docker run --rm --network "${K2_COMPOSE_PROJECT:-$(basename "$PWD")}_k2-net" \
   curlimages/curl:8.11.1 -s http://capture-kraken:8082/metrics | \
   grep -E '^k2_capture_(records_produced|messages)_total'             # ✅ verified pattern (v2)
 
@@ -99,10 +102,12 @@ docker exec k2-redpanda rpk topic consume market.crypto.v3.trades.kraken \
 > (`curl -s 'localhost:9090/api/v1/query?query=k2_capture_records_produced_total'`).
 
 **Record the gap.** Before closing: note the outage window, so a later query over that
-period reads a documented hole rather than an unexplained one. The lake's audit table retired with the v3 lake ingest pipeline (archived in
-`legacy/v3-lake-ingest/`), and an operator's record of lost data returns with the "accept data
-loss" runbook in [phase 004](../plans/2026-11-26-unified-product-platform/004-kraken-trades-instruments-security-master.md);
-until then, write the venue, the window in UTC and the cause in the incident's issue.
+period reads a documented hole rather than an unexplained one. A capture outage is a hole in
+the venue's data that Redpanda never received, not an offset gap: no offset is missing from the
+topic, so it is not what [accept-data-loss.md](./accept-data-loss.md) records (`k2.kafka-gaps` is
+for records the broker deleted before a product read them), and `make product-verify
+PRODUCT=<product>` for `kraken-trades` passes across it. Write the venue, the window in UTC and
+the cause in the incident's issue, for each of the three venues.
 
 **Measured 2026-08-26**, `scripts/chaos/capture-kill.sh --exchange kraken --hold 150`
 SIGKILLed the container, held it down, and measured recovery as the time until it was
@@ -112,7 +117,7 @@ that came back and never reconnected to the venue):
 | | |
 |---|---|
 | time to `CaptureDown` firing | **119 s**, inside a deliberate 150 s hold, so this is the alert's own latency (`for: 2m` + one scrape), not a slow restart |
-| scrapeable after `docker compose up -d` | **3 s** |
+| scrapeable after the container was started again (`docker compose up -d`, 2026-08-26) | **3 s** |
 | fresh frames after that | **0 s**, the venue reconnect landed inside the same scrape interval |
 | `docker restart` count | 0 → 0, i.e. nothing crash-looped |
 

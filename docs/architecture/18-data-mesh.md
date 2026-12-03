@@ -12,7 +12,7 @@ joined on 2026-11-30. The [platform plan](../plans/2026-11-26-unified-product-pl
 products in the target's format ([chapter 20](20-target-data-product-platform.md)); phase 001 added the first two,
 `governance/access-canary`, synthetic rows that prove access control on every release, and the paused
 `market-analytics/hot-gold` ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)).
-`contracts/` holds 16 products today, and the live release `v3.0.0-beta.2` compiles the 15 that are not
+`contracts/` holds 16 products today, and the live release (`/v1/release` on k2-api, or `make release-status`) compiles the 15 that are not
 paused ([The products today](#the-products-today)).
 The comparison against the old DDL, `lake.sql`, retired with the ingest, and so did the nightly audit
 of a live table against its contract. Until 2026-11-27 a generator wrote files from the contracts that
@@ -58,11 +58,11 @@ products and 26 contracts in the old format (a `product.yaml` descriptor), one f
 
 ### The products today
 
-The 15 products `v3.0.0-beta.2` compiles, product to product from each `product.odps.yaml`'s input
+The 15 products the live release compiles, product to product from each `product.odps.yaml`'s input
 ports; a dashed arrow is an input the contract does not require (`required: false`), and what its
 absence does is the port's `whenAbsent` ([chapter 23](23-crypto-as-products.md#state-complete-partial-degraded)). `quality-results` reads every product's test results as platform
 plumbing, not through a port, and `access-canary`, `query-usage` and `lineage-events` take no input
-from another product. `market-analytics/hot-gold` is paused and not compiled.
+from another product. `market-analytics/hot-gold` is paused: it has a catalog document but no pipeline and no DAG.
 
 ```mermaid
 flowchart TB
@@ -183,7 +183,7 @@ backup, is the plan's stated exception for a lab whose data is disposable.
 
 ## What `k2gen` checks, and what a release holds
 
-`k2gen check` runs four modules over a tag's document set, `docs`, `versions`, `access` and `sql`,
+`k2gen check` runs six modules over a tag's document set, `docs`, `versions`, `access`, `sql`, `connectors` and `refresh`,
 each finding a code such as `docs.retention-below-floor`; `k2gen release` runs the same checks
 first, refuses on any error, then compiles the set into a sealed, read-only release: Trino's etc and
 rules, the lake DDL, the storage plan with one mart warehouse per domain, the dbt project, the

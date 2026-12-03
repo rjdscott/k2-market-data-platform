@@ -37,7 +37,7 @@ reach.
 
 ## Read this first: the state of this host
 
-**Release `v3.0.0-beta.2` is live, with one Airflow DAG per product** of the deployed release
+**Release `v3.0.0-beta.4` is live, with one Airflow DAG per product** of the deployed release
 (`compiled/airflow/dags.json`, 15 products on 2026-12-02), under the unified platform plan
 ([ADR-056](../adr/ADR-056-unified-data-product-platform.md)). `kraken-trades` lands Kraken's raw
 topic in the lake every five minutes, `kraken-instruments` fetches the venue's listing, and the
@@ -75,18 +75,12 @@ check-env: FAIL .env.example: GRAFANA_PASSWORD is unset, empty or still the .env
 ```
 
 Do **not** edit the pair in `.env` to get past it: each Lakekeeper warehouse keeps its own
-stored copy of the credential, and the lake stops writing. Until the replacement lands, start or
-recreate services by name:
-
-```bash
-docker compose up -d --no-deps <service> [<service> ...]                   # start, or apply a changed definition
-docker compose up -d --force-recreate --no-deps <service> [<service> ...]  # also re-read a bind mount or a config read at start
-```
-
-`--no-deps` stops compose from also starting or recreating the services this one depends on.
+stored copy of the credential, and the lake stops writing. Until the replacement lands, start a stopped service with `make start`
+and recreate a running one through the release (`k2_up`, section 6 step 2), never with the
+checkout's compose, whose images are not the ones the release pins.
 **This ends** when the owner rotates the MinIO root credential. The first half of the
 replacement is in this release: each engine signs with its own MinIO key (`make engine-keys`
-writes the five pairs; [SECURITY.md](../../SECURITY.md)), so the root pair is held only by
+writes the six pairs; [SECURITY.md](../../SECURITY.md)), so the root pair is held only by
 MinIO, `lake-init`, `make drop` and each warehouse's stored credential. Once the root is
 rotated, `python3 scripts/check-env.py` prints `check-env: PASS`. Do not try to escape it with a fresh clone on this host: section 1 says why.
 
@@ -135,9 +129,7 @@ Check first; this must print nothing:
 docker ps -a --filter name=k2- --format '{{.Names}}'
 ```
 
-On the reference host it printed 23 names (18 running, 5 exited one-shots) on 2026-11-26, with
-`k2-clickhouse` removed by the pause; once the retirement removes `k2-lake-metrics` and the
-`k2-lake-ddl` one-shot, 21 (17 running), by subtraction, not yet read. If it prints
+On the reference host it printed 23 names on 2026-12-03 (19 running, 4 exited one-shots). If it prints
 anything, the host already has a stack: use section 2, from the directory that stack was
 started in.
 
@@ -149,7 +141,7 @@ ClickHouse running; `python3 scripts/check-budget.py`, [setup.md](../development
 and on Docker Desktop the host must have more RAM than the VM's memory setting plus everything
 else it runs ([sizing](../runbooks/docker-vm-oom-kill.md#2-size-the-vm-so-the-host-keeps-enough-memory)).
 `docker info --format '{{.MemTotal}} {{.NCPU}}'` prints what the engine offers, in bytes and
-CPUs; the reference host prints `53149335552 28` (49.5 GiB).
+CPUs; the reference host prints `42051203072 28` (39.2 GiB, 2026-12-03).
 
 Clone, fill `.env`, bring the stack up and deploy a release in the order the one bring-up
 sequence gives: [fresh-install.md](../runbooks/fresh-install.md). It is proven as documented: it ran as
@@ -316,8 +308,8 @@ Line by line (`scripts/health.sh`):
 | `(1) health` | Every running container of this compose project reports `healthy`, or has no healthcheck (`spark-iceberg`). Waits up to 5 min (`K2_HEALTH_WAIT`) | `FAIL (no containers in project '<name>')`: you are not in the live checkout (a git worktree is another compose project), or the stack is down. `FAIL (still unhealthy after 5 min)` lists the containers: read that one's `docker logs --tail 100 k2-<service>` | capture: [capture-down.md](../runbooks/capture-down.md); `redpanda`: [redpanda.md](../runbooks/redpanda.md); `clickhouse` (only while `hot-gold` runs): [failure-recovery.md](../runbooks/failure-recovery.md) section 2; `minio`: [failure-recovery.md](../runbooks/failure-recovery.md) section 5; `airflow-*`: [airflow-scheduling.md](../runbooks/airflow-scheduling.md) section 1; `lakekeeper`, `trino`: the container's log, and [`docker/trino/README.md`](../../docker/trino/README.md) for Trino |
 | `(1) long-running services` | Every service `docker-compose.yml` defines without `restart: "no"` has a running container. The health line above cannot see an **exited** container, so this is the line that fails when, for example, Prometheus stayed `Exited (255)` after the 2026-11-25 VM restart | `FAIL (not running: <services>; ...)`: start them. `FAIL (could not read the services ...)`: `docker compose config` failed, so nothing is known | `make start`, then section 2 |
 | `(2) clickhouse gold.trades` | Nothing: a SKIP while the hot tier is paused (ADR-057) | | [pause-and-resume-a-serving-product.md](../runbooks/pause-and-resume-a-serving-product.md) |
-| `(2) <venue>` | Two things per venue, both failing: the capture's own healthcheck (every stream within the staleness bound its watchdog and `CaptureFeedStale` share), and the records Redpanda acknowledged from it in the last 2 minutes (`k2_capture_records_delivered_total`, from Prometheus) | `FAIL (capture-<venue> is not running ...)`; `FAIL (capture-<venue> healthcheck: ...)`: a stream is past its bound; `FAIL (Prometheus did not answer ...)` or `FAIL (Prometheus has no k2_capture_records_delivered_total ...)`: delivery is unchecked; `FAIL (0 records delivered to Redpanda in 2 min while the feed is live ...)` | [capture-down.md](../runbooks/capture-down.md); [capture-feed-stale.md](../runbooks/capture-feed-stale.md); Prometheus down: `docker compose up -d --no-deps prometheus` (safe at any time, section 6); [capture-produce-stalled.md](../runbooks/capture-produce-stalled.md) |
-| `(3) lake` | Every scheduled product of the live release is fresh: no `ProductStale_<dag>` alert firing, read from Prometheus's rules (`localhost:9090/api/v1/rules`). The alerts are the authority, so the line judges nothing again ([observability.md](./observability.md)) | `FAIL (no successful run within three schedule intervals, ProductStale firing: <products>; ...)`: those products' DAGs are paused, held, failing or not scheduled. `FAIL (the ProductStale rule of <product> does not evaluate ...)`, `FAIL (Prometheus holds no ProductStale rule ...)` or `FAIL (Prometheus did not answer its rules ...)`: freshness is unchecked | [airflow-scheduling.md](../runbooks/airflow-scheduling.md); the rules: `http://localhost:9090/rules`; Prometheus down: `docker compose up -d --no-deps prometheus` |
+| `(2) <venue>` | Two things per venue, both failing: the capture's own healthcheck (every stream within the staleness bound its watchdog and `CaptureFeedStale` share), and the records Redpanda acknowledged from it in the last 2 minutes (`k2_capture_records_delivered_total`, from Prometheus) | `FAIL (capture-<venue> is not running ...)`; `FAIL (capture-<venue> healthcheck: ...)`: a stream is past its bound; `FAIL (Prometheus did not answer ...)` or `FAIL (Prometheus has no k2_capture_records_delivered_total ...)`: delivery is unchecked; `FAIL (0 records delivered to Redpanda in 2 min while the feed is live ...)` | [capture-down.md](../runbooks/capture-down.md); [capture-feed-stale.md](../runbooks/capture-feed-stale.md); Prometheus down: `make start` (safe at any time, section 2); [capture-produce-stalled.md](../runbooks/capture-produce-stalled.md) |
+| `(3) lake` | Every scheduled product of the live release is fresh: no `ProductStale_<dag>` alert firing, read from Prometheus's rules (`localhost:9090/api/v1/rules`). The alerts are the authority, so the line judges nothing again ([observability.md](./observability.md)) | `FAIL (no successful run within three schedule intervals, ProductStale firing: <products>; ...)`: those products' DAGs are paused, held, failing or not scheduled. `FAIL (the ProductStale rule of <product> does not evaluate ...)`, `FAIL (Prometheus holds no ProductStale rule ...)` or `FAIL (Prometheus did not answer its rules ...)`: freshness is unchecked | [airflow-scheduling.md](../runbooks/airflow-scheduling.md); the rules: `http://localhost:9090/rules`; Prometheus down: `make start` |
 | `(4) <venue> book_capture` | Each capture's `k2_capture_book_capture` (what it read at start, from its `/metrics`) against `book_capture` in the host's `config/instruments.yaml` ([ADR-050](../adr/ADR-050-order-book-capture-paused-during-platform-build.md)) | `FAIL (... capture-<venue> was not recreated ...)`: the file changed and the process did not; the line names the recreate. `FAIL (... exports no k2_capture_book_capture ...)`: an image older than the switch. `WARN (no metrics ...)`: the capture is down or starting | [Pause or resume one venue's order book](#pause-or-resume-one-venues-order-book), below |
 | `(5) backup` | On a host where `make backup-install` ran, the age of the last successful `make backup`; elsewhere a SKIP | `FAIL` past 26 hours, `WARN` when the last run failed | [section 10](#10-back-up-the-lake) |
 
@@ -483,10 +475,14 @@ landing recorded, so a stop shorter than that window loses nothing the lake had 
 
 ## 6. Restart or recreate one service
 
-`docker compose restart <service>` restarts the process in the same container. `docker compose
-up -d --no-deps <service>` creates a new container if the service's definition changed, and
-`--force-recreate` creates one regardless, which is what re-reads a bind-mounted file (see the
-rule below). `-t <seconds>` gives the old container that long to stop cleanly.
+`docker compose restart <service>` restarts the process in the same container. Recreating one
+makes a new container: if the service's definition changed, or with `--force-recreate` regardless,
+which is what re-reads a bind-mounted file (see the rule below). `-t <seconds>` gives the old
+container that long to stop cleanly. Recreate through the good release (`k2_up`, step 2 below),
+not with `docker compose up` from the checkout: the checkout's compose names images the release
+does not pin, and `--no-deps` is what stops compose from also recreating the services this one
+depends on (a capture depends on `redpanda`, whose checkout definition differs from the running
+container's).
 
 ### Which services need idle
 
@@ -599,11 +595,30 @@ printed `stack_idle: kraken_trades run scheduled__2026-12-02T04:05:00+00:00 has 
 or running` and `stack_idle: 2 Spark driver or Python process(es) in k2-spark-iceberg` while the
 five-minute products ran, and returned 0 at 15:08:11 AEDT between them.
 
+Step 2 recreates through the good release, not the checkout's compose. The checkout's compose names
+images the release does not pin (`k2-airflow:3.3.2`, `k2-spark-iceberg:3.5.9_1.8.1`, and a
+`k2-api:local` that it builds), so `docker compose up` from the checkout would run them and
+`make release-verify` would then fail on the image digests. `k2_up` is the pin override
+`make lake-init` uses (`mk/run.mk`): the release's own compose file, each named service's image set to
+the manifest's, nothing built or pulled. Paste it with the two functions above. `redpanda-init` is
+not for it: that one-shot reads the checkout's `docker/redpanda/` and runs with
+`docker compose run --rm --no-deps redpanda-init` from the checkout at the release's tag
+([deploy-a-release.md](../runbooks/deploy-a-release.md#9-a-release-adds-a-kafka-topic)).
+
 ```bash
+k2_up() {   # k2_up [--force-recreate] <service> ...: start or recreate on the good release's pinned images
+  local rel pin f=""; [ "$1" = --force-recreate ] && { f=$1; shift; }
+  rel=$(readlink -f "${K2_RELEASES:-$HOME/k2-releases}/pointers/trino") && [ -f "$rel/manifest.json" ] || { echo "k2_up: no good release" >&2; return 1; }
+  pin=$(mktemp) && python3 -c 'import json, sys; m = json.load(open(sys.argv[1]))["images"]; bad = [s for s in sys.argv[2:] if s not in m]; sys.exit("k2_up: not in the manifest: %s" % bad) if bad else print(json.dumps({"services": {s: {"image": m[s]} for s in sys.argv[2:]}}))' "$rel/manifest.json" "$@" > "$pin" \
+    && docker compose ${K2_COMPOSE_PROJECT:+-p "$K2_COMPOSE_PROJECT"} --project-directory "$PWD" -f "$rel/compose/docker-compose.yml" -f "$pin" \
+         up -d --no-deps --no-build --pull never $f "$@"
+  local rc=$?; rm -f "$pin"; return $rc
+}
+
 # 2. Recreate (or start) the service. Chain it to the wait so a timeout stops it:
-wait_idle && docker compose up -d --no-deps <service>                      # definition changed
-wait_idle && docker compose up -d --force-recreate --no-deps <service>     # re-read mounts or config
-#    with -t 60 for clickhouse and -t 30 for redpanda, as run on 2026-11-25
+wait_idle && k2_up <service>                      # a stopped service: `make start` does the same for the default set
+wait_idle && k2_up --force-recreate <service>     # re-read mounts or config
+#    with -t 60 for clickhouse and -t 30 for redpanda, as run on 2026-11-25 (add the flag to the `up` line)
 
 # 3. Verify, up to 5 minutes: healthy, or running for spark-iceberg, which has no
 #    healthcheck. Exit 1 at the limit.
@@ -618,6 +633,11 @@ wait_up() {
 }
 wait_up <service> && make health
 ```
+
+`k2_up`'s file lookups and its compose rendering were checked on 2026-12-03 with `docker compose config`
+against `v3.0.0-beta.4-2107329a4f0d` (the pinned `k2-airflow:9a7107688adb` and `k2-api:bf5803aa227d`
+came out for `airflow-scheduler` and `k2-api`); the `up` itself is the line `make lake-init` runs,
+and `k2_up` as a function has not been run against the live stack. <!-- VERIFY: k2_up on the live stack -->
 
 **If step 3 fails**, read why: `docker logs --tail 100 k2-<service>` and
 `docker compose ps -a <service>`. Then roll back: put the previous version of what changed back
@@ -663,7 +683,9 @@ another still holds the old inode reads the **old** file ([docker/README.md](../
 sees at once.
 
 **First rollout of the image that has the switch** (pull request 1 of ADR-050, every venue
-`true`), in this order:
+`true`), in this order. It was run before releases pinned images (ADR-058); today deploy never
+recreates a running capture, a new capture image is its own operation (section 7, the
+`services/capture-rust/` row), and this order is kept for the checks around each recreate:
 
 ```bash
 # 1. After the merge: the new registry into the SAME inode, then the pull, then the inode check.
@@ -674,7 +696,8 @@ git fetch origin && git show origin/main:config/instruments.yaml > config/instru
 
 # 2. Retired with the v3 lake: nothing reads the Spark container's copy any more.
 
-# 3. Keep the running image for the rollback, then build. No bare `docker compose up -d`
+# 3. Keep the running image for the rollback, then build (as run then, before releases pinned
+#    images; no release names k2-capture:v3). No bare `docker compose up -d`
 #    until step 4 is done: it would recreate all three captures at once.
 docker tag k2-capture:v3 k2-capture:pre-adr050
 make build-capture
@@ -687,7 +710,9 @@ open, which is why never two at once:
 ```bash
 # 4. One venue.
 v=binance
-docker compose up -d --force-recreate --no-deps capture-$v
+k2_up --force-recreate capture-$v
+#    k2_up recreates on the release's pinned image, which a switch change needs. The first rollout
+#    ran `docker compose up -d --force-recreate --no-deps capture-$v` here, on the image step 3 built.
 sleep 10; docker logs k2-capture-$v 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -m1 -E 'book_capture=|missing field'
 #    book_capture=true, or: "missing field `book_capture`" means the container read the old file.
 #    Then at once: docker tag k2-capture:pre-adr050 k2-capture:v3 and recreate it again (rollback).
@@ -727,8 +752,9 @@ make health                                            # step (4): PASS for all 
 The rules query above was run read-only on 2026-11-26, after the rollout: both queries end with
 the `unless` clause. The gap gate's query and the `pong` age were run read-only the same day.
 
-**Rollback**, per venue, any time: `docker tag k2-capture:pre-adr050 k2-capture:v3`, then
-`docker compose up -d --force-recreate --no-deps capture-<venue>`, one venue at a time. The old
+**Rollback**, per venue, as it stood for that rollout: `docker tag k2-capture:pre-adr050 k2-capture:v3`,
+then `docker compose up -d --force-recreate --no-deps capture-<venue>`, one venue at a time (`k2_up`
+recreates on the release's pinned image, so it would not take the retag). The old
 binary ignores `book_capture` and subscribes to books whatever the file says; the two book
 alerts still watch it, because only a gauge reading 0 silences them; `make health` step (4)
 FAILs for it ("exports no k2_capture_book_capture") for as long as the rollback lasts. The
@@ -760,14 +786,15 @@ editors save by writing a new file and renaming it over the old one, which gives
   `docker/airflow/statsd-mapping.yml`) keeps the old inode: the container goes on reading the
   old file until it is **recreated**. `docker restart` and `docker compose restart` do not fix
   it.
-- **A directory mount** (`docker/lake`, `docker/airflow/dags`, `dbt`,
-  `docker/prometheus/rules`, `docker/grafana/*`, `config/` in the captures) sees files changed
+- **A directory mount** (`docker/lake` in the Spark container, `dbt` in two Airflow ones,
+  `docker/grafana/*`, `config/` in the captures; the DAGs and the Prometheus rules are not
+  mounts from the checkout, they are read from the deployed release through its pointers) sees files changed
   inside it: on 2026-11-26 every file changed in `dbt/` since `k2-airflow-scheduler` was created
   had the same sha256 inside the container as on the host. It goes stale when the directory
   itself is deleted and recreated, which a `git checkout` of a commit without it does: on
   2026-11-25 both Airflow containers saw an empty DAG folder for 35 minutes. Recreate every
   container that mounts it after any such switch.
-- **A service that reads its files only at start** (Trino, Prometheus's rules, Grafana's
+- **A service that reads its files only at start** (Trino, Prometheus's `prometheus.yml`, Grafana's
   provisioning, every capture's instrument list) needs the step in section 7 even when its mount
   is current.
 
@@ -805,22 +832,22 @@ Then, for each path that changed. *When idle* means section 6's step 1 before th
 | `docker/lake/*.py` | a product run's Spark tasks read the copy in the release the run pinned (`/k2/releases/<id>/platform/docker/lake/`), not the checkout's | `make release TAG=<tag>`, `make deploy RELEASE=<id>`; the next run uses it |
 | `docker/lake/ddl/` | nothing: the `lake-ddl` one-shot that applied it retired with the v3 lake | nothing |
 | `dbt/` macros, YAML; `contracts/<domain>/<product>/models/`; `domains/<domain>/parsers/` | the release's compiled dbt project and run code, read by the `dbt-runner` and `fetch` one-shots of the next run | `make release TAG=<tag>`, `make deploy RELEASE=<id>` |
-| `dbt/uv.lock`, `dbt/package-lock.yml`, `docker/airflow/Dockerfile` | baked into the image `k2-airflow:3.3.2` | `docker compose build airflow-migrate` (the only service that builds it), then when idle `docker compose up -d --force-recreate --no-deps airflow-api-server airflow-scheduler airflow-dag-processor` |
+| `dbt/uv.lock`, `dbt/package-lock.yml`, `docker/airflow/Dockerfile` | baked into the Airflow image, which `make release` builds from the tag and pins in the manifest | `make release TAG=<tag>`, `make deploy RELEASE=<id>`: deploy recreates the three Airflow services on the new image. A checkout build would retag `k2-airflow:3.3.2` and run an image no release names |
 | `docker/airflow/dags/` | the dag-processor, through the airflow pointer (`/k2/releases/pointers/airflow/platform/docker/airflow/dags`) | `make release TAG=<tag>`, `make deploy RELEASE=<id>` (deploy drains a DAG whose shape changes); confirm with `docker exec k2-airflow-scheduler airflow dags list-import-errors` (`No data found`) |
 | `docker/fetch/`, `docker/dbt-runner/`, `docker/tools/`, `services/k2-api/` | the images `make release` builds from the tag | `make release TAG=<tag>`, `make deploy RELEASE=<id>`: deploy recreates `k2-api` when its image changes; the one-shots take the new image at their next run |
 | `docker/airflow/statsd-mapping.yml` | file mount | section 6, the `airflow-statsd` row |
 | `docker/prometheus/rules/` | the release's copy, through the prometheus pointer, read at start and on SIGHUP (the hang-up signal, which Prometheus takes as "reload your configuration"); `make check-alerts` reads the checkout's | `make release TAG=<tag>`, `make deploy RELEASE=<id>`: deploy sends the SIGHUP after the swap; then check http://localhost:9090/rules lists the change |
-| `docker/prometheus/prometheus.yml` | file mount | `docker compose up -d --force-recreate --no-deps prometheus` |
+| `docker/prometheus/prometheus.yml` | file mount | when idle, `k2_up --force-recreate prometheus` (section 6, step 2) |
 | `docker/alertmanager/alertmanager.yml` | directory mount, read at start and on reload | `curl -s -X POST localhost:9093/-/reload`, then `docker logs --tail 3 k2-alertmanager` shows `Completed loading of configuration file` |
 | `docker/grafana/dashboards/` | polled every 30 s | nothing |
-| `docker/grafana/provisioning/` | read at start | `docker compose up -d --force-recreate --no-deps grafana` |
+| `docker/grafana/provisioning/` | read at start | `k2_up --force-recreate grafana` (section 6, step 2) |
 | `contracts/`, `tests/access/expectations.yaml` (Trino's catalogs, rules and groups; a new data domain's warehouse, from the release's `compiled/lake/storage-plan.json`) | nothing in the checkout: Trino reads its etc through `/k2/releases/pointers/trino/compiled/trino/etc`, and `lake-init` creates the warehouses of the release's storage plan | tag it, then `make release TAG=<tag>` and `make deploy RELEASE=<id>`: deploy runs `lake-init` when its plan names it, against that release's storage plan, and restarts Trino only when the release needs it (`scripts/deploy.py`, step `ddl`) ([deploy-a-release.md](../runbooks/deploy-a-release.md)) |
-| `docker/clickhouse/config.xml`, `users.xml` | file mounts | while `hot-gold` runs: `docker compose --profile hot-gold up -d --force-recreate --no-deps -t 60 clickhouse`; paused, nothing |
+| `docker/clickhouse/config.xml`, `users.xml` | file mounts | while `hot-gold` runs: `k2_up --force-recreate clickhouse` (section 6, step 2; add `--profile hot-gold` before `up` in the function and `-t 60` after it); paused, nothing |
 | `docker/clickhouse/ddl/` | only an empty volume | apply by hand: [`docker/clickhouse/README.md`](../../docker/clickhouse/README.md#applying-it-to-a-running-server) |
-| `config/instruments.yaml` | the captures at start; file mount in `spark-iceberg`, which nothing reads now | recreate the three `capture-*` one at a time (each loses its venue's data while down), and `spark-iceberg` when idle to keep its copy current. A `book_capture` change goes in **before** the pull, into the same inode: [Pause or resume one venue's order book](#pause-or-resume-one-venues-order-book) |
-| `docker/redpanda/`, `schemas/avro/` | the `redpanda-init` one-shot | `docker compose up -d --force-recreate --no-deps redpanda-init`: every step is create-if-missing or converge |
-| `services/capture-rust/` | the image `k2-capture:v3` | `make build-capture`, then recreate the three captures one at a time. The first image with `book_capture` (ADR-050) has its own order: [Pause or resume one venue's order book](#pause-or-resume-one-venues-order-book) |
-| `docker/spark/Dockerfile` | the image `k2-spark-iceberg` | `docker compose build spark-iceberg`, then when idle `docker compose up -d --force-recreate --no-deps spark-iceberg` |
+| `config/instruments.yaml` | the captures at start; file mount in `spark-iceberg`, which nothing reads now | a venue's switch is read at start: recreate the three `capture-*` one at a time with `k2_up --force-recreate capture-<venue>` (each loses its venue's data while down). `spark-iceberg` reads its copy, which nothing uses now; leave it. A `book_capture` change goes in **before** the pull, into the same inode: [Pause or resume one venue's order book](#pause-or-resume-one-venues-order-book) |
+| `docker/redpanda/`, `schemas/avro/` | the `redpanda-init` one-shot | before `make deploy` of a release that adds a topic: `docker compose run --rm redpanda-init` from the checkout at that tag ([deploy-a-release.md](../runbooks/deploy-a-release.md#9-a-release-adds-a-kafka-topic)); every step is create-if-missing or converge |
+| `services/capture-rust/` | the `k2-capture` image the release pins. While a capture runs, `make release` pins the image it runs, not a build from the tag, and deploy never recreates it (`recreatable` in `platform/k2gen/k2gen/release.py`; [deploy-a-release.md](../runbooks/deploy-a-release.md) section 5) | its own operation, not yet written as a procedure nor run on releases: the deploy side is `ALLOW_STATEFUL=capture-<venue>` (deploy-a-release.md section 5), one venue at a time, each losing its venue's data while down; `make release` builds a capture from the tag only for a capture that is not running (`scripts/deploy.py`, `build_images`). `make build-capture` retags `k2-capture:v3`, which no release pins. The first image with `book_capture` (ADR-050) has its own order: [Pause or resume one venue's order book](#pause-or-resume-one-venues-order-book) |
+| `docker/spark/Dockerfile` | the image `k2-spark-iceberg`, built and pinned by `make release` | `make release TAG=<tag>`, `make deploy RELEASE=<id>`; deploy recreates `spark-iceberg` on the new image |
 | `docker-compose.yml` | a release carries the tag's compose file as `compose/docker-compose.yml`, and deploy runs it under `K2_COMPOSE_PROJECT` | tag it, then `make release TAG=<tag>` and `make deploy RELEASE=<id>`: deploy recreates only the services whose definition changed ([deploy-a-release.md](../runbooks/deploy-a-release.md)). A service the file no longer defines is removed only by `docker compose up -d --remove-orphans` |
 
 Finish with `make health`. A change that touches several rows takes each row's step, one
@@ -897,10 +924,10 @@ it never deletes a table copy, nor anything under `~/k2-backup/drop/` (the copie
 | [quick-reference.md](./quick-reference.md) | The per-component commands: Redpanda, ClickHouse (paused), capture, the lake catalog, Trino |
 | [data-catalog.md](./data-catalog.md) | **Archived** with the v3 lake ingest pipeline: what replaces it, and where it is kept |
 | [data-inspection.md](./data-inspection.md) | **Archived** with the v3 lake ingest pipeline: what replaces it, and where it is kept |
-| [observability.md](./observability.md) | Grafana dashboards, capture-tier metrics, the 16 Prometheus alert rules and where an alert goes |
+| [observability.md](./observability.md) | Grafana dashboards, capture-tier metrics, the 18 static Prometheus alert rules (3 more per scheduled product) and where an alert goes |
 | [dashboards.md](./dashboards.md) | Every dashboard and console as a screenshot of a live run, in the order the data moves, with what to read from each and the runbook it leads to. Written by `make screenshots` |
 | [latency-budgets.md](./latency-budgets.md) | 7-segment latency budget plus the measured 2026-02-19 p50/p99 numbers |
-| [docker-resources.md](./docker-resources.md) | Per-service CPU/RAM limits, 15.80 CPU / 27.750 GiB across 19 long-running services, +4 one-shot (1.50 / 1.625 GiB), bootstrap peak 17.30 / 29.375 GiB against the 25 / 48 GiB ceiling (`python3 scripts/check-budget.py`); ClickHouse and the run path's one-shots behind profiles, outside them |
+| [docker-resources.md](./docker-resources.md) | Per-service CPU/RAM limits, 15.80 CPU / 30.000 GiB across 19 long-running services, +4 one-shot (1.50 / 1.625 GiB), bootstrap peak 17.30 / 31.625 GiB against the 25 / 48 GiB ceiling (`python3 scripts/check-budget.py`); ClickHouse and the run path's one-shots behind profiles, outside them |
 | [airflow-schedules.md](./airflow-schedules.md) | **Archived** with the v3 lake ingest pipeline, whose four DAGs it listed |
 | [clickhouse-database-standard.md](./clickhouse-database-standard.md) | Why everything served lives in the `gold` database (`k2` was dropped at the Phase E cutover) and how to keep it that way |
 | [adding-new-exchanges.md](./adding-new-exchanges.md) | End-to-end checklist for wiring up a 4th exchange |
@@ -916,5 +943,5 @@ exists.
 ## Related
 
 - [Architecture](../architecture/README.md), how the pipeline is designed
-- [Decisions](../adr/README.md), ADR-001 to ADR-057
+- [Decisions](../adr/README.md), ADR-001 to ADR-067
 - [Development](../development/setup.md), the inner loops for changing Rust or Python code, and [testing](../development/testing.md)

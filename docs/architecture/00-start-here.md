@@ -4,7 +4,7 @@
 > **Read this if** you are new to the repo.
 > **Before this** nothing.
 
-Chapters 21 to 26 describe what runs today, product by product (the live release is `v3.0.0-beta.2`). Chapters 01 to 19 describe the platform those products run on and stay true to it; where one describes the v3 lake ingest retired on 2026-11-26 or the ClickHouse tier paused beside it (all of 08 and 09, most of 10 and 12 to 15), a dated note says so and the text is the record of what ran, archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/). The target the platform is being rebuilt toward is [chapter 20](20-target-data-product-platform.md).
+Chapters 21 to 23, 25 and 26 describe what runs today, product by product (chapter 24 is not yet written; the number is reserved for the widen-crypto chapter of the plan to release; the live release is `v3.0.0-beta.4`). Chapters 01 to 19 describe the platform those products run on and stay true to it; where one describes the v3 lake ingest retired on 2026-11-26 or the ClickHouse tier paused beside it (all of 08 and 09, most of 10 and 12 to 15), a dated note says so and the text is the record of what ran, archived in [`legacy/v3-lake-ingest/`](../../legacy/v3-lake-ingest/). The target the platform is being rebuilt toward is [chapter 20](20-target-data-product-platform.md).
 
 `docs/architecture/` is written as a book: numbered chapters in the order a new joiner
 should meet them, each one openable on its own. Every chapter starts with three lines: what you

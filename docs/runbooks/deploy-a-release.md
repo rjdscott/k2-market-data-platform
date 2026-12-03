@@ -676,7 +676,7 @@ unchanged, and a later `record` (or the hour's sweep) posts them once the topic 
 
 ```bash
 # 1. In the live checkout, at the release's tag (the checkout redpanda-init reads), before the deploy:
-docker compose run --rm redpanda-init        # prints "2 governance topics present (...)" since phase 006
+docker compose run --rm --no-deps redpanda-init   # (--no-deps: leave the running redpanda alone) prints "2 governance topics present (...)" since phase 006
 docker exec k2-redpanda rpk topic describe k2.governance.query-usage
 docker exec k2-redpanda rpk topic describe k2.governance.openlineage
 

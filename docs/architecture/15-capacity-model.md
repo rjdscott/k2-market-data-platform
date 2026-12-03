@@ -11,7 +11,7 @@
 the lake again as products, in a different layout ([chapter 23](23-crypto-as-products.md)), and this model does not
 size them yet: the products' bytes per day are neither predicted nor measured. The lake-table rows (§4c, the MinIO
 lines of §4d, §7 rank 1) can no longer be measured and stand as the record of the prediction and its scoring; the capture and Redpanda rows still describe
-what runs. ClickHouse is paused ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)).
+what runs for trades and raw. Order-book capture has been off on every venue since 2026-11-26 (`book_capture: false`, [ADR-050](../adr/ADR-050-order-book-capture-paused-during-platform-build.md)), so the `book` frame rates, the `BookSnapshotL2` sampler and the `book` topic rows below are predictions of a channel that is not subscribed today. ClickHouse is paused ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)).
 The limits declared today are what `python3 scripts/check-budget.py` prints; every limit figure
 below is the declaration of its own date. As the convention below requires, no predicted value
 is edited; only table names of the retired lake are marked or spelled out.

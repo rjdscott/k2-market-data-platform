@@ -12,8 +12,8 @@ gold, audit, and the dbt marts) were dropped after a backup when the v3 lake ing
 as products, each table's partitioning and sort in its contract ([chapter 23](23-crypto-as-products.md)). ClickHouse is paused
 ([ADR-057](../adr/ADR-057-clickhouse-hot-tier-paused-during-platform-build.md)). The Redpanda section
 describes what runs; the Iceberg and ClickHouse sections are kept as the record of the layout and its
-arithmetic, which the target's products take their own layouts from
-([chapter 20](20-target-data-product-platform.md)).
+arithmetic, which today's products take their own layouts from
+([chapter 23](23-crypto-as-products.md)).
 
 Two tiers partition data in v3, and they solve different problems. **Redpanda partitions
 buy producer and consumer parallelism, and decide what stays ordered.** **Iceberg
@@ -28,8 +28,8 @@ until it retired, [`lake.sql`, archived](../../legacy/v3-lake-ingest/lake/ddl/la
 
 ```mermaid
 flowchart TB
-  CAP["k2-capture ×3<br/>key = canonical symbol"]
-  RP[("Redpanda · 9 v3 topics<br/>12 partitions each")]
+  CAP["k2-capture ×3<br/>trades, book: canonical symbol<br/>raw: native symbol"]
+  RP[("Redpanda · 9 market topics<br/>12 partitions each")]
   subgraph V3["v3 lake, retired 2026-11-26"]
     RAW[("raw messages<br/>days(kafka_ts), topic")]
     BR[("bronze, one per venue × message<br/>days(recv_ts) · sorted by symbol")]
@@ -57,13 +57,13 @@ market.crypto.v3.trades.binance    12          1
 ```
 
 The six v2 topics (`market.crypto.trades.<ex>{,.raw}`, 40/20/20 partitions) were deleted at
-the Phase E cutover on 2026-08-27; the cluster now carries the nine v3 topics only, 108
-partitions. Until then the count was `9 × 12 = 108` for v3 plus `2 × (40 + 20 + 20)` for v2.
+the Phase E cutover on 2026-08-27; the cluster now carries the nine market topics (108
+partitions) and the two governance topics at 1 partition each, 110 in all. Until then the count was `9 × 12 = 108` for v3 plus `2 × (40 + 20 + 20)` for v2.
 
 ### The key is the symbol, not the exchange
 
 Trades and book snapshots are keyed on the **canonical symbol** (`BTC/USD`); raw frames
-are keyed on the **venue-native symbol** (`BTCUSDT`, `XBT/USD`, `BTC-USD`), because the
+are keyed on the **venue-native symbol** (`BTCUSDT`, `BTC/USD`, `BTC-USD`), because the
 raw archive must not carry a normalisation decision, `raw-message.avsc`'s `symbol` field
 says so explicitly, and its value is read out of the payload. Frames that belong to no
 single instrument, heartbeats, subscription acknowledgements, error envelopes, carry no

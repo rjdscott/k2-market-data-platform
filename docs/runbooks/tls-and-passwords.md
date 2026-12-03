@@ -282,4 +282,4 @@ None yet.
 
 **Last verified:** 2026-11-26 against branch `step/s13-identity` on throwaway lakes and temporary secrets; again the
 same day against `step/fix-identity-review` (section 1's rows and status, section 3's `served`, on throwaway lake
-`fxid-rb`); not yet on the live stack (step S22).
+`fxid-rb`). Trino has served HTTPS only with password logins on the live stack since the cutover to releases (step S22; `docker-compose.yml` publishes only `8443`; [first-cutover-to-releases.md](./first-cutover-to-releases.md)); the commands of this runbook were not rerun there.

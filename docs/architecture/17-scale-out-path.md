@@ -226,7 +226,7 @@ reasons are here.
 | **Schema registry** | **AWS Glue Schema Registry**; a Confluent-API registry on ECS as fallback | managed, regional | MSK ships no registry, so "the bus's registry" is not an option once MSK is the bus. Glue is free and IAM-native; the cost is a client-library change in the Rust producer, which is a bounded edit in one file. It is a lookup table with a strong compatibility rule, not an HA problem: a record decodes by schema id and the id is in the payload | `K2_SCHEMA_REGISTRY_URL`, and the registry client in `sink.rs` (Confluent wire format → Glue). **Not** the Avro contracts |
 | **Object store** | **S3** | already multi-AZ within a region | there is no other answer. The design work here is *lifecycle* (§6), not availability | `K2_S3_ENDPOINT` unset, `K2_S3_REGION`, `K2_S3_PATH_STYLE=false` |
 | **Catalog** | **Lakekeeper on ECS + RDS Multi-AZ** | 2+ stateless tasks behind an ALB; all state in a synchronously replicated database | Glue is cheaper *and is not the pick*: [ADR-023](../adr/ADR-023-lakekeeper-rest-catalog.md)'s argument is one REST protocol every engine speaks, and Glue makes the catalog an AWS-shaped dependency DuckDB and ClickHouse must each be taught | `K2_LAKE_CATALOG_URI`, `K2_LAKE_WAREHOUSE`, catalog auth |
-| **Ingest + maintenance** | **EMR Serverless** | a failed job is a retry, and §1.1 makes a retry safe | billing matches the shape exactly: 288 short jobs a day plus one nightly window, no idle cluster. **Precondition: §1.2's lock replacement** | the DAG's dispatch (`docker/airflow/dags/lake.py`), and `docker/lake/lock.py`. Not `ingest.py`, `offsets.py` or `maintenance.py` |
+| **Ingest + maintenance** | **EMR Serverless** | a failed job is a retry, and §1.1 makes a retry safe | billing matches the shape exactly: 288 short jobs a day plus one nightly window, no idle cluster. **Precondition: §1.2's lock replacement** | the DAG's dispatch (`legacy/v3-lake-ingest/airflow/dags/lake.py`), and `legacy/v3-lake-ingest/lake/lock.py`. Not `ingest.py`, `offsets.py` or `maintenance.py` |
 | **Hot tier** | **measure the rebuild first**, then ClickHouse Cloud (quote) or 2 replicas + 3-node Keeper on EC2 | replication, or none | the only tier where the honest answer is a measurement this design does not have. ADR-025 already makes it derived and rebuildable, so **if the rebuild is fast enough the correct amount of HA here is none** and the money belongs in the lake | connection strings; the `iceberg()` reload path gains an S3 URL and an IAM role. The contract is unchanged |
 | **Orchestration** | **self-hosted on ECS + RDS Multi-AZ** | scheduler, API server and DAG processor tasks, RDS Multi-AZ | after §1.2, `max_active_runs=1` is load-bearing for *correctness*. That belongs in an account you control until the distributed lock replaces it, then a managed Airflow becomes an option | the metadata database URL and the executor. Not the DAGs or the schedules |
 | **SQL serving and marts** | **Trino on ECS**: today's single node (coordinator and worker in one JVM) at 1×, workers added when the queries need them; dbt runs inside the orchestrator's tasks | ECS replaces a failed task; a failed hourly dbt run is rebuilt whole by the next | the fences of ADR-044 are Trino's `rules.json` and its read-only `lake` catalog, and an engine that attaches a warehouse directly reads around them ([ADR-035](../adr/ADR-035-trino-and-dbt-for-marts.md)), so the SQL engine stays Trino. The marts are derived, so, as for the hot tier, restart in place is enough HA | the catalog files' hard-coded endpoints (§3.1); `X-Trino-User` becomes an authenticated identity; each domain writer's storage access scoped to its own prefix, `warehouse/<domain>/` (ADR-044's limits). Not the dbt models, the contracts or `rules.json` |
@@ -285,8 +285,10 @@ Stated separately because they are the design's actual load-bearing claims:
 
 ## 4. Target topology: one region, three AZs
 
+This is the retired v3 lake tier on AWS. The product platform that runs today (one DAG per product, dbt-runner one-shots, k2-api, sealed releases, the fetch egress network) has no AWS mapping in this chapter yet.
+
 ```mermaid
-flowchart LR
+flowchart TB
   V["20 public WebSocket feeds<br/>one LIVE connection per venue"]
   subgraph R["one AWS region, three AZs"]
     CAP["Fargate · per venue:<br/>1 active + 1 standby, different AZs"]
@@ -310,7 +312,7 @@ flowchart LR
   CH -.-> OBS
 ```
 
-Three properties of that picture are worth naming, because they are the ones that took
+Four properties of that picture are worth naming, because they are the ones that took
 argument rather than shopping:
 
 - **Capture is the only tier with an active and a standby**, and §2 is why.

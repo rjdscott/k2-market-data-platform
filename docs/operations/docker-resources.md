@@ -19,10 +19,11 @@ sizing rule in [docker-vm-oom-kill.md](../runbooks/docker-vm-oom-kill.md#2-size-
 **One-shots: 1.50 CPU / 1.625 GiB across 4.** **Bootstrap peak: 17.30 CPU / 31.625 GiB
 across 23**, the one-shots run concurrently with the steady state at `docker compose up`,
 so that peak, not the steady state, is what the host has to absorb at boot, and it is the
-sum the ceiling gates. These figures were computed on 2026-11-29 from the compose file after
-`lakekeeper` went from 256M to 512M (ADR-010's Outcome of 2026-11-29), both by
+sum the ceiling gates. These figures were computed on 2026-12-03 from the compose file, both by
 `scripts/check-budget.py`'s own summing (its `steady default` and `bootstrap default` lines) and
-by the command below; before it the file printed 15.80 / 27.750 and 17.30 / 29.375, before
+by the command below. They moved from 15.80 / 27.750 and 17.30 / 29.375 when `lakekeeper` went
+from 256M to 512M (+0.25 GiB, ADR-010's Outcome of 2026-11-29) and Trino's limit rose to 7G (pull
+request #266, 2026-12-01); before
 `k2-api` joined the default set (0.5 CPU / 512M, 2026-11-27) 15.30 / 27.250 across 18 and 16.80 / 28.750 across 22, and before
 `alertmanager` joined it (0.1 CPU / 64M, 2026-11-26) 15.20 / 27.188 across 17 and 16.70 / 28.688
 across 21. The scheduler Airflow replaced, and the compose profile that kept it
@@ -73,15 +74,15 @@ for label, oneshot in (("steady", False), ("one-shot", True)):
     cpu = sum(float(l["cpus"]) for l in lim)
     gib = sum(int(l["memory"]) for l in lim) / 2**30
     print("%-9s %2d services  %5.2f CPU  %6.3f GiB" % (label, len(lim), cpu, gib))'
-steady    19 services  15.80 CPU  27.750 GiB
+steady    19 services  15.80 CPU  30.000 GiB
 one-shot   4 services   1.50 CPU   1.625 GiB
 ```
 
 `docker compose config` normalises every `memory:` to bytes, so **GiB is what the limits
 actually are**, `2g` in the compose file is 2 × 2³⁰, not 2 × 10⁹. Older figures on this
 branch were written "GB" for the same quantities; the numbers did not change, the unit
-label was wrong. Run on 2026-11-27 against the compose file with `k2-api` in the default set,
-which is what the printed lines are; before it the steady line read 18 / 15.30 / 27.250, and
+label was wrong. Run on 2026-12-03 against the compose file, which is what the printed lines are; at 2026-11-27, with `k2-api` joining the default set,
+the steady line was 19 / 15.80 / 27.750; before it the steady line read 18 / 15.30 / 27.250, and
 before `alertmanager` 17 / 15.20 / 27.188. A plain `config` leaves out every service under a
 profile, so these two lines never count `fetch`, `dbt-runner`, `tools` or `clickhouse`.
 `python3 scripts/check-budget.py` prints the same sums.
