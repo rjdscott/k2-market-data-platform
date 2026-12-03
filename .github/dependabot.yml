@@ -37,6 +37,11 @@ updates:
       # The version is also gated on astronomer-cosmos support outside beta
       # (ADR-034), which no bot checks. Bump by hand.
       - dependency-name: "apache/airflow"
+      # The Python version of the live images (dbt-runner, fetch, tools, k2-api) is
+      # raised deliberately, with the test suites and a soak; PRs #283, #284, #285
+      # and #287 were closed for this on 2026-12-03. Patch and digest bumps still arrive.
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     open-pull-requests-limit: 3
     labels: ["dependencies", "docker"]
     commit-message:

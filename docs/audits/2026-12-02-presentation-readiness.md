@@ -191,6 +191,7 @@ Appended 2026-12-02, as the Method section said they would be.
 - **Four stale HIGH code-scanning alerts (#4 protobuf, #5 python-multipart, #6 cryptography, #7 pillow)** on a root `uv.lock` that moved to `legacy/v1/uv.lock` on 2026-08-26, from a deleted workflow's analysis category that is never uploaded again. Dismissed with a reason on 2026-12-02. The archived `legacy/v1` lock still pins a vulnerable protobuf that cannot be bumped; that stays open (CHANGELOG, 3.0.0-beta.3).
 - **Unresolved VERIFY markers in SECURITY.md.** Two resolved in #282 (`6d509d0e`) from read-only commands on the live stack, and the third, the probe from a second machine, is still not run.
 - **Public history holds a committed `.env.v2`** with two non-placeholder passwords (one ClickHouse, one Grafana), committed 2026-02-09 and removed 2026-08-26. Recorded in SECURITY.md in #282 (`6d509d0e`); both are treated as compromised and rotation is pending. No value is written here.
+  Resolved 2026-12-03: both passwords rotated, recorded in SECURITY.md.
 - **The GitHub "latest release" is an old v1.1.0 whose notes contradict SECURITY.md.** Open until a `v3.0.0-beta.3` release is published.
 
 ## Merge commit for #290

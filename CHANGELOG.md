@@ -35,8 +35,15 @@ on the live stack, and what the rerun found (#294).
 - Deploy's network line names the services that use a network it creates; `make start` had said "no service
   compose starts uses it yet" of `k2-net` and `k2-catalog`.
 
+### Security
+
+- The `.env.v2` passwords in public history (ClickHouse and Grafana) were rotated on 2026-12-03 and the rotation is
+  recorded in `SECURITY.md`; history is not rewritten.
+
 ### Changed
 
+- Dependabot no longer proposes major or minor `python` bumps for the live images (`docker/dbt-runner`,
+  `docker/fetch`, `docker/tools`, `services/k2-api`); patch and digest bumps still arrive.
 - `docs/runbooks/fresh-install.md` is proven as documented, with the rerun's times, the literal command for the
   four paths, `airflow dags list-runs` beside the unpause line, and a minute's wait before rerunning `make health`
   after the last product's first success.
@@ -48,6 +55,7 @@ on the live stack, and what the rerun found (#294).
 
 Changes to `3.0.0-beta.4`'s list:
 
+- Closed: the `.env.v2` passwords' rotation (see Security above).
 - Closed: the fresh-install sequence is rerun from empty (above); `make start` has run on a real stack, though its
   refusals are still tested on fakes only.
 - New: a pause mid-run loses that run's record. A run frozen by the pause ends `failed` after the restart with
