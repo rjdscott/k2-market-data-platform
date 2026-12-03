@@ -24,7 +24,7 @@ never ends an operator's hold. The table is append-only: `svc.operator` holds IN
 | Function | Does |
 |----------|------|
 | `connect()` | HTTPS connection as `svc.runs`; the password is read from its file at each call and never held or logged |
-| `record(conn, **row)` | Validates task and event before any call, cuts `detail` at 1000 characters, retries once on a connection error |
+| `record(conn, **row)` | Validates task and event before any call, cuts `detail` at its length bound, retries once on a connection error |
 | `newest_audited`, `audited_snapshots` | The newest, and every, snapshot an `audited` row names for a table |
 | `hold`, `release`, `held` | Open or end a hold by one conditional INSERT; read the newest open hold. Reads go through the read-only `governance` catalog |
 | `state`, `offset_gaps` | A product's `complete`, `partial: ...` or `degraded` state, and its `offset_gap` rows, from its records |
