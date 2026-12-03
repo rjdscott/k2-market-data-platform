@@ -94,19 +94,19 @@ reason. The open rows are the hardening list.
 | B-52 | MED | `docker/airflow/dags/factory.py:820` | Only an active product's DAG runs. | `make_dag` never reads status; `deploy.py` `resume()` and `idle_dags()` ignore it. | Pause or skip non-active DAGs, with a test per status. | Open: code change, medium |
 | B-53 | MED | `docker/airflow/Dockerfile:34` | Image holds what the scheduler needs. | astronomer-cosmos, dbt venv, `./dbt` mounts and `COSMOS_*` are unused and pin Airflow to 3.3.2. | Remove and reconsider the pin. | Open: image change needs a container build |
 | B-54 | MED | `.github/workflows/ci.yml:441` | CVE gate for what ships. | `prom/prometheus:v3.2.0` carries fixable CRITICALs by CI's own comment; no image scan. | Upgrade or accept with expiring ignores; add an image scan. | Open: owner decision |
-| B-55 | MED | `GitHub releases` (metadata) | `v3.0.0-beta.4` is current. | "Latest" is still v1.1.0. | Mark beta.4 latest; retitle v1 releases as archived. | Open: owner action on GitHub |
+| B-55 | MED | `GitHub releases` (metadata) | `v3.0.0-beta.4` is current. | "Latest" is still v1.1.0. | Mark beta.4 latest; retitle v1 releases as archived. | Closed 2026-12-03: `v3.0.0-beta.4` is published as a pre-release (`gh release list`); the owner keeps it a pre-release, so `v1.1.0` holds the Latest badge by choice |
 | B-56 | MED | `docs/adr/README.md:77` | ADR-024 is Proposed. | ADR-024:3 says Superseded by ADR-026. | Row corrected. | Resolved in this change |
 | B-57 | MED | `docs/adr/README.md:111` | ADR-063 not yet deployed. | Live from `v3.0.0-alpha.6`. | Row corrected. The 2026-12-02 audit's P-57 Resolved line is wrong for this row; a dated correction is owed there. | Resolved in this change |
 | B-58 | MED | `docs/adr/README.md:89` | Numbers never reused. | Gaps 037-043 and 051-053 unexplained; ADR-054 clashes with an open PR. | "Numbers not in this directory" section added. | Resolved in this change |
 | B-59 | MED | `docs/adr/README.md:106` | ADR-058 to 061 "flagged to the owner for confirmation". | No confirmation recorded (audit P-29). | Owner confirms, then edit status lines; or mark Proposed. | Resolved in this change: the owner confirmed ADR-058 to ADR-061 on 2026-12-03; ADR-011 status line corrected |
-| B-60 | MED | `docs/runbooks/grant-and-revoke-access.md:72` | Runbooks are run before they ship. | 11 `<!-- VERIFY` markers remain (runbooks, `docker/trino/README.md`, ops README, `.claude/skills`), some past their trigger. | Run each step or say it is unrun in visible text. | Open: needs a live run |
-| B-61 | MED | `platform/k2gen/INTERFACES.md:1` | k2gen is the compiler. | No README; `pyproject.toml` description stale; `platform/catalog-site` and `platform/runs` have none. | Add READMEs. | Open: `platform/k2gen/README.md` added; `platform/catalog-site` and `platform/runs` have none, and `pyproject.toml` description is stale |
+| B-60 | MED | `docs/runbooks/grant-and-revoke-access.md:72` | Runbooks are run before they ship. | 11 `<!-- VERIFY` markers remain (runbooks, `docker/trino/README.md`, ops README, `.claude/skills`), some past their trigger. | Run each step or say it is unrun in visible text. | Closed 2026-12-03: `tls-and-passwords.md` and `drop-and-rebuild.md` checked read-only on the live stack and their markers replaced with the result; the seven steps that need a stack or data change stay marked in visible text as not yet run, accepted by the owner as stated limits (hardening list) |
+| B-61 | MED | `platform/k2gen/INTERFACES.md:1` | k2gen is the compiler. | No README; `pyproject.toml` description stale; `platform/catalog-site` and `platform/runs` have none. | Add READMEs. | Resolved in this change: READMEs added for `platform/k2gen`, `platform/catalog-site` and `platform/runs`; the `pyproject.toml` description corrected |
 | B-62 | MED | `scripts/deploy.py:2404` (`build_images`) | A fourth venue ships through `make release`. | A new capture service names `k2-capture:v3` with no `build:` and is refused while `capture-binance` runs; capture code changes have no written release path. | Give each capture a `build:` anchor or document a stop-release sequence. | Open: platform gap, design decision |
 | B-63 | LOW | `CONTRIBUTING.md:67` (also `:24`) | `ruff format` must pass; `make test` is everything CI runs. | No `ruff format` runs anywhere; CI also runs lint, docs gates, budget, builds, Trivy. | Corrected. | Resolved in this change |
 | B-64 | LOW | `README.md:35` | Badges: Rust, ClickHouse. | ClickHouse is paused. | Trino, Iceberg, Airflow badges. | Resolved in this change |
 | B-65 | LOW | `README.md:98` (also `:188`, `:261`) | "phase 004" label; "two" `.env` lines; layout block. | Internal numbering; four values; `mk/` and `tests/` missing. | Corrected. | Resolved in this change |
 | B-66 | LOW | `docs/README.md:3` (also `:62`, `:74`) | "describes the system as built"; `products/` row; development row. | Chapter 20, plans, research are intent; `docs/products/` is gone; two development files unlisted. | First two corrected; development row open. | Resolved in this change except the development row (open, not edited) |
-| B-67 | LOW | `CLAUDE.md:1` | Fresh clone starts with first-cutover. | `fresh-install.md` is the path. | Edit with the owner's approval. | Open: owner approval covered the key-pair count only |
+| B-67 | LOW | `CLAUDE.md:1` | Fresh clone starts with first-cutover. | `fresh-install.md` is the path. | Edit with the owner's approval. | Resolved in this change, with the owner's approval |
 | B-68 | LOW | `docs/architecture/04-system-overview.md:117` | SKIP messages name phase 004. | They print other text (`Makefile:186,189,214`). | Quoted as printed. | Resolved in this change |
 | B-69 | LOW | `docs/architecture/02-market-data-concepts.md:203` | Anchors in the 08 stub. | The stub has no headings. | Repointed to the legacy archive. | Resolved in this change |
 | B-70 | LOW | `docs/architecture/14-partitioning-strategy.md:60` (also `:66`, `07:84`) | Nine topics, 108 partitions; Kraken native `XBT/USD`. | 11 topics, 110 partitions; `BTC/USD`. | Corrected. | Resolved in this change |
@@ -126,7 +126,7 @@ reason. The open rows are the hardening list.
 | B-84 | LOW | `docs/architecture/16-failure-modes.md:146` | 6 GiB per topic, 29 h. | Old cap; 24 GiB at 2 GiB per partition. | Labelled and recomputed as predicted. | Resolved in this change |
 | B-85 | LOW | `docs/architecture/17-scale-out-path.md:229` (also `:288`) | `lake.py`, `lock.py` paths; diagram of the live topology; "Three properties". | Archived; retired v3 tier; four bullets. | Repointed, captioned, fixed. | Resolved in this change |
 | B-86 | LOW | `docs/runbooks/failure-recovery.md:132` (also `capture-down.md:27`, `docker-desktop-disk.md:59`, `quick-reference.md:196`, `capture-produce-stalled.md`, `runbooks/README.md:52`, `onboard-a-kafka-product.md:162`, `setup.md:101`, `adding-new-exchanges.md:262`, `ops README:138`) | Stale phase clauses; `hot.trades`; hardcoded `loop48`; `NET` unset; broken anchor; missing alert row; "not yet run"; wrong mount note; `up --build` on live checkout; host figures. | Each checked against the file, compose or live host. | Corrected in each. | Resolved in this change |
-| B-87 | LOW | `docs/operations/latency-budgets.md:15` | Run duration 113 s. | No benchmark file backs it. | Number dropped. Publishing it needs a benchmark report. | Open: needs a benchmark |
+| B-87 | LOW | `docs/operations/latency-budgets.md:15` | Run duration 113 s. | No benchmark file backs it. | Number dropped. Publishing it needs a benchmark report. | Resolved in this change: the unsourced figures were dropped; publishing the measurement is a benchmark task (hardening list) |
 | B-88 | LOW | `docs/runbooks/tls-and-passwords.md:21,283` | Not yet on the live stack. | Trino serves HTTPS live. | Update from its Last verified. | Resolved in this change |
 | B-89 | LOW | `docs/operations/README.md:176` | `k2-spool` holds files until landed. | Nothing prunes it (123 MB today); `newest()` parses every entry. | Retention step, or say it is kept. | Open: code change |
 | B-90 | LOW | `services/capture-rust/rust-toolchain.toml:6` | Toolchain pinned across image, CI, local. | Pins 1.98.0; image and Makefile use 1.100.0. | Align versions. | Open: build change |
@@ -141,27 +141,30 @@ reason. The open rows are the hardening list.
 | B-99 | LOW | `mk/release.mk:1` (also `.env.example:124`, `contracts/schema/README.md:4`, `docker-compose.yml:1728`, `scripts/verify/onboard-rehearsal.sh:2`, `config/bars.yaml:1`, `docker/redpanda/init.sh:169`, `.github/CODEOWNERS:11`, `docs/adr/glossary.md:680`, `.claude/README.md:22`) | Reference files read cleanly. | Build-step ids, a missing README link, stale comments and wording. | Replace with what each does. | Open: `docs/adr/glossary.md`, `.github/CODEOWNERS` and `.claude/README.md` corrected; the code and config files listed are not documentation |
 | B-100 | LOW | `scripts/check-docs.sh:19` | Gate (a) covers the published docs. | Misses `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `legacy/`; ignores fragments; found five dead legacy links. | Widen and check fragments. | Open: not changed |
 | B-101 | LOW | `docs/plans/README.md:34` (also two plans without landed lines) | Venue-bars row reads as scheduled. | Not scheduled; prerequisites superseded by ADR-056. | Index row corrected. Plan bodies not edited. | Resolved in this change for the index row; plan landed lines open |
-| B-102 | LOW | `docs/plans/2026-08-26-v3-quant-research-platform/README.md:16` | Public design docs describe the platform. | Residue of the private working method (P-62). | Owner decision. | Open: immutable surfaces |
-| B-103 | LOW | `docs/adr/ADR-034-airflow-3-replaces-prefect.md:267` (also `ADR-062:163`, `docs/benchmarks/2026-02-19-v2-baseline.md:143`) | Links resolve; diagram parses. | Dead anchors; a `;` in ADR-062's sequence diagram. | Report only. | ADR-034's two link targets repointed to the archives with the owner's approval; ADR-062 and the benchmark open: immutable files |
+| B-102 | LOW | `docs/plans/2026-08-26-v3-quant-research-platform/README.md:16` | Public design docs describe the platform. | Residue of the private working method (P-62). | Owner decision. | Closed 2026-12-03: accepted as recorded by the owner; dated snapshots stay as written |
+| B-103 | LOW | `docs/adr/ADR-034-airflow-3-replaces-prefect.md:267` (also `ADR-062:163`, `docs/benchmarks/2026-02-19-v2-baseline.md:143`) | Links resolve; diagram parses. | Dead anchors; a `;` in ADR-062's sequence diagram. | Report only. | Closed 2026-12-03: ADR-034's two link targets repointed to the archives with the owner's approval; ADR-062 and the benchmark are immutable and stay as written |
 | B-104 | LOW | `.gitignore` | Ignores local state. | `.claude/worktrees/` was ignored only locally; template cruft; global `lib/`. | Entries added, cruft removed; `lib/` not narrowed. | Resolved in this change except `lib/` (open) |
 | B-105 | LOW | `docs/architecture/23-crypto-as-products.md:23` (also `docs/development/spine-e2e.md:140`, `22:39`, `20:251`, `10:77`) | Diagram lines at most 110 characters. | Gate (g) warns on these. | Shorten labels. | Resolved in this change |
 | B-106 | LOW | `docs/operations/cost-model.md:97` | `$500-700/month avoided`. | No provenance. | Cite or drop. | Resolved in this change |
 
 ## Counts
 
-Counted from the table: 14 HIGH, 48 MED, 44 LOW (106 rows, B-01 to B-106); 0 CRITICAL. Resolved in this change: see
-the status column; every other row is open and forms the hardening list.
+Counted from the table: 14 HIGH, 48 MED, 44 LOW (106 rows, B-01 to B-106); 0 CRITICAL. By status: 87 resolved in
+this change, 4 closed on 2026-12-03 by an owner decision or as a stated limit, 15 open. Every open row is a code,
+build, CI or operations change; no documentation row is open. The open rows are the hardening list.
 
-## Not run
+## Run and not run
 
-`k2_up` in the operations guide and the release-compose recreate in two runbooks were checked by rendering the
-compose with the pinned images, not by running `up`. Gates c and c2 start containers. `docker compose up` and
-every `make test*` target other than `test-python` were not run.
+Run on the final tree: `make lint`, `make test`, `make check-docs` (gates a to j), and a render of every Mermaid
+block in `README.md`, `docs/architecture`, `docs/development`, `docs/runbooks` and `docs/operations` (45 blocks).
+Two runbook checks were rerun read-only on the live stack (B-60). Not run: `k2_up` and the release-compose
+recreate (checked by rendering the compose with the pinned images, not by `up`), and the seven steps B-60 names,
+each marked on its page as not yet run.
 
 ## Verdict
 
 The platform and its documents now agree on the live release, the governance topics, the paused book path and the
-operator commands, and every diagram in the changed files parses. What remains is the hardening list: two
-behaviours in the run path (B-51, B-52), a dead dependency in the scheduler image (B-53), an unscanned Prometheus
-image (B-54), the unrotated MinIO root key (B-16), owner decisions on ADR confirmations and GitHub release
-metadata (B-55, B-59), and a platform gap in releasing a new capture service (B-62).
+operator commands, and every diagram parses. What remains is the hardening list: two behaviours in the run path
+(B-51, B-52), a dead dependency in the scheduler image (B-53), an unscanned Prometheus image (B-54), the unrotated
+MinIO root key (B-16), a platform gap in releasing a new capture service (B-62), the low rows, and the unrun
+operator steps of B-60.

@@ -19,7 +19,9 @@ Desktop shares.
 > temporary `K2_SECRETS` (section 1). The live Trino serves HTTPS only from the cutover to releases (step S22,
 > [first-cutover-to-releases.md](./first-cutover-to-releases.md)); from then the live values are
 > `NET=<project>_k2-net` (compose prefixes each network with the project name, `K2_COMPOSE_PROJECT`) and the
-> container `k2-trino`. <!-- VERIFY: trino_cli and served on the live stack after the cutover -->
+> container `k2-trino`. Checked on the live stack on 2026-12-03 at `v3.0.0-beta.4` with
+> `NET=k2-market-data-platform_k2-net`: `served` printed `OpenSSL verify result: 0` and
+> `trino_cli svc.platform 'SELECT 1'` returned `"1"`. The other sections were not rerun there.
 
 Every check below runs a client in a one-off container on Trino's network, which reaches it as `trino`, by name.
 Define the two helpers once per shell (the Trino CLI and curl come from Trino's own image):

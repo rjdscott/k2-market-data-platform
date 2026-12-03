@@ -38,8 +38,8 @@ Trino as its caller. Lakekeeper has no authentication, so it is on network `k2-c
 with no host port (ADR-059 part 7; `make catalog-fence` probes it); MinIO publishes no host port
 either, and each engine, Trino included, signs with its own MinIO key (`make engine-keys`
 writes the six pairs into `.env`). A fresh clone does not start
-with `docker compose up`: `docs/runbooks/first-cutover-to-releases.md` and
-`deploy-a-release.md` give the order.
+with `docker compose up`: `docs/runbooks/fresh-install.md` gives the order from an empty host
+(`first-cutover-to-releases.md` and `deploy-a-release.md` are for a host that already runs K2).
 The v2 ClickHouse medallion is **gone**: the Kotlin handlers that fed it retired
 in ADR-019 and the `k2.*` database was dropped at the Phase E cutover on
 2026-08-27 — `SHOW DATABASES` lists `gold` and nothing else. Its DDL is archived,
