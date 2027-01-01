@@ -15,7 +15,7 @@
 #   docker buildx imagetools inspect spark:3.5.9-scala2.12-java17-python3-ubuntu
 # (2026-11-26, OCI image index digest); the whole procedure is
 # docs/runbooks/upgrade-a-pinned-component.md.
-FROM spark:3.5.9-scala2.12-java17-python3-ubuntu@sha256:8901b8427694267ed719f27aa1498815dbd3573efb3cde447246fbff29d07272
+FROM spark:3.5.10-scala2.12-java17-python3-ubuntu@sha256:9345bdea69bacdccdb3094336049f7351b713a54e0eaecc446cdf9fd37928067
 
 # The base ends as USER spark (uid 185); root for the build steps, spark again below.
 USER root
